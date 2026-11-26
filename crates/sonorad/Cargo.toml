@@ -1,0 +1,28 @@
+[package]
+name = "sonorad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+env_logger.workspace = true
+fastrand.workspace = true
+libc.workspace = true
+log.workspace = true
+logic.workspace = true
+lyric-sources.workspace = true
+lyrics.workspace = true
+music.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+soloist.workspace = true
+spotify.workspace = true
+tokio.workspace = true
+tower-http = { version = "0.6", default-features = false, features = ["cors", "fs"] }
+
+[lints]
+workspace = true

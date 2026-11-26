@@ -1,0 +1,3 @@
+# built by webos/build_ipk.py
+tv/*.ipk
+webos/build/

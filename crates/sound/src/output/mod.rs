@@ -75,6 +75,11 @@ const RELEASE_POLL: Duration = Duration::from_millis(20);
 /// double-buffers and the sound server adds a quantum on top, so this covers both.
 const DRAIN_BUFFERS: u32 = 4;
 
+/// Whether device streams may be paused. Off with SONORA_KEEP_STREAM=1: an ALSA chain that ends in
+/// the null plugin (webOS, piped into pacat) keeps polling ready while paused and floods EBADFD,
+/// so there the stream runs on silence instead.
+static PAUSABLE: LazyLock<bool> = LazyLock::new(|| std::env::var_os("SONORA_KEEP_STREAM").is_none());
+
 /// The device stream every output in the process mixes into.
 /// It runs at the rate the device runs at and closes when the last output on it drops.
 static ACTIVE_DEVICE: Mutex<Weak<Device>> = Mutex::new(Weak::new());
@@ -526,7 +531,9 @@ impl Device {
         let (name, _) = cpal_describe(&device);
         let failed = Arc::new(AtomicBool::new(false));
         let (stream, buffer) = open_stream(device, &id, &config, frames, &failed)?;
-        stream.pause();
+        if *PAUSABLE {
+            stream.pause();
+        }
         let buffers = buffers(&config, buffer);
         let sink = read_sink(&id);
         Ok(Self {
@@ -596,7 +603,9 @@ impl Device {
             .resting
             .is_some_and(|since| since.elapsed() >= self.drain());
         if activity.playing == 0 && drained {
-            self.stream.pause();
+            if *PAUSABLE {
+                self.stream.pause();
+            }
             activity.resting = None;
         }
     }

@@ -1,0 +1,2072 @@
+//! `sonorad serve`: HTTP + WebSocket API over Sonora's Spotify backend, for the TV UI.
+//!
+//! GET  /api/me | /api/home | /api/playlists | /api/liked | /api/state
+//! GET  /api/playlist/{id} | /api/album/{id} | /api/search?q=
+//! GET  /api/artist/{id}      top 5 songs, own albums most popular first, how many songs it plays
+//! GET  /api/lyrics[?id=]      lyrics of the current (or a queued) track, best source first
+//! GET  /api/queue[?limit=]    the queue from the current track on; POST /api/jump?index=
+//! POST /api/play?kind=playlist|album|artist|liked|search|track&id=&q=&index=
+//! POST /api/pause | /api/resume | /api/toggle | /api/next | /api/prev
+//! POST /api/seek?ms= | /api/volume?v=0..1   (the TV's own volume on webOS, else a software gain)
+//! POST /api/shuffle?on=true|false | /api/repeat?mode=off|all|one | /api/like?saved=true|false
+//! POST /api/perf/run[?tv=true|false][&pages=true]  runs the UI's bench on every open screen
+//! POST /api/perf      (body: text)     what a bench measured, written to the log
+//! POST /api/lag?ms=   tells every open UI how far behind the decoder the speakers are (lyrics sync)
+//! POST /api/ui?shown=true|false  the TV's Music app came on screen or left it (closed after 30 s away)
+//! GET  /ws  -> status JSON on connect and on every change, or {"perf":{..}} to start a bench
+//! Spotify Connect: the TV shows up on the account's device list as $SONORAD_NAME
+//! (default "LG webOS TV OLED55A13LA").
+//! Anything else is served from $SONORAD_UI (default ./ui).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::{Result, anyhow};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use music::connect::{
+    Collection, Command, Connect, Event, Jam, Naming, QueuedTrack, Repeat as RemoteRepeat, Request,
+    Snapshot, Start,
+};
+use music::equalizer::{Curve, EqualizerWriter};
+use music::{
+    Album, Analyzer, GenreItem, Lyrics, LyricsHit, LyricsLine, LyricsProvider, LyricsQuery,
+    LyricsWord, Meter, MusicApi, PlaybackConfig, PlaybackEvent, Player, Playlist, ProviderSession,
+    Quality, ReleaseType, SavedArtist, Track, TrackKey, Transcode,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+use tower_http::cors::CorsLayer;
+use tower_http::services::ServeDir;
+
+use crate::tv_volume::TvVolume;
+
+/// Sonora's default lyrics order for the sources sonorad asks.
+const LYRICS_PRIORITY: [&str; 4] = ["Spotify", "Apple Music", "Musixmatch", "LrcLib"];
+const LYRICS_TIMEOUT: Duration = Duration::from_secs(8);
+/// The name on the account's Spotify Connect device list, unless SONORAD_NAME says otherwise.
+const DEVICE_NAME: &str = "LG webOS TV OLED55A13LA";
+/// How long a track list the UI was shown is kept: to play from it, and to answer the next look at
+/// it at once while it is read again.
+const LIST_KEEP: Duration = Duration::from_secs(60 * 60);
+/// How many track lists are kept at most.
+const LISTS: usize = 16;
+/// A kept list read or checked this recently is answered without reading it again.
+const LIST_FRESH: Duration = Duration::from_secs(30);
+/// How many of the library's playlists are read at start, so the first look at them is instant.
+const WARM_PLAYLISTS: usize = 6;
+/// The album covers of a mosaic, for a playlist without a picture of its own.
+const MOSAIC: usize = 4;
+/// How old the kept home feed may be before a look at it reads it again in the background.
+const HOME_FRESH: Duration = Duration::from_secs(10 * 60);
+/// How many lyrics sheets are kept; the oldest goes first.
+const LYRICS_KEPT: usize = 50;
+/// The TV's Music app.
+const MUSIC_APP: &str = "com.lucariki.music";
+/// What is in front instead of the Music app without the app having been left.
+const SCREEN_SAVER_APP: &str = "com.webos.app.screensaver";
+/// How long the Music app may stay off the screen before it is closed to free its memory.
+const CLOSE_AWAY_AFTER: Duration = Duration::from_secs(30);
+/// The songs at the top of an artist page.
+const ARTIST_TOP: usize = 5;
+/// How many songs the catalogue is told an artist page already ranks: as many as it ranks itself,
+/// so it reads no releases for more.
+const ARTIST_KNOWN: usize = 30;
+
+fn ms(duration: Duration) -> u64 {
+    duration.as_millis() as u64
+}
+
+// ---------- DTOs ----------
+
+#[derive(Clone, Debug, Serialize)]
+struct TrackDto {
+    id: String,
+    name: String,
+    artists: String,
+    album: String,
+    album_id: Option<String>,
+    cover: Option<String>,
+    duration_ms: u64,
+    explicit: bool,
+    /// When it was liked, in seconds since the epoch (Liked Songs only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added_at: Option<i64>,
+}
+
+fn dto(track: &Track) -> TrackDto {
+    TrackDto {
+        id: track.id.clone().unwrap_or_default(),
+        name: track.name.clone(),
+        artists: track.artists.clone(),
+        album: track.album.clone(),
+        album_id: track.album_id.clone(),
+        cover: track.cover.clone(),
+        duration_ms: ms(track.duration),
+        explicit: track.explicit,
+        added_at: track.added_at,
+    }
+}
+
+/// The tracks that can be played, in order.
+fn playable(list: Vec<Track>) -> Vec<Track> {
+    list.into_iter()
+        .filter(|track| track.playable && track.id.is_some())
+        .collect()
+}
+
+/// Liked Songs the way Spotify lists them: the most recently added first, undated ones last.
+/// Every place that lists or plays them goes through this, so queue indexes match the list.
+async fn liked_newest_first(api: &dyn MusicApi) -> Result<Vec<Track>> {
+    Ok(newest_first(api.saved_tracks().await?))
+}
+
+/// Liked Songs in the order `liked_newest_first` lists them.
+fn newest_first(mut list: Vec<Track>) -> Vec<Track> {
+    list.sort_by_key(|track| std::cmp::Reverse(track.added_at.unwrap_or(i64::MIN)));
+    list
+}
+
+/// The library as the UI gets it, to tell whether a read changed anything.
+fn shelf_json(list: &[PlaylistDto]) -> String {
+    serde_json::to_string(list).unwrap_or_default()
+}
+
+/// Whether two reads of a list hold the same songs in the same order, added at the same times.
+fn same_tracks(a: &[Track], b: &[Track]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.id == y.id && x.added_at == y.added_at)
+}
+
+/// Where a collection's list is kept: `kind:id`, the query standing in for the id of a search.
+fn list_key(kind: &str, id: &str) -> String {
+    format!("{kind}:{id}")
+}
+
+#[derive(Clone, Serialize)]
+struct PlaylistDto {
+    id: String,
+    name: String,
+    owner: String,
+    cover: Option<String>,
+    track_count: u32,
+    /// Album covers for a playlist without a picture of its own, drawn as a 2x2 mosaic.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    covers: Vec<String>,
+    /// Whether `owner` is a name: Spotify now and then answers only the account id.
+    #[serde(skip)]
+    named: bool,
+}
+
+fn playlist(p: &Playlist) -> PlaylistDto {
+    PlaylistDto {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        owner: p.owner.clone(),
+        cover: p.cover.clone(),
+        track_count: p.track_count,
+        covers: Vec::new(),
+        named: p.owner_id.is_empty() || p.owner != p.owner_id,
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct ItemDto {
+    kind: &'static str,
+    id: String,
+    name: String,
+    subtitle: String,
+    cover: Option<String>,
+}
+
+fn item(entry: &GenreItem) -> Option<ItemDto> {
+    Some(match entry {
+        GenreItem::Playlist(p) => ItemDto {
+            kind: "playlist",
+            id: p.id.clone(),
+            name: p.name.clone(),
+            subtitle: p.owner.clone(),
+            cover: p.cover.clone(),
+        },
+        GenreItem::Album(a) => ItemDto {
+            kind: "album",
+            id: a.id.clone(),
+            name: a.name.clone(),
+            subtitle: a.artists.clone(),
+            cover: a.cover.clone(),
+        },
+        GenreItem::Artist(a) => ItemDto {
+            kind: "artist",
+            id: a.id.clone(),
+            name: a.name.clone(),
+            subtitle: "Artist".to_owned(),
+            cover: a.cover.clone(),
+        },
+        GenreItem::Track(t) => ItemDto {
+            kind: "track",
+            id: t.id.clone()?,
+            name: t.name.clone(),
+            subtitle: t.artists.clone(),
+            cover: t.cover.clone(),
+        },
+        GenreItem::Genre(g) => ItemDto {
+            kind: "genre",
+            id: g.id.clone(),
+            name: g.name.clone(),
+            subtitle: String::new(),
+            cover: g.cover.clone(),
+        },
+    })
+}
+
+#[derive(Clone, Serialize)]
+struct SectionDto {
+    title: String,
+    items: Vec<ItemDto>,
+}
+
+#[derive(Serialize)]
+struct SearchDto {
+    tracks: Vec<TrackDto>,
+    albums: Vec<Album>,
+    playlists: Vec<PlaylistDto>,
+    artists: Vec<SavedArtist>,
+}
+
+#[derive(Serialize)]
+struct ArtistDto {
+    /// The most played songs, the first of `play?kind=artist`.
+    top: Vec<TrackDto>,
+    albums: Vec<AlbumDto>,
+    /// How many songs playing the artist queues.
+    count: usize,
+}
+
+#[derive(Serialize)]
+struct AlbumDto {
+    id: String,
+    name: String,
+    /// album | ep
+    kind: &'static str,
+    year: i32,
+    cover: Option<String>,
+}
+
+fn album_dto(album: &Album) -> AlbumDto {
+    AlbumDto {
+        id: album.id.clone(),
+        name: album.name.clone(),
+        kind: match album.release_type {
+            ReleaseType::Ep => "ep",
+            _ => "album",
+        },
+        year: album.year,
+        cover: album.cover.clone(),
+    }
+}
+
+/// The artist's own albums and EPs, the most popular first. An album weighs as its three most
+/// popular songs on `songs` (the artist's list, each song once), the first counting most.
+/// Releases none of those songs come from, such as a later edition of an album, go last, newest
+/// first. An artist with no albums or EPs gets their singles instead.
+fn popular_albums(releases: Vec<Album>, songs: &[Track]) -> Vec<Album> {
+    let mut found: HashMap<&str, Vec<u32>> = HashMap::new();
+    for song in songs {
+        if let Some(album) = song.album_id.as_deref() {
+            found.entry(album).or_default().push(song.popularity);
+        }
+    }
+    let weight = |album: &Album| -> u32 {
+        let Some(found) = found.get(album.id.as_str()) else {
+            return 0;
+        };
+        let mut found = found.clone();
+        found.sort_unstable_by(|a, b| b.cmp(a));
+        found.iter().zip([4, 2, 1]).map(|(p, w)| p * w).sum()
+    };
+    let own = |album: &Album| matches!(album.release_type, ReleaseType::Album | ReleaseType::Ep);
+    let mut albums: Vec<Album> = match releases.iter().any(own) {
+        true => releases.into_iter().filter(own).collect(),
+        false => releases
+            .into_iter()
+            .filter(|album| album.release_type == ReleaseType::Single)
+            .collect(),
+    };
+    // the releases come newest first and the sort is stable, so ties stay newest first
+    albums.sort_by_cached_key(|album| std::cmp::Reverse(weight(album)));
+    albums
+}
+
+#[derive(Serialize)]
+struct MeDto {
+    id: String,
+    name: String,
+}
+
+#[derive(Clone, Serialize)]
+struct WordDto {
+    s: u64,
+    e: u64,
+    t: String,
+}
+
+#[derive(Clone, Serialize)]
+struct LaneDto {
+    s: u64,
+    e: Option<u64>,
+    t: String,
+    w: Option<Vec<WordDto>>,
+}
+
+#[derive(Clone, Serialize)]
+struct LineDto {
+    s: u64,
+    e: Option<u64>,
+    t: String,
+    w: Option<Vec<WordDto>>,
+    /// Background vocals sung with this line.
+    bg: Vec<LaneDto>,
+    /// A second singer, shown on the other side.
+    counter: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct LyricsDto {
+    id: String,
+    source: Option<String>,
+    /// The service a sheet came through when its terms ask to be named (lrc.red).
+    credit: Option<String>,
+    /// The song's writers, when the sheet names them.
+    writers: Vec<String>,
+    synced: bool,
+    lines: Vec<LineDto>,
+    plain: Option<String>,
+}
+
+fn words(list: &Option<Vec<LyricsWord>>) -> Option<Vec<WordDto>> {
+    list.as_ref().map(|words| {
+        words
+            .iter()
+            .map(|w| WordDto {
+                s: ms(w.start),
+                e: ms(w.end),
+                t: w.text.clone(),
+            })
+            .collect()
+    })
+}
+
+fn line(l: &LyricsLine) -> LineDto {
+    LineDto {
+        s: ms(l.start),
+        e: l.end.map(ms),
+        t: l.text.clone(),
+        w: words(&l.words),
+        bg: l
+            .secondary
+            .iter()
+            .map(|lane| LaneDto {
+                s: ms(lane.start),
+                e: lane.end.map(ms),
+                t: lane.text.clone(),
+                w: words(&lane.words),
+            })
+            .collect(),
+        counter: !l.voice.lead(),
+    }
+}
+
+fn lyrics_dto(id: &str, hit: Option<&LyricsHit>) -> LyricsDto {
+    let mut out = LyricsDto {
+        id: id.to_owned(),
+        source: None,
+        credit: None,
+        writers: Vec::new(),
+        synced: false,
+        lines: Vec::new(),
+        plain: None,
+    };
+    let Some(hit) = hit else {
+        return out;
+    };
+    out.source = Some(hit.source.to_owned());
+    out.credit = lyrics::credit(hit.source).map(|c| c.name.to_owned());
+    out.writers = hit.writers.clone();
+    match &hit.lyrics {
+        Lyrics::Synced { lines } => {
+            out.synced = true;
+            out.lines = lines.iter().map(line).collect();
+        }
+        Lyrics::Plain { text, .. } => {
+            out.plain = (!text.trim().is_empty()).then(|| text.clone());
+        }
+    }
+    out
+}
+
+// ---------- player state ----------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repeat {
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    fn remote(self) -> RemoteRepeat {
+        match self {
+            Repeat::Off => RemoteRepeat::Off,
+            Repeat::All => RemoteRepeat::All,
+            Repeat::One => RemoteRepeat::One,
+        }
+    }
+
+    fn from_remote(repeat: RemoteRepeat) -> Self {
+        match repeat {
+            RemoteRepeat::Off => Repeat::Off,
+            RemoteRepeat::All => Repeat::All,
+            RemoteRepeat::One => Repeat::One,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Repeat::Off => "off",
+            Repeat::All => "all",
+            Repeat::One => "one",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct Status {
+    /// idle | loading | playing | paused
+    state: &'static str,
+    track: Option<TrackDto>,
+    position_ms: u64,
+    duration_ms: u64,
+    index: usize,
+    queue_len: usize,
+    volume: f32,
+    /// One D-pad step of the volume slider: a unit of the TV's own volume, or a tenth of the gain.
+    volume_step: f32,
+    shuffle: bool,
+    /// off | all | one
+    repeat: &'static str,
+    liked: bool,
+    /// What plays after this track as the repeat mode stands, for the UI's "Up next" card.
+    next: Option<TrackDto>,
+    /// The Spotify Jam the account is in, host first, for the player's corner.
+    jam: Option<Vec<JamMemberDto>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct JamMemberDto {
+    /// Stable across updates, so the UI can tell who joined or left.
+    id: String,
+    name: String,
+    image: Option<String>,
+    host: bool,
+    you: bool,
+}
+
+/// The people in a Jam, the host first, then in Spotify's order.
+fn jam_members(jam: &Jam) -> Vec<JamMemberDto> {
+    let mut members: Vec<JamMemberDto> = jam
+        .members
+        .iter()
+        .map(|m| JamMemberDto {
+            id: m.id.clone(),
+            name: if m.name.is_empty() {
+                m.username.clone()
+            } else {
+                m.name.clone()
+            },
+            image: m.image.clone(),
+            host: m.host,
+            you: m.you,
+        })
+        .collect();
+    members.sort_by_key(|m| !m.host);
+    members
+}
+
+struct Inner {
+    /// The queue in play order.
+    queue: Vec<Track>,
+    /// The queue as it was started, to come back to when shuffle is turned off.
+    original: Vec<Track>,
+    index: usize,
+    shuffle: bool,
+    repeat: Repeat,
+    /// The collection the queue was started from, as Spotify Connect names it.
+    context: Option<Collection>,
+    /// Whether this device holds playback on the account, so its state is reported.
+    claimed: bool,
+    status: Status,
+}
+
+/// A track list the UI was shown and when it was last read, or a read of it started.
+type Kept = (Instant, Arc<Vec<Track>>);
+/// The library's playlists and when they were last read, or a read of them started.
+type Shelf = (Instant, Arc<Vec<PlaylistDto>>);
+/// The home feed and when it was last read, or a read of it started.
+type Feed = (Instant, Arc<Vec<SectionDto>>);
+/// A lyrics sheet and when it was found.
+type Sheet = (Instant, Arc<LyricsDto>);
+
+struct App {
+    me: MeDto,
+    api: Arc<dyn MusicApi>,
+    player: Box<dyn Player>,
+    inner: Mutex<Inner>,
+    saved: Mutex<HashSet<String>>,
+    lyric_sources: Vec<Arc<dyn LyricsProvider>>,
+    lyrics_cache: Mutex<HashMap<String, Sheet>>,
+    /// Track lists the UI was shown, by `list_key`, so playing from one starts at once and with
+    /// the indexes the UI drew.
+    lists: Mutex<HashMap<String, Kept>>,
+    /// The library's playlists, answered at once and read again in the background.
+    library: Mutex<Option<Shelf>>,
+    /// Whether mosaics are being drawn, so only one round runs at a time.
+    mosaics: AtomicBool,
+    /// The home feed, answered at once and read again in the background now and then.
+    home: Mutex<Option<Feed>>,
+    /// Counts the Music app's comings and goings, so a close waits for the latest one.
+    ui_turn: AtomicU64,
+    link: Option<Arc<Connect>>,
+    /// The TV's own volume, which Spotify Connect and the UI move when it is there.
+    tv_volume: Option<TvVolume>,
+    /// The last state told to Spotify Connect.
+    sent: Mutex<Option<Arc<Snapshot>>>,
+    tx: broadcast::Sender<String>,
+    /// Whether Spotify's Soloist plays here (set up with `sonorad soloist`). It is a Spotify
+    /// Connect device of its own and reports what it plays, so this device then never does,
+    /// and the release Soloist's start brings is not a reason to pause.
+    soloist: bool,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl App {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        locked(&self.inner)
+    }
+
+    fn publish(&self, inner: &Inner) {
+        if let Ok(json) = serde_json::to_string(&view(inner)) {
+            let _ = self.tx.send(json);
+        }
+        self.report(inner);
+    }
+
+    /// Tells the account's other apps what plays here, while this device holds playback.
+    fn report(&self, inner: &Inner) {
+        let Some(link) = &self.link else {
+            return;
+        };
+        let mut sent = locked(&self.sent);
+        // with Soloist, it reports itself as the device that plays; reporting here too would
+        // take playback from it and back again
+        let now = match inner.claimed && !self.soloist {
+            true => snapshot(inner),
+            false => None,
+        };
+        match now {
+            None => {
+                if sent.take().is_some() {
+                    link.send(Request::Publish(None));
+                }
+            }
+            Some(now) => {
+                let reason = sent
+                    .as_ref()
+                    .map_or(Some("first report"), |before| now.change(before));
+                if let Some(reason) = reason {
+                    log::debug!("connect: reporting because of the {reason}");
+                    let now = Arc::new(now);
+                    *sent = Some(now.clone());
+                    link.send(Request::Publish(Some(now)));
+                }
+            }
+        }
+    }
+
+    fn status(&self) -> Status {
+        view(&self.lock())
+    }
+
+    /// Sets the volume, 0..1: the TV's own when it can be set, else Sonora's software gain.
+    fn set_volume(&self, level: f32) -> Status {
+        let level = level.clamp(0.0, 1.0);
+        match &self.tv_volume {
+            Some(tv) if tv.adjustable() => tv.set(level),
+            _ => self.player.set_gain(level),
+        }
+        let mut inner = self.lock();
+        inner.status.volume = level;
+        self.publish(&inner);
+        view(&inner)
+    }
+
+    /// The TV's volume moved (the remote, another app): show it here and on the account's devices.
+    fn on_tv_volume(&self, level: f32) {
+        let mut inner = self.lock();
+        if (inner.status.volume - level).abs() < 0.005 {
+            return;
+        }
+        inner.status.volume = level;
+        self.publish(&inner);
+    }
+
+    fn start(&self, list: Vec<Track>, index: usize, context: Option<Collection>) -> Result<()> {
+        let list = playable(list);
+        if list.is_empty() {
+            return Err(anyhow!("nothing playable"));
+        }
+        let mut inner = self.lock();
+        inner.index = index.min(list.len() - 1);
+        inner.original = list.clone();
+        inner.queue = list;
+        inner.context = context;
+        inner.claimed = true;
+        if inner.shuffle {
+            let from = inner.index + 1;
+            fastrand::shuffle(&mut inner.queue[from..]);
+        }
+        self.load_current(&mut inner)
+    }
+
+    fn load_current(&self, inner: &mut Inner) -> Result<()> {
+        self.load_at(inner, Duration::ZERO, true)
+    }
+
+    /// Loads the queue's current track at `at`, playing or paused.
+    fn load_at(&self, inner: &mut Inner, at: Duration, play: bool) -> Result<()> {
+        let Some(track) = inner.queue.get(inner.index).map(dto) else {
+            inner.status.state = "idle";
+            inner.status.position_ms = 0;
+            self.publish(inner);
+            return Ok(());
+        };
+        if play {
+            self.player.load(&track.id, at, false)?;
+        } else {
+            self.player.load_paused_at(&track.id, at)?;
+        }
+        inner.status.liked = locked(&self.saved).contains(&track.id);
+        inner.status.state = if play { "loading" } else { "paused" };
+        inner.status.position_ms = ms(at);
+        inner.status.duration_ms = track.duration_ms;
+        inner.status.track = Some(track);
+        inner.status.index = inner.index;
+        inner.status.queue_len = inner.queue.len();
+        self.publish(inner);
+        Ok(())
+    }
+
+    /// Moves on after a track, as the repeat mode says.
+    fn advance(&self, inner: &mut Inner, finished: bool) -> Result<()> {
+        if finished && inner.repeat == Repeat::One {
+            return self.load_current(inner);
+        }
+        inner.index += 1;
+        if inner.index >= inner.queue.len() && inner.repeat != Repeat::Off {
+            inner.index = 0;
+        }
+        self.load_current(inner)
+    }
+
+    fn step(&self, forward: bool) -> Result<()> {
+        let mut inner = self.lock();
+        if forward {
+            return self.advance(&mut inner, false);
+        }
+        if inner.status.position_ms > 3_000 || inner.index == 0 {
+            self.player.seek(Duration::ZERO);
+            return Ok(());
+        }
+        inner.index -= 1;
+        self.load_current(&mut inner)
+    }
+
+    fn jump(&self, index: usize) -> Result<()> {
+        let mut inner = self.lock();
+        if index >= inner.queue.len() {
+            return Err(anyhow!("there is no track {index} in the queue"));
+        }
+        inner.index = index;
+        self.load_current(&mut inner)
+    }
+
+    fn set_shuffle(&self, on: bool) {
+        let mut inner = self.lock();
+        if inner.shuffle == on {
+            return;
+        }
+        inner.shuffle = on;
+        if on {
+            let from = (inner.index + 1).min(inner.queue.len());
+            fastrand::shuffle(&mut inner.queue[from..]);
+        } else if let Some(current) = inner.queue.get(inner.index).map(|t| t.id.clone()) {
+            inner.queue = inner.original.clone();
+            inner.index = inner
+                .queue
+                .iter()
+                .position(|t| t.id == current)
+                .unwrap_or(0);
+            inner.status.index = inner.index;
+        } else {
+            inner.queue = inner.original.clone();
+        }
+        inner.status.shuffle = on;
+        self.publish(&inner);
+    }
+
+    fn set_repeat(&self, repeat: Repeat) {
+        let mut inner = self.lock();
+        inner.repeat = repeat;
+        inner.status.repeat = repeat.as_str();
+        self.publish(&inner);
+    }
+
+    fn on_event(&self, event: PlaybackEvent) {
+        let mut inner = self.lock();
+        let current = inner.status.track.as_ref().map(|t| t.id.clone());
+        if let (Some(id), Some(current)) = (event.id(), current.as_deref())
+            && id != current
+        {
+            return; // a late event of a track we already left
+        }
+        match event {
+            PlaybackEvent::Loading { .. } => inner.status.state = "loading",
+            PlaybackEvent::Playing { at, .. } => {
+                inner.status.state = "playing";
+                inner.status.position_ms = ms(at);
+            }
+            PlaybackEvent::Paused { at, .. } => {
+                inner.status.state = "paused";
+                inner.status.position_ms = ms(at);
+            }
+            PlaybackEvent::Position { at, .. } | PlaybackEvent::Seeked { at, .. } => {
+                inner.status.position_ms = ms(at);
+            }
+            PlaybackEvent::Length { duration, .. } => {
+                inner.status.duration_ms = ms(duration);
+            }
+            PlaybackEvent::Ended { .. } => {
+                if let Err(error) = self.advance(&mut inner, true) {
+                    log::warn!("serve: cannot load the next track: {error:#}");
+                }
+                return;
+            }
+            PlaybackEvent::Unavailable { .. } => {
+                if let Err(error) = self.advance(&mut inner, false) {
+                    log::warn!("serve: cannot skip an unavailable track: {error:#}");
+                }
+                return;
+            }
+            _ => return,
+        }
+        self.publish(&inner);
+    }
+
+    /// Another device started playback here: a UI on screen opens the full-screen player. The
+    /// Music app is never launched for it, so a play from Spotify while the TV shows something
+    /// else only plays.
+    fn show_player(&self) {
+        let _ = self.tx.send(r#"{"open":"player"}"#.to_owned());
+    }
+
+    /// Reads a collection's tracks fresh and keeps the playable ones for `play`.
+    async fn fetch_list(&self, kind: &str, id: &str) -> Result<Arc<Vec<Track>>> {
+        let list = match kind {
+            "playlist" => self.api.playlist_tracks(id).await?,
+            "album" => self.api.album_tracks(id).await?,
+            "artist" => self.api.artist_tracks(id).await?,
+            "liked" => liked_newest_first(self.api.as_ref()).await?,
+            "search" => self.api.search(id).await?,
+            "track" => vec![self.api.track(id).await?],
+            other => return Err(anyhow!("unknown kind `{other}`")),
+        };
+        Ok(self.keep(list_key(kind, id), list))
+    }
+
+    /// The list the UI was shown for `kind` and `id` while it is kept, else a fresh read.
+    async fn list(&self, kind: &str, id: &str) -> Result<Arc<Vec<Track>>> {
+        let kept = locked(&self.lists)
+            .get(&list_key(kind, id))
+            .filter(|(at, _)| at.elapsed() < LIST_KEEP)
+            .map(|(_, list)| list.clone());
+        match kept {
+            Some(list) => Ok(list),
+            None => self.fetch_list(kind, id).await,
+        }
+    }
+
+    /// A list for a page, at once when it is kept: the kept one is answered and, unless it is
+    /// fresh, read again in the background; when that read differs, the UIs are told
+    /// (`{"list":"<path>"}`, the path the UI asked) to ask again. Nothing kept: a fresh read.
+    async fn page_list(self: &Arc<Self>, kind: &'static str, id: &str) -> Result<Arc<Vec<Track>>> {
+        let (kept, again) = {
+            let mut lists = locked(&self.lists);
+            match lists
+                .get_mut(&list_key(kind, id))
+                .filter(|(at, _)| at.elapsed() < LIST_KEEP)
+            {
+                None => (None, false),
+                Some((at, list)) => {
+                    // marked as read now, so a second look meanwhile does not read it again too
+                    let again = at.elapsed() >= LIST_FRESH;
+                    if again {
+                        *at = Instant::now();
+                    }
+                    (Some(list.clone()), again)
+                }
+            }
+        };
+        let Some(kept) = kept else {
+            return self.fetch_list(kind, id).await;
+        };
+        if again {
+            self.read_again(kind, id.to_owned(), kept.clone());
+        }
+        Ok(kept)
+    }
+
+    /// Reads a kept list again in the background; when it differs from `shown`, what the UIs
+    /// were answered, they are told (`{"list":"<path>"}`) to ask again.
+    fn read_again(self: &Arc<Self>, kind: &'static str, id: String, shown: Arc<Vec<Track>>) {
+        let app = self.clone();
+        tokio::spawn(async move {
+            match app.fetch_list(kind, &id).await {
+                Ok(fresh) if !same_tracks(&fresh, &shown) => {
+                    let path = match kind {
+                        "liked" => "liked".to_owned(),
+                        _ => format!("{kind}/{id}"),
+                    };
+                    log::info!(
+                        "serve: {path} changed: {} -> {} songs",
+                        shown.len(),
+                        fresh.len()
+                    );
+                    let _ = app.tx.send(serde_json::json!({ "list": path }).to_string());
+                }
+                Ok(_) => {}
+                Err(error) => log::debug!("serve: cannot read {kind} {id} again: {error:#}"),
+            }
+        });
+    }
+
+    /// Keeps the playable tracks of `list` under `key`, dropping lapsed lists and, past `LISTS`,
+    /// the oldest one.
+    fn keep(&self, key: String, list: Vec<Track>) -> Arc<Vec<Track>> {
+        let list = Arc::new(playable(list));
+        let mut lists = locked(&self.lists);
+        lists.retain(|_, (at, _)| at.elapsed() < LIST_KEEP);
+        if lists.len() >= LISTS
+            && !lists.contains_key(&key)
+            && let Some(oldest) = lists
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(key, _)| key.clone())
+        {
+            lists.remove(&oldest);
+        }
+        lists.insert(key, (Instant::now(), list.clone()));
+        list
+    }
+
+    /// The library's playlists, at once when they are kept: read again in the background unless
+    /// fresh, and when that read differs the UIs are told (`{"list":"playlists"}`). Nothing kept:
+    /// a fresh read. Either way, playlists without a picture get their mosaics afterwards.
+    async fn library(self: &Arc<Self>) -> Result<Arc<Vec<PlaylistDto>>> {
+        let (kept, again) = {
+            let mut library = locked(&self.library);
+            match library.as_mut() {
+                None => (None, false),
+                Some((at, list)) => {
+                    let again = at.elapsed() >= LIST_FRESH;
+                    if again {
+                        *at = Instant::now();
+                    }
+                    (Some(list.clone()), again)
+                }
+            }
+        };
+        let Some(kept) = kept else {
+            let list = self.read_library().await?;
+            self.fill_mosaics();
+            return Ok(list);
+        };
+        if again {
+            let app = self.clone();
+            let shown = kept.clone();
+            tokio::spawn(async move {
+                match app.read_library().await {
+                    Ok(fresh) => {
+                        if shelf_json(&fresh) != shelf_json(&shown) {
+                            log::info!("serve: the library changed");
+                            let _ = app.tx.send(r#"{"list":"playlists"}"#.to_owned());
+                        }
+                        app.fill_mosaics();
+                    }
+                    Err(error) => log::debug!("serve: cannot read the library again: {error:#}"),
+                }
+            });
+        }
+        Ok(kept)
+    }
+
+    /// Reads the library's playlists and keeps them. What a read could not tell comes from the
+    /// list kept before: an owner Spotify answered only by account id, a mosaic.
+    async fn read_library(&self) -> Result<Arc<Vec<PlaylistDto>>> {
+        let fresh = self.api.playlists().await?;
+        let before = locked(&self.library).as_ref().map(|(_, list)| list.clone());
+        let known: HashMap<&str, &PlaylistDto> = before
+            .iter()
+            .flat_map(|list| list.iter())
+            .map(|p| (p.id.as_str(), p))
+            .collect();
+        let list: Vec<PlaylistDto> = fresh
+            .iter()
+            .map(|p| {
+                let mut p = playlist(p);
+                if let Some(old) = known.get(p.id.as_str()) {
+                    if !p.named && old.named {
+                        p.owner = old.owner.clone();
+                        p.named = true;
+                    }
+                    if p.cover.is_none() {
+                        p.covers = old.covers.clone();
+                    }
+                }
+                p
+            })
+            .collect();
+        let list = Arc::new(list);
+        *locked(&self.library) = Some((Instant::now(), list.clone()));
+        Ok(list)
+    }
+
+    /// Draws the mosaic of every kept playlist without a picture (the covers of its first
+    /// albums), one playlist after another in the background, then tells the UIs the library
+    /// changed. Only one round runs at a time.
+    fn fill_mosaics(self: &Arc<Self>) {
+        if self.mosaics.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let app = self.clone();
+        tokio::spawn(async move {
+            let missing: Vec<String> = locked(&app.library)
+                .as_ref()
+                .map(|(_, list)| {
+                    list.iter()
+                        .filter(|p| p.cover.is_none() && p.covers.is_empty() && p.track_count > 0)
+                        .map(|p| p.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut found = HashMap::new();
+            for id in missing {
+                match app.api.playlist_covers(&id, MOSAIC).await {
+                    Ok(covers) if !covers.is_empty() => {
+                        found.insert(id, covers);
+                    }
+                    Ok(_) => {}
+                    Err(error) => log::debug!("serve: no mosaic for {id}: {error:#}"),
+                }
+            }
+            if !found.is_empty() {
+                let drawn = found.len();
+                if let Some((_, list)) = locked(&app.library).as_mut() {
+                    let mut next = (**list).clone();
+                    for p in &mut next {
+                        if let Some(covers) = found.remove(&p.id) {
+                            p.covers = covers;
+                        }
+                    }
+                    *list = Arc::new(next);
+                }
+                log::info!("serve: drew {drawn} playlist mosaics");
+                let _ = app.tx.send(r#"{"list":"playlists"}"#.to_owned());
+            }
+            app.mosaics.store(false, Ordering::Release);
+        });
+    }
+
+    /// Liked Songs changed (a like or an unlike): the kept list is read again in the background
+    /// and answered meanwhile, so the next look at it stays instant and is drawn again once the
+    /// new list is in.
+    fn forget_liked(self: &Arc<Self>) {
+        let kept = locked(&self.lists)
+            .get(&list_key("liked", ""))
+            .map(|(_, list)| list.clone());
+        match kept {
+            Some(shown) => self.read_again("liked", String::new(), shown),
+            None => {
+                let app = self.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = app.fetch_list("liked", "").await {
+                        log::debug!("serve: cannot read Liked Songs again: {error:#}");
+                    }
+                });
+            }
+        }
+    }
+
+    // ---------- Spotify Connect: what the account's other apps ask of this device ----------
+
+    async fn on_connect(self: &Arc<Self>, event: Event) {
+        match event {
+            Event::Command(command) => self.remote(command).await,
+            Event::Jam(jam) => {
+                let members = jam.as_ref().map(jam_members).filter(|m| !m.is_empty());
+                log::info!(
+                    "connect: jam with {} people",
+                    members.as_ref().map_or(0, Vec::len)
+                );
+                let mut inner = self.lock();
+                inner.status.jam = members;
+                self.publish(&inner);
+            }
+            Event::Liked { track, liked } => {
+                self.forget_liked();
+                {
+                    let mut saved = locked(&self.saved);
+                    if liked {
+                        saved.insert(track.clone());
+                    } else {
+                        saved.remove(&track);
+                    }
+                }
+                let mut inner = self.lock();
+                if inner.status.track.as_ref().map(|t| t.id.as_str()) == Some(track.as_str()) {
+                    inner.status.liked = liked;
+                    self.publish(&inner);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn remote(&self, command: Command) {
+        log::info!("connect: {}", command_name(&command));
+        match command {
+            Command::Play => {
+                let resumed_here = !std::mem::replace(&mut self.lock().claimed, true);
+                self.player.play();
+                if resumed_here {
+                    self.show_player();
+                }
+            }
+            Command::Pause => self.player.pause(),
+            Command::Next => self
+                .step(true)
+                .unwrap_or_else(|e| log::warn!("connect: next: {e:#}")),
+            Command::Previous => self
+                .step(false)
+                .unwrap_or_else(|e| log::warn!("connect: previous: {e:#}")),
+            Command::Seek(at) => self.player.seek(at),
+            Command::Volume(level) => {
+                self.set_volume(level);
+            }
+            Command::Shuffle(on) => self.set_shuffle(on),
+            Command::Repeat(mode) => self.set_repeat(Repeat::from_remote(mode)),
+            Command::Enqueue { id, .. } => match self.api.track(&id).await {
+                Ok(track) => {
+                    let mut inner = self.lock();
+                    let at = (inner.index + 1).min(inner.queue.len());
+                    inner.queue.insert(at, track);
+                    inner.status.queue_len = inner.queue.len();
+                    self.publish(&inner);
+                }
+                Err(error) => log::warn!("connect: cannot queue {id}: {error:#}"),
+            },
+            Command::Start(start) => {
+                if let Err(error) = self.remote_start(start.clone()).await {
+                    // seen right after a restart: none of the tracks could be read; once more later
+                    log::warn!(
+                        "connect: cannot start what was asked ({error:#}), trying again in 2 s"
+                    );
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    if let Err(error) = self.remote_start(start).await {
+                        log::warn!("connect: cannot start what was asked: {error:#}");
+                    }
+                }
+            }
+            Command::SetQueue { upcoming } => {
+                let ids: Vec<String> = upcoming.iter().map(|t| t.id.clone()).collect();
+                let tracks = self.resolve(ids).await;
+                let mut inner = self.lock();
+                let keep = (inner.index + 1).min(inner.queue.len());
+                inner.queue.truncate(keep);
+                inner.queue.extend(tracks);
+                inner.status.queue_len = inner.queue.len();
+                self.publish(&inner);
+            }
+            Command::Released => {
+                // another device took playback over: stop here and stop reporting; with Soloist
+                // the device that took over is (as far as can be told) Soloist starting to play
+                // what this one asked for, so the music goes on
+                if !self.soloist {
+                    self.player.pause();
+                }
+                let mut inner = self.lock();
+                inner.claimed = false;
+                self.publish(&inner);
+            }
+        }
+    }
+
+    /// Playback handed to this device, or a collection started on it from another app.
+    async fn remote_start(&self, start: Start) -> Result<()> {
+        let state = start.state.clone();
+        let wanted = state.track.as_ref().map(|t| t.id.clone());
+        if !start.restart {
+            // a queue edit only: keep what plays, take the new order after it
+            let ids: Vec<String> = state.upcoming.iter().map(|t| t.id.clone()).collect();
+            let tracks = self.resolve(ids).await;
+            let mut inner = self.lock();
+            let keep = (inner.index + 1).min(inner.queue.len());
+            inner.queue.truncate(keep);
+            inner.queue.extend(tracks);
+            inner.status.queue_len = inner.queue.len();
+            self.publish(&inner);
+            return Ok(());
+        }
+        let listed = match &state.context {
+            Some(Collection::Album(id)) => self.api.album_tracks(id).await.unwrap_or_default(),
+            Some(Collection::Playlist(id)) => {
+                self.api.playlist_tracks(id).await.unwrap_or_default()
+            }
+            Some(Collection::Saved) => liked_newest_first(self.api.as_ref())
+                .await
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let listed = playable(listed);
+        let found = state
+            .index
+            .filter(|at| listed.get(*at).is_some_and(|t| t.id == wanted))
+            .or_else(|| listed.iter().position(|t| t.id == wanted));
+        let (queue, original, index, context) = match found {
+            Some(index) if !start.preserve_queue => {
+                let mut queue = listed.clone();
+                if state.shuffle == Some(true) {
+                    fastrand::shuffle(&mut queue[index + 1..]);
+                }
+                (queue, listed, index, state.context.clone())
+            }
+            _ => {
+                // the order the other app had: recent tracks, the track, what comes next
+                let previous: Vec<String> = state
+                    .previous
+                    .iter()
+                    .rev()
+                    .take(10)
+                    .rev()
+                    .map(|t| t.id.clone())
+                    .collect();
+                let ids: Vec<String> = previous
+                    .iter()
+                    .cloned()
+                    .chain(wanted.clone())
+                    .chain(state.upcoming.iter().take(60).map(|t| t.id.clone()))
+                    .collect();
+                let tracks = self.resolve(ids).await;
+                let index = tracks.iter().position(|t| t.id == wanted).unwrap_or(0);
+                (tracks.clone(), tracks, index, state.context.clone())
+            }
+        };
+        if queue.is_empty() {
+            return Err(anyhow!("none of the tracks could be read"));
+        }
+        let mut inner = self.lock();
+        inner.queue = queue;
+        inner.original = original;
+        inner.index = index;
+        inner.context = context;
+        inner.claimed = true;
+        if let Some(shuffle) = state.shuffle {
+            inner.shuffle = shuffle;
+            inner.status.shuffle = shuffle;
+        }
+        if let Some(repeat) = state.repeat {
+            inner.repeat = Repeat::from_remote(repeat);
+            inner.status.repeat = inner.repeat.as_str();
+        }
+        // with the TV's own volume, a transfer keeps the TV where it is (it may say 100%)
+        if self.tv_volume.is_none() {
+            inner.status.volume = state.volume.clamp(0.0, 1.0);
+            self.player.set_gain(inner.status.volume);
+        }
+        self.load_at(&mut inner, state.live_position(), state.playing)?;
+        drop(inner);
+        if state.playing {
+            self.show_player();
+        }
+        Ok(())
+    }
+
+    /// Reads tracks by id, in order, leaving out the ones that cannot be read or played.
+    async fn resolve(&self, ids: Vec<String>) -> Vec<Track> {
+        let mut reads = tokio::task::JoinSet::new();
+        for (at, id) in ids.into_iter().enumerate() {
+            let api = self.api.clone();
+            reads.spawn(async move { (at, api.track(&id).await) });
+        }
+        let mut found = Vec::new();
+        while let Some(done) = reads.join_next().await {
+            if let Ok((at, Ok(track))) = done {
+                found.push((at, track));
+            }
+        }
+        found.sort_by_key(|(at, _)| *at);
+        playable(found.into_iter().map(|(_, track)| track).collect())
+    }
+
+    /// Asks every lyrics source at once and keeps the best sheet, as Sonora ranks them.
+    async fn lyrics_for(&self, track: &Track) -> Arc<LyricsDto> {
+        let id = track.id.clone().unwrap_or_default();
+        if let Some((_, found)) = locked(&self.lyrics_cache).get(&id) {
+            return found.clone();
+        }
+        let query = LyricsQuery {
+            title: track.name.clone(),
+            artist: track.artists.clone(),
+            album: (!track.album.is_empty()).then(|| track.album.clone()),
+            duration: track.duration,
+            track: Some(TrackKey {
+                provider: "spotify",
+                id: id.clone(),
+            }),
+        };
+        let mut asks = tokio::task::JoinSet::new();
+        for source in &self.lyric_sources {
+            let source = source.clone();
+            let query = query.clone();
+            asks.spawn(
+                async move { tokio::time::timeout(LYRICS_TIMEOUT, source.search(&query)).await },
+            );
+        }
+        let mut hits = Vec::new();
+        while let Some(answer) = asks.join_next().await {
+            match answer {
+                Ok(Ok(Ok(found))) => hits.extend(found),
+                Ok(Ok(Err(error))) => log::debug!("serve: a lyrics source failed: {error:#}"),
+                Ok(Err(_)) => log::debug!("serve: a lyrics source timed out"),
+                Err(error) => log::debug!("serve: a lyrics task failed: {error}"),
+            }
+        }
+        let priority: Vec<String> = LYRICS_PRIORITY.iter().map(|s| (*s).to_owned()).collect();
+        let ranked = logic::lyrics::ordered(&query, hits, &priority, true);
+        let sheet = Arc::new(lyrics_dto(&id, ranked.first()));
+        let mut kept = locked(&self.lyrics_cache);
+        if kept.len() >= LYRICS_KEPT
+            && let Some(oldest) = kept
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(id, _)| id.clone())
+        {
+            kept.remove(&oldest);
+        }
+        kept.insert(id, (Instant::now(), sheet.clone()));
+        sheet
+    }
+
+    /// The home feed, at once when it is kept (read again in the background once it is
+    /// `HOME_FRESH` old; the UI gets the new one the next time it starts), else a fresh read.
+    async fn home(self: &Arc<Self>) -> Result<Arc<Vec<SectionDto>>> {
+        let (kept, again) = {
+            let mut home = locked(&self.home);
+            match home.as_mut() {
+                None => (None, false),
+                Some((at, feed)) => {
+                    let again = at.elapsed() >= HOME_FRESH;
+                    if again {
+                        *at = Instant::now();
+                    }
+                    (Some(feed.clone()), again)
+                }
+            }
+        };
+        let Some(kept) = kept else {
+            return self.read_home().await;
+        };
+        if again {
+            let app = self.clone();
+            tokio::spawn(async move {
+                if let Err(error) = app.read_home().await {
+                    log::debug!("serve: cannot read the home feed again: {error:#}");
+                }
+            });
+        }
+        Ok(kept)
+    }
+
+    /// Reads the home feed and keeps it.
+    async fn read_home(&self) -> Result<Arc<Vec<SectionDto>>> {
+        let feed = self.api.home().await?;
+        let sections: Vec<SectionDto> = feed
+            .sections
+            .iter()
+            .map(|section| SectionDto {
+                title: section.title.clone(),
+                items: section.items.iter().filter_map(item).collect(),
+            })
+            .filter(|section| !section.items.is_empty())
+            .collect();
+        let sections = Arc::new(sections);
+        *locked(&self.home) = Some((Instant::now(), sections.clone()));
+        Ok(sections)
+    }
+
+    /// The Music app came on screen or left it. Left for `CLOSE_AWAY_AFTER`, it is closed so
+    /// WebAppMgr frees its memory; coming back before that keeps it as it was. It is not closed
+    /// while it (or the screen saver over it) is in front, whatever the last word was.
+    fn ui_seen(self: &Arc<Self>, shown: bool) {
+        let turn = self.ui_turn.fetch_add(1, Ordering::AcqRel) + 1;
+        if shown {
+            log::info!("ui: the Music app is on screen");
+            return;
+        }
+        log::info!("ui: the Music app left the screen, closing it in 30 s");
+        let app = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(CLOSE_AWAY_AFTER).await;
+            if app.ui_turn.load(Ordering::Acquire) != turn {
+                return;
+            }
+            let front = front_app().await.unwrap_or_default();
+            if front == MUSIC_APP || front == SCREEN_SAVER_APP {
+                log::info!("ui: not closing the Music app, {front} is in front");
+                return;
+            }
+            let payload = format!(r#"{{"id":"{MUSIC_APP}"}}"#);
+            match crate::luna::call(CLOSE_APP, &payload).await {
+                Ok(()) => {
+                    log::info!("ui: closed the Music app after 30 s away (in front: {front})")
+                }
+                Err(error) => log::warn!("ui: cannot close the Music app: {error:#}"),
+            }
+        });
+    }
+}
+
+/// The status as the UI gets it: what is stored plus the track that comes next.
+fn view(inner: &Inner) -> Status {
+    let mut status = inner.status.clone();
+    status.next = upcoming(inner).map(dto);
+    status
+}
+
+/// The track that plays after the current one; none on repeat one or at the end of the queue.
+fn upcoming(inner: &Inner) -> Option<&Track> {
+    if inner.repeat == Repeat::One {
+        return None;
+    }
+    let next = match inner.queue.get(inner.index + 1) {
+        Some(track) => track,
+        None if inner.repeat == Repeat::All => inner.queue.first()?,
+        None => return None,
+    };
+    let current = inner.queue.get(inner.index).and_then(|t| t.id.as_deref());
+    (next.id.as_deref() != current).then_some(next)
+}
+
+fn queued(track: &Track) -> Option<QueuedTrack> {
+    track.id.clone().map(|id| QueuedTrack::new(id, false))
+}
+
+/// What this device tells Spotify Connect about its playback.
+fn snapshot(inner: &Inner) -> Option<Snapshot> {
+    if inner.status.state == "idle" {
+        return None;
+    }
+    let track = inner.queue.get(inner.index)?;
+    let current = queued(track)?;
+    let from = inner.index.saturating_sub(10);
+    Some(Snapshot {
+        track: Some(current),
+        previous: inner.queue[from..inner.index]
+            .iter()
+            .filter_map(queued)
+            .collect(),
+        upcoming: inner
+            .queue
+            .iter()
+            .skip(inner.index + 1)
+            .take(80)
+            .filter_map(queued)
+            .collect(),
+        context: inner.context.clone(),
+        index: inner
+            .context
+            .as_ref()
+            .and_then(|_| inner.original.iter().position(|t| t.id == track.id)),
+        playing: matches!(inner.status.state, "playing" | "loading"),
+        position: Duration::from_millis(inner.status.position_ms),
+        duration: Duration::from_millis(inner.status.duration_ms),
+        volume: inner.status.volume,
+        shuffle: Some(inner.shuffle),
+        repeat: Some(inner.repeat.remote()),
+        stamp: Some(SystemTime::now()),
+    })
+}
+
+fn command_name(command: &Command) -> &'static str {
+    match command {
+        Command::Play => "play",
+        Command::Pause => "pause",
+        Command::Next => "next",
+        Command::Previous => "previous",
+        Command::Seek(_) => "seek",
+        Command::Volume(_) => "volume",
+        Command::Shuffle(_) => "shuffle",
+        Command::Repeat(_) => "repeat",
+        Command::Enqueue { .. } => "enqueue",
+        Command::Start(_) => "start",
+        Command::SetQueue { .. } => "set queue",
+        Command::Released => "released",
+    }
+}
+
+fn playback_config() -> PlaybackConfig {
+    PlaybackConfig {
+        normalisation: false,
+        gapless: true,
+        position_interval: Duration::from_secs(1),
+        gain: 1.0,
+        equalizer: EqualizerWriter::new(false, Curve::bands(&[])).reader(),
+        transcode: Transcode::default(),
+        // lossless through Soloist (once set up: `sonorad soloist`); librespot plays 320 kbps for it
+        quality: Quality::Lossless,
+        meter: Meter::default(),
+        analyzer: Analyzer::default(),
+        vault: None,
+    }
+}
+
+fn lyric_sources() -> Vec<Arc<dyn LyricsProvider>> {
+    let http = reqwest_client();
+    vec![
+        Arc::new(spotify::SpotifyLyrics::from_env()),
+        Arc::new(lyric_sources::lrcred::LrcRed::new(http.clone())),
+        Arc::new(lyric_sources::musixmatch::Musixmatch::new(http.clone())),
+        Arc::new(lyric_sources::lrclib::LrcLib::new(http)),
+    ]
+}
+
+fn reqwest_client() -> reqwest::Client {
+    reqwest::Client::new()
+}
+
+pub async fn run(session: ProviderSession) -> Result<()> {
+    let (player, mut events) = session.playback.start(playback_config());
+    let (tv_volume, mut tv_levels) = match TvVolume::start() {
+        Some((volume, levels)) => (Some(volume), Some(levels)),
+        None => (None, None),
+    };
+    let (tx, _) = broadcast::channel(64);
+    let app = Arc::new(App {
+        me: MeDto {
+            id: session.profile.id.clone(),
+            name: session.profile.display_name.clone(),
+        },
+        api: session.api.clone(),
+        player,
+        inner: Mutex::new(Inner {
+            queue: Vec::new(),
+            original: Vec::new(),
+            index: 0,
+            shuffle: false,
+            repeat: Repeat::Off,
+            context: None,
+            claimed: false,
+            status: Status {
+                state: "idle",
+                volume: 1.0,
+                volume_step: if tv_volume.is_some() { 0.01 } else { 0.1 },
+                repeat: Repeat::Off.as_str(),
+                ..Status::default()
+            },
+        }),
+        saved: Mutex::new(HashSet::new()),
+        lyric_sources: lyric_sources(),
+        lyrics_cache: Mutex::new(HashMap::new()),
+        lists: Mutex::new(HashMap::new()),
+        library: Mutex::new(None),
+        mosaics: AtomicBool::new(false),
+        home: Mutex::new(None),
+        ui_turn: AtomicU64::new(0),
+        link: session.api.connect(),
+        tv_volume,
+        sent: Mutex::new(None),
+        tx,
+        soloist: soloist::ready(),
+    });
+
+    // Spotify Connect: show up on the account's device list and take its commands
+    if let Some(link) = app.link.clone() {
+        let name = std::env::var("SONORAD_NAME").unwrap_or_else(|_| DEVICE_NAME.to_owned());
+        link.send(Request::Rename(Naming::Custom(name.clone())));
+        link.send(Request::Enable(true));
+        log::info!("connect: on the device list as {name}");
+        log::info!(
+            "playback: {}",
+            match app.soloist {
+                true =>
+                    "through Spotify's Soloist (lossless; it reports to Spotify Connect itself)",
+                false => "through librespot (320 kbps)",
+            }
+        );
+        if let Some(mut events) = link.events() {
+            let remote = app.clone();
+            tokio::spawn(async move {
+                while let Some(event) = events.recv().await {
+                    remote.on_connect(event).await;
+                }
+            });
+        }
+    }
+
+    if let Some(mut levels) = tv_levels.take() {
+        let follow = app.clone();
+        tokio::spawn(async move {
+            while let Some(level) = levels.recv().await {
+                follow.on_tv_volume(level);
+            }
+        });
+        log::info!("volume: following the TV's own volume");
+    }
+
+    let pump = app.clone();
+    tokio::spawn(async move {
+        while let Some(event) = events.next().await {
+            pump.on_event(event);
+        }
+        log::warn!("serve: the playback engine stopped");
+    });
+
+    // The home feed first (what a starting UI asks for), then Liked Songs, to show the heart
+    // (refreshed only by likes after this) and kept for the page,
+    // then the first library playlists, so the first look at each is instant.
+    let liked = app.clone();
+    tokio::spawn(async move {
+        if let Err(error) = liked.read_home().await {
+            log::warn!("serve: cannot read the home feed ahead: {error:#}");
+        }
+        match liked.api.saved_tracks().await {
+            Ok(list) => {
+                let ids: HashSet<String> = list.iter().filter_map(|t| t.id.clone()).collect();
+                log::info!("serve: {} liked songs", ids.len());
+                *locked(&liked.saved) = ids;
+                {
+                    let mut inner = liked.lock();
+                    let current = inner.status.track.as_ref().map(|t| t.id.clone());
+                    if let Some(id) = current {
+                        inner.status.liked = locked(&liked.saved).contains(&id);
+                        liked.publish(&inner);
+                    }
+                }
+                liked.keep(list_key("liked", ""), newest_first(list));
+            }
+            Err(error) => log::warn!("serve: cannot read liked songs: {error:#}"),
+        }
+        let library = match liked.read_library().await {
+            Ok(library) => library,
+            Err(error) => {
+                log::warn!("serve: cannot read the library to read ahead: {error:#}");
+                return;
+            }
+        };
+        let mut read = 0;
+        for list in library.iter().take(WARM_PLAYLISTS) {
+            match liked.fetch_list("playlist", &list.id).await {
+                Ok(_) => read += 1,
+                Err(error) => log::debug!("serve: cannot read ahead {}: {error:#}", list.id),
+            }
+        }
+        log::info!("serve: read ahead Liked Songs and {read} playlists");
+        liked.fill_mosaics();
+    });
+
+    let ui = std::env::var("SONORAD_UI").unwrap_or_else(|_| "ui".to_owned());
+    let router = Router::new()
+        .route("/api/me", get(me))
+        .route("/api/home", get(home))
+        .route("/api/playlists", get(playlists))
+        .route("/api/liked", get(liked_tracks))
+        .route("/api/state", get(state))
+        .route("/api/lyrics", get(get_lyrics))
+        .route("/api/playlist/{id}", get(playlist_tracks))
+        .route("/api/album/{id}", get(album_tracks))
+        .route("/api/artist/{id}", get(artist_page))
+        .route("/api/search", get(search))
+        .route("/api/play", post(play))
+        .route("/api/pause", post(pause))
+        .route("/api/resume", post(resume))
+        .route("/api/toggle", post(toggle))
+        .route("/api/next", post(next))
+        .route("/api/prev", post(prev))
+        .route("/api/seek", post(seek))
+        .route("/api/volume", post(volume))
+        .route("/api/shuffle", post(shuffle))
+        .route("/api/repeat", post(repeat))
+        .route("/api/like", post(like))
+        .route("/api/queue", get(queue))
+        .route("/api/jump", post(jump))
+        .route("/api/perf/run", post(perf_run))
+        .route("/api/perf", post(perf_report))
+        .route("/api/ui", post(ui_seen))
+        .route("/api/lag", post(lag))
+        .route("/ws", get(ws))
+        .fallback_service(ServeDir::new(ui))
+        .layer(CorsLayer::permissive())
+        .layer(axum::middleware::from_fn_with_state(
+            crate::guard::Token::load(),
+            crate::guard::guard,
+        ))
+        .with_state(app);
+
+    let bind = std::env::var("SONORAD_BIND").unwrap_or_else(|_| "127.0.0.1:8960".to_owned());
+    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    println!("sonorad: listening on http://{bind}");
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}
+
+// ---------- handlers ----------
+
+struct ApiError(anyhow::Error);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (StatusCode::INTERNAL_SERVER_ERROR, format!("{:#}", self.0)).into_response()
+    }
+}
+
+impl<E: Into<anyhow::Error>> From<E> for ApiError {
+    fn from(error: E) -> Self {
+        Self(error.into())
+    }
+}
+
+type ApiResult<T> = Result<Json<T>, ApiError>;
+type AppState = State<Arc<App>>;
+
+async fn me(State(app): AppState) -> ApiResult<MeDto> {
+    Ok(Json(MeDto {
+        id: app.me.id.clone(),
+        name: app.me.name.clone(),
+    }))
+}
+
+async fn home(State(app): AppState) -> ApiResult<Vec<SectionDto>> {
+    Ok(Json((*app.home().await?).clone()))
+}
+
+#[derive(Deserialize)]
+struct LagQuery {
+    ms: i64,
+}
+
+/// Sets the lyrics' lag on every open UI at once, to tune it by ear while a song plays.
+async fn lag(State(app): AppState, Query(query): Query<LagQuery>) -> StatusCode {
+    log::info!("perf: lag set to {} ms", query.ms);
+    let _ = app
+        .tx
+        .send(serde_json::json!({ "lag": query.ms }).to_string());
+    StatusCode::NO_CONTENT
+}
+
+#[derive(Deserialize)]
+struct UiQuery {
+    shown: bool,
+}
+
+/// The TV's Music app says it came on screen or left it (see `App::ui_seen`).
+async fn ui_seen(State(app): AppState, Query(query): Query<UiQuery>) -> StatusCode {
+    app.ui_seen(query.shown);
+    StatusCode::NO_CONTENT
+}
+
+/// The app in front on the TV, from the application manager.
+async fn front_app() -> Option<String> {
+    let answer = crate::luna::ask(FOREGROUND, "{}").await.ok()?;
+    let value: serde_json::Value = serde_json::from_str(answer.trim()).ok()?;
+    value.get("appId")?.as_str().map(str::to_owned)
+}
+
+const FOREGROUND: &str = "luna://com.webos.applicationManager/getForegroundAppInfo";
+const CLOSE_APP: &str = "luna://com.webos.applicationManager/closeByAppId";
+
+async fn playlists(State(app): AppState) -> ApiResult<Vec<PlaylistDto>> {
+    Ok(Json((*app.library().await?).clone()))
+}
+
+async fn liked_tracks(State(app): AppState) -> ApiResult<Vec<TrackDto>> {
+    Ok(Json(
+        app.page_list("liked", "").await?.iter().map(dto).collect(),
+    ))
+}
+
+async fn state(State(app): AppState) -> ApiResult<Status> {
+    Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+struct LyricsParams {
+    id: Option<String>,
+}
+
+async fn get_lyrics(
+    State(app): AppState,
+    Query(params): Query<LyricsParams>,
+) -> ApiResult<LyricsDto> {
+    let track = {
+        let inner = app.lock();
+        match params.id {
+            Some(id) => inner
+                .queue
+                .iter()
+                .find(|t| t.id.as_deref() == Some(id.as_str()))
+                .cloned(),
+            None => inner.queue.get(inner.index).cloned(),
+        }
+    };
+    let Some(track) = track else {
+        return Err(anyhow!("that track is not in the queue").into());
+    };
+    let sheet = app.lyrics_for(&track).await;
+    Ok(Json((*sheet).clone()))
+}
+
+async fn playlist_tracks(State(app): AppState, Path(id): Path<String>) -> ApiResult<Vec<TrackDto>> {
+    let list = app.page_list("playlist", &id).await?;
+    Ok(Json(list.iter().map(dto).collect()))
+}
+
+async fn album_tracks(State(app): AppState, Path(id): Path<String>) -> ApiResult<Vec<TrackDto>> {
+    let list = app.page_list("album", &id).await?;
+    Ok(Json(list.iter().map(dto).collect()))
+}
+
+/// An artist page: the most played songs, then the artist's own albums, the most popular first.
+/// The albums rank by the songs `artist_tracks` read, so the catalogue is only asked for the
+/// releases: handed as many ranked songs as Spotify ranks itself, it reads no releases for more,
+/// and it runs beside the song list instead of after it.
+async fn artist_page(State(app): AppState, Path(id): Path<String>) -> ApiResult<ArtistDto> {
+    let known = vec![Track::default(); ARTIST_KNOWN];
+    let (songs, catalogue) = tokio::join!(
+        app.fetch_list("artist", &id),
+        app.api.artist_catalogue(&id, &known)
+    );
+    let songs = songs?;
+    let releases = match catalogue {
+        Ok(catalogue) => catalogue.albums,
+        Err(error) => {
+            log::warn!("serve: cannot list the albums of artist {id}: {error:#}");
+            Vec::new()
+        }
+    };
+    Ok(Json(ArtistDto {
+        top: songs.iter().take(ARTIST_TOP).map(dto).collect(),
+        albums: popular_albums(releases, &songs)
+            .iter()
+            .map(album_dto)
+            .collect(),
+        count: songs.len(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+}
+
+async fn search(State(app): AppState, Query(query): Query<SearchQuery>) -> ApiResult<SearchDto> {
+    let q = query.q.as_str();
+    let (found, albums, lists, artists) = tokio::join!(
+        app.api.search(q),
+        app.api.search_albums(q),
+        app.api.search_playlists(q),
+        app.api.search_artists(q),
+    );
+    Ok(Json(SearchDto {
+        tracks: app
+            .keep(list_key("search", q), found?)
+            .iter()
+            .map(dto)
+            .collect(),
+        albums: albums.unwrap_or_default(),
+        playlists: lists.unwrap_or_default().iter().map(playlist).collect(),
+        artists: artists.unwrap_or_default(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct PlayQuery {
+    kind: String,
+    id: Option<String>,
+    q: Option<String>,
+    index: Option<usize>,
+}
+
+async fn play(State(app): AppState, Query(query): Query<PlayQuery>) -> ApiResult<Status> {
+    let id = query.id.unwrap_or_default();
+    let context = match query.kind.as_str() {
+        "playlist" => Some(Collection::Playlist(id.clone())),
+        "album" => Some(Collection::Album(id.clone())),
+        "liked" => Some(Collection::Saved),
+        _ => None,
+    };
+    let id = match query.kind.as_str() {
+        "search" => query.q.unwrap_or_default(),
+        _ => id,
+    };
+    let list = app.list(&query.kind, &id).await?;
+    app.start(list.to_vec(), query.index.unwrap_or(0), context)?;
+    Ok(Json(app.status()))
+}
+
+async fn pause(State(app): AppState) -> ApiResult<Status> {
+    app.player.pause();
+    Ok(Json(app.status()))
+}
+
+async fn resume(State(app): AppState) -> ApiResult<Status> {
+    app.player.play();
+    Ok(Json(app.status()))
+}
+
+async fn toggle(State(app): AppState) -> ApiResult<Status> {
+    match app.status().state {
+        "playing" | "loading" => app.player.pause(),
+        _ => app.player.play(),
+    }
+    Ok(Json(app.status()))
+}
+
+async fn next(State(app): AppState) -> ApiResult<Status> {
+    app.step(true)?;
+    Ok(Json(app.status()))
+}
+
+async fn prev(State(app): AppState) -> ApiResult<Status> {
+    app.step(false)?;
+    Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+struct SeekQuery {
+    ms: u64,
+}
+
+async fn seek(State(app): AppState, Query(query): Query<SeekQuery>) -> ApiResult<Status> {
+    app.player.seek(Duration::from_millis(query.ms));
+    Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+struct VolumeQuery {
+    v: f32,
+}
+
+async fn volume(State(app): AppState, Query(query): Query<VolumeQuery>) -> ApiResult<Status> {
+    Ok(Json(app.set_volume(query.v)))
+}
+
+#[derive(Deserialize)]
+struct ShuffleQuery {
+    on: bool,
+}
+
+async fn shuffle(State(app): AppState, Query(query): Query<ShuffleQuery>) -> ApiResult<Status> {
+    app.set_shuffle(query.on);
+    Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+struct RepeatQuery {
+    mode: String,
+}
+
+async fn repeat(State(app): AppState, Query(query): Query<RepeatQuery>) -> ApiResult<Status> {
+    let mode = match query.mode.as_str() {
+        "off" => Repeat::Off,
+        "all" => Repeat::All,
+        "one" => Repeat::One,
+        other => return Err(anyhow!("unknown repeat mode `{other}`").into()),
+    };
+    app.set_repeat(mode);
+    Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+struct LikeQuery {
+    saved: bool,
+}
+
+async fn like(State(app): AppState, Query(query): Query<LikeQuery>) -> ApiResult<Status> {
+    let id = app
+        .status()
+        .track
+        .map(|t| t.id)
+        .ok_or_else(|| anyhow!("nothing is playing"))?;
+    app.api.set_track_saved(&id, query.saved).await?;
+    app.forget_liked();
+    {
+        let mut saved = locked(&app.saved);
+        if query.saved {
+            saved.insert(id.clone());
+        } else {
+            saved.remove(&id);
+        }
+    }
+    let mut inner = app.lock();
+    if inner.status.track.as_ref().map(|t| t.id.as_str()) == Some(id.as_str()) {
+        inner.status.liked = query.saved;
+        app.publish(&inner);
+    }
+    Ok(Json(view(&inner)))
+}
+
+#[derive(Serialize)]
+struct QueueDto {
+    /// Queue position of the first track listed, which is the one playing.
+    offset: usize,
+    total: usize,
+    tracks: Vec<TrackDto>,
+}
+
+#[derive(Deserialize)]
+struct QueueParams {
+    limit: Option<usize>,
+}
+
+async fn queue(State(app): AppState, Query(params): Query<QueueParams>) -> ApiResult<QueueDto> {
+    let inner = app.lock();
+    let offset = inner.index.min(inner.queue.len());
+    let end = (offset + params.limit.unwrap_or(100)).min(inner.queue.len());
+    Ok(Json(QueueDto {
+        offset,
+        total: inner.queue.len(),
+        tracks: inner.queue[offset..end].iter().map(dto).collect(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct JumpQuery {
+    index: usize,
+}
+
+async fn jump(State(app): AppState, Query(query): Query<JumpQuery>) -> ApiResult<Status> {
+    app.jump(query.index)?;
+    Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+struct PerfQuery {
+    /// Forces the UI's TV mode on or off for the bench, to compare both on the same screen.
+    tv: Option<bool>,
+    /// Runs only the page-switch bench: one page opened with each suspect cost turned off in turn.
+    pages: Option<bool>,
+}
+
+/// Asks every open UI to run its bench; the results come back through `perf_report`.
+async fn perf_run(State(app): AppState, Query(query): Query<PerfQuery>) -> StatusCode {
+    let message = serde_json::json!({ "perf": { "tv": query.tv, "pages": query.pages } });
+    let _ = app.tx.send(message.to_string());
+    StatusCode::NO_CONTENT
+}
+
+async fn perf_report(body: String) -> StatusCode {
+    let mut line: String = body.chars().take(4000).collect();
+    if line.starts_with("bench") {
+        line.push_str(&format!(" | WebAppMgr RSS {}", web_app_memory()));
+    }
+    log::info!("perf: {line}");
+    StatusCode::NO_CONTENT
+}
+
+/// The resident memory of the TV's web app processes (WebAppMgr hosts every web app and its
+/// renderers), largest first, in MB, and their sum.
+fn web_app_memory() -> String {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return "unknown".to_owned();
+    };
+    let mut sizes: Vec<u64> = entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .filter_map(|entry| std::fs::read_to_string(entry.path().join("status")).ok())
+        .filter(|status| {
+            status
+                .lines()
+                .any(|l| l.trim_start_matches("Name:").trim() == "WebAppMgr")
+        })
+        .filter_map(|status| {
+            status
+                .lines()
+                .find_map(|l| l.strip_prefix("VmRSS:"))
+                .and_then(|kb| kb.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+        })
+        .collect();
+    if sizes.is_empty() {
+        return "unknown".to_owned();
+    }
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    let total: u64 = sizes.iter().sum();
+    let each: Vec<String> = sizes.iter().map(|kb| (kb / 1024).to_string()).collect();
+    format!("{} = {} MB", each.join("+"), total / 1024)
+}
+
+async fn ws(upgrade: WebSocketUpgrade, State(app): AppState) -> Response {
+    upgrade.on_upgrade(move |socket| client(socket, app))
+}
+
+async fn client(mut socket: WebSocket, app: Arc<App>) {
+    let mut updates = app.tx.subscribe();
+    let first = serde_json::to_string(&app.status()).unwrap_or_default();
+    if socket.send(Message::Text(first.into())).await.is_err() {
+        return;
+    }
+    loop {
+        tokio::select! {
+            update = updates.recv() => match update {
+                Ok(json) => {
+                    if socket.send(Message::Text(json.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(_)) => {}
+                _ => break,
+            },
+        }
+    }
+}

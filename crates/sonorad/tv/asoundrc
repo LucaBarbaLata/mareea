@@ -1,0 +1,14 @@
+# ALSA default for sonorad on webOS: Sonora's output -> plug (44.1 kHz s16) -> pacat -> PulseAudio.
+# The Rust PulseAudio client does not work with webOS's PulseAudio 9, libpulse (pacat) does.
+# `sonorad pacat` shrinks the pipe to one page first (the null slave never paces the writer, so a
+# 64 kB pipe stayed full: 370 ms), then runs pacat; what is heard lags by about --latency-msec + 50 ms.
+pcm.!default {
+  type plug
+  slave { pcm "pacatpipe"; format S16_LE; rate 44100; channels 2 }
+}
+pcm.pacatpipe {
+  type file
+  slave.pcm "null"
+  file "| /media/developer/sonorad/sonorad pacat --raw --format=s16le --rate=44100 --channels=2 --latency-msec=150"
+  format "raw"
+}

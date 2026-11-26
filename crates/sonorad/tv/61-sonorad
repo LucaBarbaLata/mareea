@@ -1,0 +1,31 @@
+#!/bin/sh
+# /var/lib/webosbrew/init.d/61-sonorad: keeps sonorad (the music API and TV UI) running.
+# Restarts it 3 s after it exits; deploy.sh relies on that to swap in a new binary.
+# SONORAD_BIND: 0.0.0.0 lets the laptop open http://<tv>:8960 (no login, LAN only);
+# set it to 127.0.0.1:8960 to keep it to the TV.
+
+D=/media/developer/sonorad
+PIDFILE=/tmp/sonorad-loop.pid
+[ -x "$D/sonorad" ] || exit 0
+# the Spotify credentials only for root: librespot warns when anyone else could read them
+[ -d "$D/.local" ] && chmod -R go-rwx "$D/.local" 2>/dev/null
+if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+  exit 0
+fi
+
+nohup sh -c '
+  D=/media/developer/sonorad
+  L=/tmp/sonorad.log
+  i=0
+  while [ ! -S /var/run/pulse/native ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done
+  cd "$D" || exit 1
+  unset PULSE_SERVER PULSE_RUNTIME_PATH XDG_RUNTIME_DIR
+  while true; do
+    [ -f "$L" ] && [ "$(wc -c <"$L")" -gt 1048576 ] && : >"$L"
+    HOME="$D" SONORA_KEEP_STREAM=1 SONORAD_BIND=0.0.0.0:8960 SONORAD_NAME="LG webOS TV OLED55A13LA" \
+      RUST_LOG="info,symphonia_format_ogg=warn,symphonia_core=warn" \
+      ./sonorad serve >>"$L" 2>&1
+    sleep 3
+  done
+' </dev/null >/dev/null 2>&1 &
+echo $! >"$PIDFILE"

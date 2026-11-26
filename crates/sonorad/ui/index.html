@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music</title>
+<link rel="preload" href="fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/Inter-Medium.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/Inter-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="ambient">
+  <div id="amb-a" class="amb"></div>
+  <div id="amb-b" class="amb"></div>
+  <div class="shade"></div>
+</div>
+
+<div id="app">
+<header id="top" class="chrome">
+  <nav id="tabs">
+    <button class="tab focusable active" data-view="home"><i class="icon" style="--i:url(hi/home.svg)"></i><span>Home</span></button>
+    <button class="tab focusable" data-view="search"><i class="icon" style="--i:url(hi/search.svg)"></i><span>Search</span></button>
+    <button class="tab focusable" data-view="library"><i class="icon" style="--i:url(hi/library.svg)"></i><span>Library</span></button>
+  </nav>
+  <div id="clock"></div>
+</header>
+
+<main id="main" class="chrome">
+  <!-- home -->
+  <section id="view-home" class="view">
+    <div id="hero" class="hero featured">
+      <button id="hero-cover" class="hero-cover focusable" aria-label="Open player">
+        <div id="hero-glow" class="hero-glow"></div>
+        <div id="hero-art" class="hero-art"></div>
+      </button>
+      <div class="hero-info">
+        <div class="hero-kicker"><span class="eq"><i></i><i></i><i></i></span><span id="hero-kicker"></span></div>
+        <div id="hero-title" class="hero-title"></div>
+        <div id="hero-artist" class="hero-artist"></div>
+        <div id="hero-album" class="hero-album"></div>
+        <div class="hero-actions">
+          <button id="hero-play" class="pill focusable"><i id="hero-play-icon" class="icon" style="--i:url(hi/play-solid.svg)"></i><span id="hero-play-label">Play</span></button>
+          <button id="hero-prev" class="round focusable playing-only" aria-label="Previous"><i class="icon" style="--i:url(hi/prev-solid.svg)"></i></button>
+          <button id="hero-next" class="round focusable playing-only" aria-label="Next"><i class="icon" style="--i:url(hi/next-solid.svg)"></i></button>
+          <button id="hero-open" class="pill ghost focusable playing-only"><i class="icon" style="--i:url(hi/mic.svg)"></i><span>Lyrics</span></button>
+        </div>
+        <div class="hero-progress playing-only">
+          <span id="hero-pos" class="time">0:00</span>
+          <div class="line"><div id="hero-fill" class="fill"></div></div>
+          <span id="hero-dur" class="time">0:00</span>
+        </div>
+      </div>
+    </div>
+    <div id="sections"></div>
+  </section>
+
+  <!-- search -->
+  <section id="view-search" class="view hidden">
+    <h1 class="page-title">Search</h1>
+    <label class="search-box">
+      <i class="icon" style="--i:url(hi/search.svg)"></i>
+      <input id="search-input" class="focusable" type="text" placeholder="Songs, artists, albums or playlists" autocomplete="off" spellcheck="false">
+    </label>
+    <div id="search-results"></div>
+  </section>
+
+  <!-- library -->
+  <section id="view-library" class="view hidden">
+    <h1 class="page-title">Library</h1>
+    <div id="library-grid" class="grid"></div>
+  </section>
+
+  <!-- playlist / album / artist / liked -->
+  <section id="view-detail" class="view hidden">
+    <div class="d-head">
+      <div id="d-art" class="d-art"></div>
+      <div class="d-info">
+        <div id="d-kind" class="d-kind"></div>
+        <div id="d-title" class="d-title"></div>
+        <div id="d-sub" class="d-sub"></div>
+        <div class="d-actions">
+          <button id="d-play" class="pill focusable"><i class="icon" style="--i:url(hi/play-solid.svg)"></i><span>Play</span></button>
+          <button id="d-shuffle" class="pill ghost focusable"><i class="icon" style="--i:url(hi/shuffle.svg)"></i><span>Shuffle</span></button>
+        </div>
+      </div>
+    </div>
+    <div id="d-list" class="tracklist"></div>
+  </section>
+</main>
+
+<div id="dock" class="dock chrome off">
+  <button id="dock-open" class="dock-open focusable" aria-label="Open player">
+    <div id="dock-art" class="dock-art"></div>
+    <div class="dock-meta">
+      <div id="dock-title" class="dock-title"></div>
+      <div id="dock-artist" class="dock-artist"></div>
+    </div>
+  </button>
+  <div class="dock-controls">
+    <button id="dock-prev" class="round small focusable" aria-label="Previous"><i class="icon" style="--i:url(hi/prev-solid.svg)"></i></button>
+    <button id="dock-toggle" class="round small solid focusable" aria-label="Pause"><i id="dock-toggle-icon" class="icon" style="--i:url(hi/pause-solid.svg)"></i></button>
+    <button id="dock-next" class="round small focusable" aria-label="Next"><i class="icon" style="--i:url(hi/next-solid.svg)"></i></button>
+  </div>
+  <div class="dock-line"><div id="dock-fill" class="fill"></div></div>
+</div>
+
+<div id="player" class="player parked">
+  <div class="p-left">
+    <div id="p-fly" class="p-fly">
+      <div id="p-cover" class="p-cover">
+        <div id="p-glow" class="p-glow"></div>
+        <div id="p-art" class="p-art"></div>
+      </div>
+    </div>
+    <div id="p-meta" class="p-meta">
+      <div id="p-title" class="p-title"></div>
+      <div id="p-artist" class="p-artist"></div>
+    </div>
+    <div id="p-controls" class="p-controls">
+      <div class="p-progress">
+        <span id="p-pos" class="time">0:00</span>
+        <div id="p-seek" tabindex="0" class="slider focusable" aria-label="Position"><div class="track"><div id="p-seek-fill" class="fill"></div></div><div id="p-seek-knob" class="knob"></div></div>
+        <span id="p-dur" class="time">0:00</span>
+      </div>
+      <div class="p-transport">
+        <button id="p-like" class="t-btn focusable" aria-label="Add to Liked Songs"><i id="p-like-icon" class="icon" style="--i:url(hi/heart.svg)"></i></button>
+        <div class="p-center">
+          <button id="p-shuffle" class="t-btn focusable" aria-label="Shuffle"><i class="icon" style="--i:url(hi/shuffle.svg)"></i></button>
+          <button id="p-prev" class="t-btn focusable" aria-label="Previous"><i class="icon" style="--i:url(hi/prev-solid.svg)"></i></button>
+          <button id="p-toggle" class="t-btn t-main focusable" aria-label="Pause"><i id="p-toggle-icon" class="icon" style="--i:url(hi/pause-solid.svg)"></i></button>
+          <button id="p-next" class="t-btn focusable" aria-label="Next"><i class="icon" style="--i:url(hi/next-solid.svg)"></i></button>
+          <button id="p-repeat" class="t-btn focusable" aria-label="Repeat"><i id="p-repeat-icon" class="icon" style="--i:url(hi/repeat.svg)"></i></button>
+        </div>
+        <div class="p-volume">
+          <i id="p-vol-icon" class="icon" style="--i:url(hi/volume-high.svg)"></i>
+          <div id="p-vol" tabindex="0" class="slider short focusable" aria-label="Volume"><div class="track"><div id="p-vol-fill" class="fill"></div></div><div id="p-vol-knob" class="knob"></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="p-lyrics" class="p-lyrics"><div id="p-lines" class="lines"></div></div>
+  <div id="p-queue" class="p-queue">
+    <div class="q-head">Up next</div>
+    <div id="q-list" class="q-list"></div>
+  </div>
+  <div id="p-jam" class="p-jam">
+    <div id="p-jam-faces" class="p-jam-faces"></div>
+    <div class="p-jam-text"><div class="p-jam-title">Jam</div><div id="p-jam-sub" class="p-jam-sub"></div></div>
+  </div>
+  <div id="p-nmeta" class="p-nmeta">
+    <div id="p-ntitle" class="p-ntitle"></div>
+    <div id="p-nartist" class="p-nartist"></div>
+  </div>
+  <div class="p-tools">
+    <button id="p-night-btn" class="tool focusable" aria-label="Night mode"><i id="p-night-icon" class="icon" style="--i:url(hi/moon.svg)"></i></button>
+    <button id="p-queue-btn" class="tool focusable" aria-label="Queue"><i class="icon" style="--i:url(hi/queue.svg)"></i></button>
+    <button id="p-lyrics-btn" class="tool focusable on" aria-label="Lyrics"><i class="icon" style="--i:url(hi/mic.svg)"></i></button>
+    <button id="p-close" class="tool focusable" aria-label="Close player"><i class="icon" style="--i:url(hi/down.svg)"></i></button>
+  </div>
+</div>
+
+<div id="offline" class="offline hidden">
+  <div class="spinner"></div>
+  <div class="offline-title">Waiting for the music service</div>
+  <div class="offline-text">sonorad is not answering on this TV yet. This screen goes away by itself as soon as it does.</div>
+</div>
+
+<div id="toast" class="toast"></div>
+<div id="jamnote" class="jamnote">
+  <div id="jn-face" class="p-face jn-face"></div>
+  <div class="un-info"><div id="jn-name" class="jn-name"></div><div id="jn-what" class="jn-what"></div></div>
+</div>
+<div id="upnext" class="upnext">
+  <div id="un-art" class="un-art"></div>
+  <div class="un-info">
+    <div class="un-kicker">Up next</div>
+    <div id="un-title" class="un-title"></div>
+    <div id="un-artist" class="un-artist"></div>
+  </div>
+</div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

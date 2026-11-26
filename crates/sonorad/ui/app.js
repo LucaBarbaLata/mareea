@@ -1,0 +1,2019 @@
+// Music for webOS: UI over sonorad. Chromium 79: no optional chaining, no nullish coalescing.
+(function () {
+  'use strict';
+
+  var KEY = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, BACK: 461, ESC: 27,
+              PLAY: 415, PAUSE: 19, STOP: 413, FF: 417, RW: 412 };
+  var params = location.search;
+  var IN_APP = /[?&]app\b/.test(params);
+  if (/[?&]lite\b/.test(params)) document.body.classList.add('lite');
+  // The TV (Chromium 79 on a Mali GPU) gets a cheaper look: no blur, no backdrop-filter, no masks,
+  // instant scrolling, an ambient painted from a few cover colours. ?tv forces it, ?notv turns it off.
+  var TV = false;
+  function setTv(on) {
+    TV = !!on;
+    document.body.classList.toggle('tv', TV);
+    amb.url = null;
+    each(document.querySelectorAll('.ly'), function (el) { el.style.opacity = ''; el.__o = null; });
+    if (lyr) lyr.cur = -2;
+  }
+  // Audio reaches the speakers this much after the decoder reports it: pacat's ~95 ms buffer, the
+  // sink's 50 ms and at most 23 ms in the pipe (see `sonorad pacat`). It was 500 with the full pipe
+  // and pacat at 500 ms. POST /api/lag?ms= changes it live on every open screen, to tune it by ear.
+  var LAG = (function () { var m = /[?&]lag=(-?\d+)/.exec(params); return m ? +m[1] : 170; })();
+  var IDLE_AFTER = 4000;
+  var CHUNK = 100;
+  // a list draws this many rows at once (about six fit under a page's header) and the rest of its
+  // first chunk after that frame is up: 24 at once cost the TV ~25 ms more (bench pages)
+  var FIRST_ROWS = 10;
+  var ARTIST_TOP = 5;      // the songs at the top of an artist page, as sonorad sends them
+  // costs the page-switch bench turns off one at a time (see pagesBench)
+  var tune = {};
+  var ROW_ANCHOR = 150;    // where on a song row the D-pad aims from when leaving it downwards
+
+  // ---------- fit the 1920x1080 plane into any window ----------
+  // At exactly 1920x1080 (the TV) the plane is not transformed at all, which keeps it off a layer.
+  function fit() {
+    var s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+    var app = document.getElementById('app');
+    app.style.setProperty('--s', s.toFixed(4));
+    app.classList.toggle('unscaled', Math.abs(s - 1) < 0.002);
+  }
+  fit();
+  window.addEventListener('resize', fit);
+
+  // ---------- helpers ----------
+  function $(id) { return document.getElementById(id); }
+
+  function h(tag, props, children) {
+    var el = document.createElement(tag);
+    if (props) {
+      Object.keys(props).forEach(function (k) {
+        if (k === 'class') el.className = props[k];
+        else if (k === 'text') el.textContent = props[k];
+        else if (k === 'style') el.setAttribute('style', props[k]);
+        else el.setAttribute(k, props[k]);
+      });
+    }
+    (children || []).forEach(function (c) { if (c) el.appendChild(c); });
+    return el;
+  }
+
+  function each(list, fn) { Array.prototype.forEach.call(list, fn); }
+  function cssUrl(url) { return url ? 'url("' + String(url).replace(/"/g, '%22') + '")' : 'none'; }
+  function icon(name) { return h('i', { class: 'icon', style: '--i:url(hi/' + name + '.svg)' }); }
+  function setIcon(el, name) { el.style.setProperty('--i', 'url(hi/' + name + '.svg)'); }
+  function replay(el, cls) { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
+
+  // Spotify album art comes as 64 px; ask the CDN for another size (same rule as Sonora's wire.rs).
+  var ALBUM = 'https://i.scdn.co/image/ab67616d0000';
+  var SIZE = { small: '4851', medium: '1e02', large: 'b273' };
+  function sized(url, size) {
+    if (url && url.indexOf(ALBUM) === 0 && url.length === ALBUM.length + 28) {
+      return ALBUM + SIZE[size] + url.slice(ALBUM.length + 4);
+    }
+    return url;
+  }
+
+  function clock(ms) {
+    var s = Math.max(0, Math.floor((ms || 0) / 1000));
+    var m = Math.floor(s / 60);
+    s = s % 60;
+    return m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  // ---------- talking to sonorad ----------
+  var reachable = true;
+  function online(ok) {
+    if (ok === reachable) return;
+    reachable = ok;
+    $('offline').classList.toggle('hidden', ok);
+    if (ok && !homeLoaded) loadHome();
+  }
+
+  // `timing`, when given, gets how long the answer took to start (wait) and to read and parse (parse).
+  function api(path, timing) {
+    var t0 = Date.now(), t1 = 0;
+    return fetch('/api/' + path).then(function (r) {
+      online(true);
+      t1 = Date.now();
+      if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); });
+      return r.text();
+    }, function (e) { online(false); throw e; }).then(function (text) {
+      var data = JSON.parse(text);
+      if (timing) { timing.wait = t1 - t0; timing.parse = Date.now() - t1; timing.kb = Math.round(text.length / 1024); }
+      return data;
+    });
+  }
+
+  function post(path) {
+    return fetch('/api/' + path, { method: 'POST' }).then(function (r) {
+      online(true);
+      if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); });
+      return r.json();
+    }, function (e) { online(false); throw e; })
+      .then(function (s) { render(s); return s; })
+      .catch(function (e) { toast(e.message); });
+  }
+
+  var toastTimer = null;
+  function toast(text) {
+    var t = $('toast');
+    t.textContent = text;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 3200);
+  }
+
+  function tickClock() {
+    var d = new Date();
+    $('clock').textContent = d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes();
+  }
+  tickClock();
+  setInterval(tickClock, 10000);
+
+  // ---------- ambient light ----------
+  // Desktop: the cover in a layer with a 90 px CSS blur. TV: the same picture, blurred once in a
+  // small canvas and stretched over the screen, so the GPU never runs a full-screen blur.
+  var amb = { url: null, front: 'a', timer: null };
+  // What the ambient shows outside the player: the focused card's or song's cover, else the open
+  // page's, else what plays, else the featured item. Every change of focus or track asks this,
+  // so a status update never takes the light away from what has the focus.
+  function ambientFocus() {
+    var el = document.activeElement;
+    var cover = null;
+    if (el && el.classList && el.classList.contains('card') && el.__item && el.__item.cover) cover = el.__item.cover;
+    else if (el && el.classList && el.classList.contains('trk') && el.__track) cover = el.__track.cover;
+    else if (view === 'detail' && detail.item && detail.item.cover) cover = detail.item.cover;
+    else if (playing()) cover = status.track.cover;
+    else if (featured) cover = featured.item.cover;
+    if (cover) ambient(cover);
+  }
+
+  function ambient(url) {
+    if (tune.noAmbient) return;
+    url = sized(url, 'small');
+    if (!url || url === amb.url) return;
+    clearTimeout(amb.timer);
+    amb.timer = setTimeout(function () {
+      amb.url = url;
+      if (TV) {
+        preblur(url, function (image) { if (amb.url === url) swapAmbient(image); });
+        return;
+      }
+      var img = new Image();
+      img.onload = function () { if (amb.url === url) swapAmbient(cssUrl(url)); };
+      img.src = url;
+    }, TV ? 220 : 160);
+  }
+
+  function swapAmbient(image) {
+    var back = amb.front === 'a' ? 'b' : 'a';
+    $('amb-' + back).style.backgroundImage = image;
+    $('amb-' + back).classList.add('on');
+    $('amb-' + amb.front).classList.remove('on');
+    amb.front = back;
+  }
+
+  // The desktop layer is 124% of the screen with the cover fitted over it; here it is 160x90 px,
+  // so blur(90px) becomes blur(6px), and the screen is the 128x72 in its middle.
+  var blurred = {};
+  var blurredCount = 0;
+  var LAYER_W = 160, LAYER_H = 90, OUT_W = 128, OUT_H = 72, SIGMA = 6;
+  function preblur(url, done) {
+    if (blurred[url]) { done(blurred[url]); return; }
+    var img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = function () {
+      var image = 'none';
+      try { image = cssUrl(blurCover(img)); } catch (e) { /* a tainted canvas: no ambient */ }
+      if (blurredCount++ > 80) { blurred = {}; blurredCount = 0; }
+      blurred[url] = image;
+      done(image);
+    };
+    img.onerror = function () { done('none'); };
+    img.src = url;
+  }
+
+  function blurCover(img) {
+    var layer = document.createElement('canvas');
+    layer.width = LAYER_W; layer.height = LAYER_H;
+    var g = layer.getContext('2d');
+    var side = Math.max(LAYER_W, LAYER_H);
+    var native = typeof g.filter === 'string';
+    if (native) g.filter = 'blur(' + SIGMA + 'px) saturate(1.6) brightness(.62)';
+    g.drawImage(img, (LAYER_W - side) / 2, (LAYER_H - side) / 2, side, side);
+    if (!native) boxBlur(g);
+    var out = document.createElement('canvas');
+    out.width = OUT_W; out.height = OUT_H;
+    out.getContext('2d').drawImage(layer, (LAYER_W - OUT_W) / 2, (LAYER_H - OUT_H) / 2, OUT_W, OUT_H, 0, 0, OUT_W, OUT_H);
+    return out.toDataURL('image/png');
+  }
+
+  // Without canvas filters: three box passes each way approximate the gaussian, then the colour grade.
+  function boxBlur(g) {
+    var data = g.getImageData(0, 0, LAYER_W, LAYER_H);
+    var px = data.data, w = LAYER_W, hgt = LAYER_H, r = 5, tmp = new Float32Array(px.length);
+    for (var pass = 0; pass < 3; pass++) {
+      run(px, tmp, w, hgt, 4, w * 4, r);
+      run(tmp, px, hgt, w, w * 4, 4, r);
+    }
+    for (var i = 0; i < px.length; i += 4) {
+      var c = grade(px[i], px[i + 1], px[i + 2]).split(',');
+      px[i] = +c[0]; px[i + 1] = +c[1]; px[i + 2] = +c[2]; px[i + 3] = 255;
+    }
+    g.putImageData(data, 0, 0);
+  }
+
+  // One running-sum box blur along `len` pixels, `lines` times, clamped at the ends.
+  function run(src, dst, len, lines, step, stride, r) {
+    for (var l = 0; l < lines; l++) {
+      var base = l * stride;
+      for (var ch = 0; ch < 4; ch++) {
+        var sum = 0;
+        for (var k = -r; k <= r; k++) sum += src[base + Math.min(len - 1, Math.max(0, k)) * step + ch];
+        for (var x = 0; x < len; x++) {
+          dst[base + x * step + ch] = sum / (2 * r + 1);
+          sum += src[base + Math.min(len - 1, x + r + 1) * step + ch] - src[base + Math.max(0, x - r) * step + ch];
+        }
+      }
+    }
+  }
+
+  // What CSS saturate(1.6) brightness(.62) does to one colour.
+  function grade(r, g, b) {
+    var s = 1.6, k = 0.62;
+    var R = (0.213 + 0.787 * s) * r + (0.715 - 0.715 * s) * g + (0.072 - 0.072 * s) * b;
+    var G = (0.213 - 0.213 * s) * r + (0.715 + 0.285 * s) * g + (0.072 - 0.072 * s) * b;
+    var B = (0.213 - 0.213 * s) * r + (0.715 - 0.715 * s) * g + (0.072 + 0.928 * s) * b;
+    function c(v) { return Math.max(0, Math.min(255, Math.round(v * k))); }
+    return c(R) + ',' + c(G) + ',' + c(B);
+  }
+
+  // ---------- views and the Back stack ----------
+  var view = 'home';
+  var stack = [];   // views to go back to: { view, scroll, focus }
+
+  function show(name, push) {
+    var from = view;
+    if (push && view !== name) stack.push({ view: view, scroll: $('main').scrollTop, focus: document.activeElement });
+    if (!push) stack = [];
+    view = name;
+    // a view shown again starts its entrance animation by itself (display: none → shown restarts CSS
+    // animations); replaying the class forced a layout of the page first, ~50 ms on the TV
+    each(document.querySelectorAll('.view'), function (v) {
+      v.classList.toggle('hidden', v.id !== 'view-' + name);
+    });
+    var tab = name === 'detail' && stack.length ? rootOf() : name;
+    each(document.querySelectorAll('.tab'), function (b) {
+      b.classList.toggle('active', b.getAttribute('data-view') === tab);
+    });
+    $('main').scrollTop = 0;
+    updateDock();
+    if (name === 'library') loadLibrary();
+    // coming back home, the rows rise in again: by themselves, as the view was display: none
+  }
+
+  function rootOf() {
+    for (var i = stack.length - 1; i >= 0; i--) if (stack[i].view !== 'detail') return stack[i].view;
+    return 'home';
+  }
+
+  function back() {
+    var prev = stack.pop();
+    if (!prev) return false;
+    if (prev.view === 'detail' && prev.item && view === 'detail') { openItem(prev.item, { back: prev }); return true; }
+    var keep = stack;
+    show(prev.view, false);
+    stack = keep;
+    $('main').scrollTop = prev.scroll;
+    if (prev.focus && usable(prev.focus)) focus(prev.focus, true);
+    else focusFirst();
+    return true;
+  }
+
+  function focusFirst() {
+    var first = {
+      home: $('hero-play'),
+      search: $('search-input'),
+      library: document.querySelector('#library-grid .card'),
+      detail: $('d-play')
+    }[view];
+    focus(first || document.querySelector('.tab.active'));
+  }
+
+  each(document.querySelectorAll('.tab'), function (b) {
+    b.addEventListener('click', function () {
+      show(b.getAttribute('data-view'), false);
+      if (b.getAttribute('data-view') === 'search') focus($('search-input'));
+    });
+  });
+
+  // ---------- status ----------
+  var status = null;
+  var featured = null;   // { item, section } shown while nothing plays
+  var clockBase = { pos: 0, at: 0 };
+  var shownTrack = null;
+  var nowKey = null;     // track id + playing, to mark the playing row only when it changes
+
+  function playing() { return !!(status && status.track && status.state !== 'idle'); }
+  function running() { return !!(status && (status.state === 'playing' || status.state === 'loading')); }
+  function currentId() { return status && status.track ? status.track.id : null; }
+
+  function position() {
+    if (!status) return 0;
+    var pos = clockBase.pos;
+    if (status.state === 'playing') pos += Date.now() - clockBase.at;
+    var dur = status.duration_ms || 0;
+    return dur ? Math.min(pos, dur) : pos;
+  }
+
+  function render(s) {
+    if (!s) return;
+    var prevIndex = status ? status.index : -1;
+    status = s;
+    clockBase = { pos: s.position_ms || 0, at: Date.now() };
+    var id = currentId();
+    var changed = id !== shownTrack;
+    shownTrack = id;
+    renderHero(changed);
+    updateDock();
+    renderPlayer(changed);
+    var now = id + ':' + playing();
+    if (now !== nowKey) { nowKey = now; markNow(); }
+    if (changed && id) loadLyrics(id);
+    if (changed) hideUpNext();
+    if (changed && id) tintFor(sized(s.track.cover, 'small'), function (rgb) { if (currentId() === id) applyTint(rgb); });
+    if ((changed || prevIndex !== s.index) && player.queueOn) loadQueue();
+    if (!playing() && player.open) closePlayer();
+    renderJam(s.jam);
+    jamNotes(s.jam);
+    tryShowPlayer();
+    tick();
+  }
+
+  // ---------- the playing cover's colour: a dark, readable tone of its hue for the dock and the Jam pill ----------
+  var tints = {};
+  var GREY = '44,44,48';
+  function tintFor(url, done) {
+    if (!url) { done(GREY); return; }
+    if (tints[url]) { done(tints[url]); return; }
+    var img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = function () {
+      var rgb = GREY;
+      try {
+        var c = document.createElement('canvas');
+        c.width = 10; c.height = 10;
+        var g = c.getContext('2d');
+        g.drawImage(img, 0, 0, 10, 10);
+        rgb = dominant(g.getImageData(0, 0, 10, 10).data);
+      } catch (e) { /* a tainted canvas: grey */ }
+      tints[url] = rgb;
+      done(rgb);
+    };
+    img.onerror = function () { done(GREY); };
+    img.src = url;
+  }
+
+  // The average colour weighted towards saturated mid-tone pixels, so a colourful detail wins over grey.
+  function dominant(d) {
+    var r = 0, g = 0, b = 0, w = 0;
+    for (var i = 0; i < d.length; i += 4) {
+      var R = d[i] / 255, G = d[i + 1] / 255, B = d[i + 2] / 255;
+      var hi = Math.max(R, G, B), lo = Math.min(R, G, B), l = (hi + lo) / 2;
+      var s = hi === lo ? 0 : (hi - lo) / (1 - Math.abs(2 * l - 1));
+      var weight = 0.05 + s * Math.max(0, 1 - Math.abs(l - 0.5) * 1.4);
+      r += R * weight; g += G * weight; b += B * weight; w += weight;
+    }
+    return tone(r / w, g / w, b / w);
+  }
+
+  // The same hue at 30% lightness and at most 72% saturation: white text stays readable on it.
+  function tone(r, g, b) {
+    var hi = Math.max(r, g, b), lo = Math.min(r, g, b), h = 0, s = 0, l = (hi + lo) / 2;
+    if (hi !== lo) {
+      var d = hi - lo;
+      s = d / (1 - Math.abs(2 * l - 1));
+      h = hi === r ? ((g - b) / d) % 6 : hi === g ? (b - r) / d + 2 : (r - g) / d + 4;
+      h *= 60;
+      if (h < 0) h += 360;
+    }
+    s = Math.min(0.72, s * 1.25);
+    l = 0.3;
+    var c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
+    var rgb = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+    return rgb.map(function (v) { return Math.round((v + m) * 255); }).join(',');
+  }
+
+  var tintShown = null;
+  function applyTint(rgb) {
+    tintShown = rgb;
+    $('dock').style.backgroundColor = 'rgba(' + rgb + ',' + (TV ? '.94' : '.72') + ')';
+    $('p-jam').style.backgroundColor = 'rgba(' + rgb + ',.55)';
+  }
+
+  // ---------- a minute on Home with nothing pressed while music plays: the full-screen player opens ----------
+  var IDLE_PLAYER_AFTER = 60000;
+  var lastInput = Date.now();
+  ['keydown', 'mousedown', 'mousemove', 'wheel'].forEach(function (type) {
+    document.addEventListener(type, function () { lastInput = Date.now(); }, { capture: true, passive: true });
+  });
+  // coming back to the app counts as input, or the player would open at once after a long while away
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) lastInput = Date.now(); });
+  document.addEventListener('webOSRelaunch', function () { lastInput = Date.now(); });
+  setInterval(function () {
+    if (player.open || benching || view !== 'home' || document.hidden || !running()) return;
+    if (Date.now() - lastInput < IDLE_PLAYER_AFTER) return;
+    openPlayer(heroVisible ? $('hero-art') : $('dock-art'));
+    report('ui: opened the player after a minute idle on Home');
+  }, 5000);
+
+  // ---------- "Up next": the next track, shown once per track in its last 15 s ----------
+  var UPNEXT_AT = 15000, UPNEXT_FOR = 9000;
+  var upnext = { shownFor: null, timer: null };
+  function checkUpNext(pos) {
+    var next = status && status.next;
+    var key = next && currentId() ? currentId() + '>' + next.id : null;
+    if (!key) { hideUpNext(); return; }
+    var left = (status.duration_ms || 0) - pos;
+    if (!running() || !status.duration_ms || left > UPNEXT_AT || left < 1500 || upnext.shownFor === key) return;
+    upnext.shownFor = key;
+    showUpNext(next, UPNEXT_FOR);
+  }
+
+  function showUpNext(next, ms) {
+    $('un-art').style.backgroundImage = cssUrl(sized(next.cover, 'medium'));
+    $('un-title').textContent = next.name;
+    $('un-artist').textContent = next.artists;
+    $('upnext').classList.add('show');
+    document.body.classList.add('upnext-on');
+    clearTimeout(upnext.timer);
+    upnext.timer = setTimeout(hideUpNext, ms);
+  }
+
+  function hideUpNext() { clearTimeout(upnext.timer); $('upnext').classList.remove('show'); document.body.classList.remove('upnext-on'); }
+
+  // Progress bars are scaled, not resized, so a tick never lays the page out again.
+  function bar(el, ratio) { el.style.transform = 'scaleX(' + Math.max(0, Math.min(1, ratio)).toFixed(4) + ')'; }
+
+  function tick() {
+    if (!playing()) return;
+    var pos = position();
+    var dur = status.duration_ms || 0;
+    var ratio = dur ? pos / dur : 0;
+    var text = clock(pos);
+    checkUpNext(pos);
+    if (player.open) {
+      if (!seekDrag.active) {
+        if ($('p-pos').textContent !== text) $('p-pos').textContent = text;
+        bar($('p-seek-fill'), ratio);
+        $('p-seek-knob').style.left = (ratio * 100).toFixed(2) + '%';
+      }
+      return;
+    }
+    if ($('hero-pos').textContent !== text) $('hero-pos').textContent = text;
+    bar($('hero-fill'), ratio);
+    bar($('dock-fill'), ratio);
+  }
+  setInterval(tick, 250);
+
+  function connect() {
+    var ws;
+    try { ws = new WebSocket('ws://' + location.host + '/ws'); }
+    catch (e) { setTimeout(connect, 3000); return; }
+    ws.onopen = function () { online(true); };
+    ws.onmessage = function (m) {
+      var msg;
+      try { msg = JSON.parse(m.data); } catch (e) { return; }
+      if (msg && msg.perf) bench(msg.perf);
+      // a play started from another device opens the player only while the app is on screen
+      else if (msg && msg.open === 'player') { if (!document.hidden) showPlayer(); }
+      else if (msg && msg.list) listChanged(msg.list);
+      else if (msg && typeof msg.lag === 'number') { LAG = msg.lag; lyr.cur = -2; report('ui: lag now ' + LAG + ' ms'); }
+      else render(msg);
+    };
+    // without the socket, poll the state so the UI keeps moving; api() raises the offline screen
+    ws.onclose = function () { api('state').then(render).catch(function () {}); setTimeout(connect, 2000); };
+  }
+
+  // ---------- hero ----------
+  function renderHero(changed) {
+    var hero = $('hero');
+    var art;
+    var cls = 'hero';
+    if (playing()) {
+      var t = status.track;
+      cls += ' playing' + (running() ? '' : ' paused');
+      $('hero-kicker').textContent = running() ? 'Now playing' : 'Paused';
+      $('hero-title').textContent = t.name;
+      $('hero-artist').textContent = t.artists;
+      $('hero-album').textContent = t.album;
+      $('hero-play-label').textContent = running() ? 'Pause' : 'Resume';
+      setIcon($('hero-play-icon'), running() ? 'pause-solid' : 'play-solid');
+      $('hero-dur').textContent = clock(status.duration_ms);
+      art = t.cover;
+    } else if (featured) {
+      cls += ' featured';
+      var by = featured.item.subtitle || '';
+      $('hero-kicker').textContent = featured.section;
+      $('hero-title').textContent = featured.item.name;
+      $('hero-artist').textContent = featured.item.kind === 'album' ? by : '';
+      $('hero-album').textContent = featured.item.kind === 'album' || !by ? '' : 'By ' + by;
+      $('hero-play-label').textContent = 'Play';
+      setIcon($('hero-play-icon'), 'play-solid');
+      art = featured.item.cover;
+    } else {
+      return;
+    }
+    hero.className = cls;
+    if (changed) replay(hero, 'swap');
+    $('hero-art').style.backgroundImage = cssUrl(sized(art, 'large'));
+    $('hero-glow').style.backgroundImage = cssUrl(sized(art, 'medium'));
+    // the ambient follows the focus; here it only moves when what plays (or is featured) changed
+    if (changed && !player.open) ambientFocus();
+  }
+
+  $('hero-play').addEventListener('click', function () {
+    if (playing()) post('toggle');
+    else if (featured) playItem(featured.item);
+  });
+  $('hero-prev').addEventListener('click', function () { post('prev'); });
+  $('hero-next').addEventListener('click', function () { post('next'); });
+  $('hero-cover').addEventListener('click', function () {
+    if (playing()) openPlayer($('hero-art'));
+    else if (featured) openItem(featured.item);
+  });
+  $('hero-open').addEventListener('click', function () { openPlayer($('hero-art')); });
+
+  // ---------- dock (mini player while the hero is out of view) ----------
+  var heroVisible = true;
+  function updateDock() {
+    var on = playing() && (view !== 'home' || !heroVisible);
+    $('dock').classList.toggle('off', !on);
+    if (!playing()) return;
+    var t = status.track;
+    $('dock-title').textContent = t.name;
+    $('dock-artist').textContent = t.artists;
+    $('dock-art').style.backgroundImage = cssUrl(sized(t.cover, 'medium'));
+    setIcon($('dock-toggle-icon'), running() ? 'pause-solid' : 'play-solid');
+  }
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(function (entries) {
+      heroVisible = entries[0].intersectionRatio > 0.25;
+      document.body.classList.toggle('hero-away', entries[0].intersectionRatio === 0);
+      updateDock();
+    }, { root: $('main'), threshold: [0, 0.25, 0.5] }).observe($('hero'));
+  }
+  $('dock-open').addEventListener('click', function () { openPlayer($('dock-art')); });
+  $('dock-prev').addEventListener('click', function () { post('prev'); });
+  $('dock-next').addEventListener('click', function () { post('next'); });
+  $('dock-toggle').addEventListener('click', function () { post('toggle'); });
+
+  // ---------- track rows ----------
+  // Renders `tracks` into `box` a chunk at a time; reaching the end of a chunk draws the next.
+  // The first FIRST_ROWS go in at once, the rest of the first chunk right after that frame.
+  function trackList(box, tracks, onPick, opts) {
+    opts = opts || {};
+    box.innerHTML = '';
+    box.className = 'tracklist';
+    box.style.height = '';
+    box.__ensure = null;
+    var drawn = 0;
+    var token = {};
+    box.__list = token;
+    function more(upto) {
+      var end = Math.min(tracks.length, upto || drawn + CHUNK);
+      if (end <= drawn) return;
+      var rows = document.createDocumentFragment();
+      var made = [];
+      for (var i = drawn; i < end; i++) { var el = row(tracks[i], i); made.push(el); rows.appendChild(el); }
+      box.appendChild(rows);
+      drawn = end;
+      // the covers go in once the rows are on screen: drawn with them they held a page ~50 ms on the TV
+      afterFrame(function () {
+        made.forEach(function (el) { if (el.__thumb) el.__thumb.style.backgroundImage = cssUrl(sized(el.__track.cover, 'small')); });
+      });
+      var tail = box.querySelector('.list-more');
+      if (tail) tail.parentNode.removeChild(tail);
+      if (drawn < tracks.length) box.appendChild(h('div', { class: 'list-more', text: (tracks.length - drawn) + ' more' }));
+    }
+    function row(t, i) {
+      var thumb = opts.thumbs === false ? null : h('span', { class: 'thumb' });
+      var el = h('button', { class: 'trk focusable' }, [
+        h('span', { class: 'n' }, [h('span', { class: 'num', text: String((opts.offset || 0) + i + 1) }), h('span', { class: 'eqs' }, [h('i'), h('i'), h('i')])]),
+        thumb,
+        h('span', { class: 'tt' }, [h('b', { text: t.name }), h('i', { text: t.artists })]),
+        opts.album === false ? null : h('span', { class: 'al', text: t.album }),
+        h('span', { class: 'du', text: clock(t.duration_ms) })
+      ]);
+      el.__track = t;
+      el.__thumb = thumb;
+      el.__index = i;
+      el.__more = function () { if (i >= drawn - 12 && drawn < tracks.length) more(); };
+      el.addEventListener('click', function () { onPick(i, t, el); });
+      if (playing() && t.id === currentId()) el.classList.add('now');
+      return el;
+    }
+    if (tracks.length > WINDOW_MIN) { windowed(box, tracks, row, token); return; }
+    more(Math.max(FIRST_ROWS, opts.first || 0));
+    if (drawn < Math.min(tracks.length, CHUNK)) afterFrame(function () { if (box.__list === token) more(CHUNK); });
+  }
+
+  // A long list (Liked Songs, a big playlist) keeps only ~60 rows around the focus, or around what
+  // is on screen while the pointer scrolls, in a box as tall as every row: each row sits at its own
+  // place, so the scroll and the D-pad (which steps to the next row in the page) stay as they were.
+  // `box.__ensure(i)` draws the rows around row i.
+  var WINDOW_MIN = 150, WINDOW_BEFORE = 20, WINDOW_AFTER = 40, WINDOW_EDGE = 8, ROW_STRIDE = 88, ROW_TOP = 10;
+  function windowed(box, tracks, row, token) {
+    box.classList.add('windowed');
+    box.style.height = (ROW_TOP + tracks.length * ROW_STRIDE) + 'px';
+    var shown = {};      // index -> row
+    var from = 0, to = 0;
+    function draw(a, b) {
+      var keep = document.activeElement;
+      Object.keys(shown).forEach(function (k) {
+        var i = +k;
+        if ((i < a || i >= b) && shown[i] !== keep) { box.removeChild(shown[i]); delete shown[i]; }
+      });
+      var made = [];
+      for (var i = a; i < b; i++) {
+        if (shown[i]) continue;
+        var el = row(tracks[i], i);
+        el.style.top = (ROW_TOP + i * ROW_STRIDE) + 'px';
+        el.__more = ensureAt(i);
+        box.insertBefore(el, after(i));
+        shown[i] = el;
+        made.push(el);
+      }
+      from = a; to = b;
+      afterFrame(function () {
+        made.forEach(function (el) { if (el.__thumb && el.isConnected) el.__thumb.style.backgroundImage = cssUrl(sized(el.__track.cover, 'small')); });
+      });
+    }
+    // the first drawn row after index i, to keep the rows in the page in list order
+    function after(i) {
+      var next = null, at = Infinity;
+      Object.keys(shown).forEach(function (k) { if (+k > i && +k < at) { at = +k; next = shown[k]; } });
+      return next;
+    }
+    function ensure(i) {
+      if (box.__list !== token) return;
+      i = Math.max(0, Math.min(tracks.length - 1, i));
+      var nearStart = i - from < WINDOW_EDGE && from > 0;
+      var nearEnd = to - i <= WINDOW_EDGE && to < tracks.length;
+      if (i >= from && i < to && !nearStart && !nearEnd) return;
+      draw(Math.max(0, i - WINDOW_BEFORE), Math.min(tracks.length, i + WINDOW_AFTER));
+    }
+    function ensureAt(i) { return function () { ensure(i); }; }
+    box.__ensure = ensure;
+    draw(0, Math.min(tracks.length, FIRST_ROWS));
+    afterFrame(function () { if (box.__list === token) draw(0, Math.min(tracks.length, WINDOW_AFTER)); });
+  }
+
+  // the pointer scrolls a long list: the rows around the middle of the screen are drawn
+  var windowTick = false;
+  $('main').addEventListener('scroll', function () {
+    var box = $('d-list');
+    if (windowTick || view !== 'detail' || !box.__ensure) return;
+    windowTick = true;
+    requestAnimationFrame(function () {
+      windowTick = false;
+      if (!box.__ensure) return;
+      var scale = parseFloat(getComputedStyle($('app')).getPropertyValue('--s')) || 1;
+      var m = $('main').getBoundingClientRect(), b = box.getBoundingClientRect();
+      box.__ensure(Math.floor(((m.top + m.height / 2 - b.top) / scale - ROW_TOP) / ROW_STRIDE));
+    });
+  }, { passive: true });
+
+  // Runs `fn` once the frame being prepared is on screen.
+  function afterFrame(fn) { requestAnimationFrame(function () { setTimeout(fn, 0); }); }
+
+  // ---------- ghosts: grey stand-ins shaped like the rows and cards they wait for ----------
+  // The whole block breathes (one opacity animation on one layer) and goes away with it.
+  var GHOST_W = [38, 52, 31, 45, 27, 41, 34, 48];
+  function skBar(width) { return h('span', { class: 'sk-bar', style: width ? 'width:' + width + '%' : '' }); }
+  function ghostRows(n, opts) {
+    opts = opts || {};
+    // with `opts.cls` the rows go inside a block that breathes already
+    var box = h('div', { class: opts.cls || 'ghosts' });
+    for (var i = 0; i < n; i++) {
+      box.appendChild(h('div', { class: 'trk sk' }, [
+        h('span', { class: 'n' }, [skBar()]),
+        opts.thumbs === false ? null : h('span', { class: 'thumb' }),
+        h('span', { class: 'tt' }, [skBar(GHOST_W[i % GHOST_W.length]), skBar(GHOST_W[(i + 3) % GHOST_W.length] * 0.6)]),
+        opts.album === false ? null : h('span', { class: 'al' }, [skBar(GHOST_W[(i + 5) % GHOST_W.length] + 10)]),
+        h('span', { class: 'du' }, [skBar()])
+      ]));
+    }
+    return box;
+  }
+
+  function ghostCards(n, round) {
+    var r = h('div', { class: 'row' });
+    for (var i = 0; i < n; i++) r.appendChild(h('div', { class: 'card' + (round ? ' round-art' : '') }, [h('div', { class: 'art' }), h('div', { class: 'title' })]));
+    return h('div', { class: 'section skeleton' }, [h('h2'), r]);
+  }
+
+  function ghostTitle() { return h('div', { class: 'results-title' }, [h('span', { class: 'sk-bar sk-head' })]); }
+
+  // ---------- track lists: read once a minute at most, and ahead of time when a card keeps the focus ----------
+  var LIST_FRESH = 60000, PREFETCH_AFTER = 200;
+  var lists = {};          // api path -> { at, p }
+  var prefetchTimer = null;
+  function listPath(item) { return item.kind === 'liked' ? 'liked' : item.kind + '/' + encodeURIComponent(item.id); }
+
+  // The list at `path`, the one already asked for when it is younger than `maxAge` (default a minute).
+  function getList(path, maxAge) {
+    var hit = lists[path];
+    if (hit && Date.now() - hit.at < (maxAge || LIST_FRESH)) return hit.p;
+    var keys = Object.keys(lists);
+    if (keys.length > 24) keys.forEach(function (k) { if (Date.now() - lists[k].at >= LIST_FRESH) delete lists[k]; });
+    var entry = { at: Date.now(), p: null, timing: {} };
+    entry.p = api(path, entry.timing).catch(function (e) { if (lists[path] === entry) delete lists[path]; throw e; });
+    lists[path] = entry;
+    return entry.p;
+  }
+
+  // sonorad read a list again and it changed: forget it, and draw it again if its page is up,
+  // keeping the scroll and, when its element is still there, the focus
+  function listChanged(path) {
+    if (path === 'playlists') { if (libraryLoaded) loadLibrary(true); return; }
+    delete lists[path];
+    if (view !== 'detail' || !detail.item || listPath(detail.item) !== path) return;
+    var item = detail.item, scroll = $('main').scrollTop, key = focusKey(document.activeElement);
+    getList(path).then(function (data) {
+      if (detail.item !== item) return;
+      var had = document.activeElement;
+      // as many rows as were drawn, at once, so the scroll and the focused row are there to go back to
+      var drawn = $('d-list').querySelectorAll('.trk').length;
+      if (item.kind === 'artist') renderArtist(item, data); else renderTracks(item, data, drawn);
+      $('main').scrollTop = scroll;
+      if (key && key.indexOf('trk:') === 0 && $('d-list').__ensure) $('d-list').__ensure(+key.slice(4));
+      if (!had || !had.isConnected) focus(byKey(key) || $('d-play'), true);
+      report('ui: ' + path + ' changed, drawn again');
+    }).catch(function () { /* the page keeps what it shows */ });
+  }
+
+  function prefetch(item) {
+    clearTimeout(prefetchTimer);
+    if (!item || !/^(playlist|album|artist|liked)$/.test(item.kind)) return;
+    prefetchTimer = setTimeout(function () { getList(listPath(item)).catch(function () {}); }, PREFETCH_AFTER);
+  }
+
+  function markNow() {
+    var id = currentId();
+    each(document.querySelectorAll('.trk'), function (el) {
+      el.classList.toggle('now', !!id && el.__track && el.__track.id === id && playing());
+    });
+  }
+
+  // ---------- detail pages ----------
+  var detail = { item: null, tracks: [], count: 0 };
+  var KIND = { playlist: 'Playlist', album: 'Album', artist: 'Artist', liked: 'Playlist' };
+
+  // `opts.back` is the Back stack entry a page is drawn again for: its scroll and focus come back.
+  function openItem(item, opts) {
+    opts = opts || {};
+    if (item.kind === 'track') { playItem(item); return; }
+    if (item.kind === 'genre') { toast('Genres open in a later version'); return; }
+    // from one page to another (an artist's album): Back draws the first one again
+    if (view === 'detail' && detail.item && !opts.back) {
+      stack.push({ view: 'detail', item: detail.item, scroll: $('main').scrollTop, focusKey: focusKey(document.activeElement) });
+    }
+    detail = { item: item, tracks: [], count: 0 };
+    var art = $('d-art');
+    art.className = 'd-art' + (item.kind === 'artist' ? ' round-art' : '') + (item.kind === 'liked' ? ' liked-art' : '');
+    art.innerHTML = '';
+    if (item.kind === 'liked') { art.style.backgroundImage = ''; art.appendChild(icon('heart-solid')); }
+    else art.style.backgroundImage = cssUrl(sized(item.cover, 'large'));
+    $('d-kind').textContent = KIND[item.kind] || '';
+    $('d-title').textContent = item.name;
+    $('d-sub').textContent = item.kind === 'artist' ? '' : item.by !== undefined ? item.by : item.subtitle || '';
+    var box = $('d-list');
+    forgetCards(box);
+    box.innerHTML = '';
+    box.__list = null;
+    if (item.kind === 'artist') {
+      box.className = 'artist-page';
+      box.appendChild(h('div', { class: 'ghosts' }, [ghostTitle(), ghostRows(ARTIST_TOP, { cls: 'tracklist' })]));
+      box.appendChild(ghostCards(6));
+    } else {
+      box.className = 'tracklist';
+      box.appendChild(ghostRows(8, { thumbs: item.kind !== 'album', album: item.kind !== 'album' }));
+    }
+    var t0 = Date.now(), ghosts = 0;
+    if (opts.back) $('main').scrollTop = 0; else show('detail', true);
+    focus($('d-play'), !!opts.back);
+    ambient(item.cover);
+    afterFrame(function () { ghosts = Date.now() - t0; });
+    getList(listPath(item), opts.back ? Infinity : 0).then(function (data) {
+      if (detail.item !== item) return;
+      var t1 = Date.now();
+      var n = item.kind === 'artist' ? renderArtist(item, data) : renderTracks(item, data);
+      if (opts.back) {
+        $('main').scrollTop = opts.back.scroll;
+        focus(byKey(opts.back.focusKey) || $('d-play'), true);
+      }
+      var t2 = Date.now();
+      afterFrame(function () {
+        lastOpen = { total: Date.now() - t0 };
+        var asked = lists[listPath(item)];
+        var how = asked && asked.timing && asked.timing.kb ? ' (wait ' + asked.timing.wait + ', read+parse ' + asked.timing.parse + ' of ' + asked.timing.kb + ' kB)' : '';
+        report('ui: opened ' + item.kind + ' (' + n + ' songs): ghosts on screen ' + (ghosts || '-') + ' ms, data ' + (t1 - t0) + ' ms' + how + ', rows ' + (t2 - t1) + ' ms, on screen ' + (Date.now() - t0) + ' ms');
+      });
+    }).catch(function (e) {
+      if (detail.item !== item) return;
+      box.innerHTML = '';
+      box.className = 'tracklist';
+      box.appendChild(h('div', { class: 'empty', text: 'Could not load the songs: ' + e.message }));
+    });
+  }
+
+  var lastOpen = null;   // how long the last page took to be on screen, for the bench
+  function songs(n) { return n + (n === 1 ? ' song' : ' songs'); }
+
+  // A playlist, an album or Liked Songs: every song, a chunk at a time. Answers how many.
+  // `first`: how many rows to draw at once, when more than FIRST_ROWS.
+  function renderTracks(item, tracks, first) {
+    var box = $('d-list');
+    detail.tracks = tracks;
+    detail.count = tracks.length;
+    // `by` (who made a library playlist) stands in for a subtitle that counts songs already
+    var by = item.kind === 'liked' ? '' : item.by !== undefined ? item.by : item.subtitle;
+    $('d-sub').textContent = (by ? by + ', ' : '') + songs(tracks.length);
+    if (!tracks.length) { box.innerHTML = ''; box.appendChild(h('div', { class: 'empty', text: 'Nothing playable here.' })); return 0; }
+    // picking a song plays it and opens the full-screen player, the cover flying from its row
+    trackList(box, tracks, function (i, t, el) {
+      playFrom(item, i, false, el.querySelector('.thumb') || $('d-art'));
+    }, { thumbs: item.kind !== 'album' && !tune.noThumbs, album: item.kind !== 'album', first: first });
+    return tracks.length;
+  }
+
+  // An artist: the most played songs, then their own albums, the most popular first.
+  // The songs are the first of what Play queues, so a row plays the artist from that song.
+  function renderArtist(item, page) {
+    var box = $('d-list');
+    forgetCards(box);
+    box.innerHTML = '';
+    box.className = 'artist-page';
+    detail.tracks = page.top;
+    detail.count = page.count;
+    $('d-sub').textContent = songs(page.count);
+    if (!page.top.length && !page.albums.length) { box.appendChild(h('div', { class: 'empty', text: 'Nothing playable here.' })); return 0; }
+    if (page.top.length) {
+      box.appendChild(h('div', { class: 'results-title', text: 'Popular' }));
+      var list = h('div');
+      box.appendChild(list);
+      trackList(list, page.top, function (i, t, el) {
+        playFrom(item, i, false, el.querySelector('.thumb') || $('d-art'));
+      }, { album: true });
+    }
+    if (page.albums.length) {
+      box.appendChild(h('div', { class: 'results-title', text: 'Albums' }));
+      var grid = h('div', { class: 'grid' });
+      page.albums.forEach(function (a) {
+        var what = a.kind === 'ep' ? 'EP' : 'Album';
+        grid.appendChild(card({ kind: 'album', id: a.id, name: a.name, by: item.name, subtitle: a.year ? a.year + ' \u00b7 ' + what : what, cover: a.cover }, true));
+      });
+      box.appendChild(grid);
+    }
+    return page.count;
+  }
+
+  // What names a focused element across a redraw of its page, for the Back stack.
+  function focusKey(el) {
+    if (!el) return null;
+    if (el.__item) return 'card:' + el.__item.kind + ':' + el.__item.id;
+    if (el.__track) return 'trk:' + el.__index;
+    return el.id ? '#' + el.id : null;
+  }
+
+  function byKey(key) {
+    if (!key) return null;
+    if (key.charAt(0) === '#') return $(key.slice(1));
+    var found = null;
+    each(document.querySelectorAll('#d-list .focusable'), function (el) { if (!found && focusKey(el) === key) found = el; });
+    return found;
+  }
+
+  // `from`, when given, is where the cover flies from into the full-screen player once it plays.
+  function playFrom(item, index, shuffle, from) {
+    var go = function () {
+      post('play?kind=' + encodeURIComponent(item.kind) + '&id=' + encodeURIComponent(item.id || '') + '&index=' + index)
+        .then(function (s) { if (from && s) openPlayer(from); });
+    };
+    if (shuffle !== (status && status.shuffle) && (shuffle || status)) {
+      fetch('/api/shuffle?on=' + !!shuffle, { method: 'POST' }).then(go, go);
+    } else go();
+  }
+
+  $('d-play').addEventListener('click', function () { if (detail.item) playFrom(detail.item, 0, false); });
+  $('d-shuffle').addEventListener('click', function () {
+    if (!detail.item) return;
+    var n = detail.count || detail.tracks.length;
+    playFrom(detail.item, n ? Math.floor(Math.random() * n) : 0, true);
+  });
+
+  // ---------- cards ----------
+  // `lazy`: the cover loads when the card nears the screen (a grid of a hundred cards); 'row': its
+  // row paints it (see `row`). A playlist without a picture shows `item.covers` as a 2x2 mosaic.
+  function card(item, lazy) {
+    var mosaic = !item.cover && item.covers && item.covers.length >= MOSAIC;
+    var cover = sized(item.cover || (item.covers && item.covers[0]), 'medium');
+    var art = h('div', { class: 'art' + (item.kind === 'liked' ? ' liked-art' : '') + (mosaic ? ' mosaic' : '') });
+    if (item.kind === 'liked') art.appendChild(icon('heart-solid'));
+    if (mosaic) item.covers.slice(0, MOSAIC).forEach(function () { art.appendChild(h('i')); });
+    var glow = item.kind === 'liked' ? null : h('div', { class: 'glow' });
+    var el = h('button', { class: 'card focusable' + (item.kind === 'artist' ? ' round-art' : '') }, [
+      glow,
+      art,
+      h('div', { class: 'title', text: item.name }),
+      h('div', { class: 'sub', text: item.subtitle || '' })
+    ]);
+    el.__item = item;
+    el.__paint = function () {
+      if (item.kind === 'liked') return;
+      if (mosaic) each(art.children, function (tile, i) { tile.style.backgroundImage = cssUrl(sized(item.covers[i], 'medium')); });
+      else art.style.backgroundImage = cssUrl(cover);
+      glow.style.backgroundImage = cssUrl(cover);
+    };
+    // a 'row' card is painted by its row
+    if (lazy !== 'row') { if (lazy && lazyCovers) lazyCovers.observe(el); else el.__paint(); }
+    el.addEventListener('click', function () {
+      replay(el, 'pressed');
+      setTimeout(function () { el.classList.remove('pressed'); }, 160);
+      openItem(item);
+    });
+    return el;
+  }
+
+  // Cards of a long grid get their covers once near the screen (600 px ahead): the library's
+  // hundred-odd covers all at once kept the TV busy for seconds.
+  var MOSAIC = 4;
+  var lazyCovers = 'IntersectionObserver' in window ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (!e.isIntersecting) return;
+      lazyCovers.unobserve(e.target);
+      e.target.__paint();
+    });
+  }, { root: $('main'), rootMargin: '600px 0px' }) : null;
+
+  // Cards about to be dropped stop being watched (the observer would keep them alive).
+  function forgetCards(box) {
+    if (lazyCovers) each(box.querySelectorAll('.card'), function (el) { lazyCovers.unobserve(el); });
+  }
+
+  function playItem(item) {
+    if (item.kind === 'genre') { toast('Genres open in a later version'); return; }
+    toast('Starting ' + item.name);
+    post('play?kind=' + encodeURIComponent(item.kind) + '&id=' + encodeURIComponent(item.id || ''));
+  }
+
+  // A row's covers all load once it is a screen away (1100 px), so moving along it never shows a gap
+  // and the D-pad does not wait on decoding (500 px put it in the middle of the moves), while the rows
+  // far down Home (two hundred covers, ~70 MB decoded) wait until scrolled towards.
+  function row(title, items) {
+    var r = h('div', { class: 'row' });
+    items.forEach(function (item) { r.appendChild(card(item, 'row')); });
+    var section = h('div', { class: 'section' }, [h('h2', { text: title }), r]);
+    if (lazyRows) lazyRows.observe(section); else paintRow(section);
+    return section;
+  }
+
+  function paintRow(section) {
+    section.__painted = true;
+    each(section.querySelectorAll('.card'), function (el) { if (el.__paint) el.__paint(); });
+  }
+
+  // A few seconds after Home is up, the rows not painted yet get their covers one at a time, so the
+  // first trip down Home with the D-pad does not wait on decoding them (it took press → frame from
+  // ~52 to ~70-80 ms on the TV), while the start stays as quick as with them waiting.
+  var HOME_PAINT_AFTER = 3000, HOME_PAINT_EVERY = 250;
+  function paintAllRows() {
+    var waiting = Array.prototype.filter.call(document.querySelectorAll('#sections .section'), function (s) { return !s.__painted; });
+    (function next() {
+      var section = waiting.shift();
+      if (!section) return;
+      if (!section.__painted && section.isConnected) { if (lazyRows) lazyRows.unobserve(section); paintRow(section); }
+      setTimeout(next, HOME_PAINT_EVERY);
+    })();
+  }
+
+  var lazyRows = 'IntersectionObserver' in window ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (!e.isIntersecting) return;
+      lazyRows.unobserve(e.target);
+      paintRow(e.target);
+    });
+  }, { root: $('main'), rootMargin: '1100px 0px' }) : null;
+
+  // ---------- home ----------
+  var homeLoaded = false, homeShownOnce = false;
+  var HOME_FIRST = 3, HOME_STEP = 4;   // rows built at once, then per frame
+  function skeleton(box) {
+    if (lazyRows) each(box.querySelectorAll('.section'), function (section) { lazyRows.unobserve(section); });
+    box.innerHTML = '';
+    for (var s = 0; s < 2; s++) box.appendChild(ghostCards(7));
+  }
+
+  var homeAskedAt = -1;
+  function loadHome() {
+    if (homeAskedAt < 0 && window.performance && performance.timing) homeAskedAt = Date.now() - performance.timing.navigationStart;
+    skeleton($('sections'));
+    var asked = Date.now();
+    return api('home').then(function (sections) {
+      var data = Date.now() - asked;
+      homeLoaded = true;
+      var box = $('sections');
+      box.innerHTML = '';
+      // new rows rise in by themselves under .reveal (replaying the class forced a layout)
+      box.classList.add('reveal');
+      sections.forEach(function (section) {
+        if (!featured && section.items.length) featured = { item: section.items[0], section: section.title };
+      });
+      // the rows on screen now, the ones below it a few per frame once it is up
+      var rest = sections.slice();
+      rest.splice(0, HOME_FIRST).forEach(function (section) { box.appendChild(row(section.title, section.items)); });
+      (function more() {
+        if (!rest.length) { setTimeout(paintAllRows, HOME_PAINT_AFTER); return; }
+        afterFrame(function () {
+          rest.splice(0, HOME_STEP).forEach(function (section) { box.appendChild(row(section.title, section.items)); });
+          more();
+        });
+      })();
+      var built = Date.now() - asked - data;
+      renderHero(!playing());
+      if (!homeShownOnce) {
+        homeShownOnce = true;
+        var pt = window.performance && performance.timing;
+        var drawn = pt ? Date.now() - pt.navigationStart : -1;
+        afterFrame(function () {
+          if (!pt) return;
+          var fonts = document.fonts && document.fonts.status;
+          // where the home request's time went, and what else the page asked for before it
+          var all = performance.getEntriesByType ? performance.getEntriesByType('resource') : [];
+          var homeAsk = all.filter(function (e) { return /\/api\/home$/.test(e.name); })[0];
+          var before = homeAsk ? all.filter(function (e) { return e.startTime <= homeAsk.startTime; }) : [];
+          var net = homeAsk ? ' [home request: waited for a connection ' + Math.round(homeAsk.requestStart - homeAsk.startTime) + ', server ' + Math.round(homeAsk.responseStart - homeAsk.requestStart) +
+            ', body ' + Math.round(homeAsk.responseEnd - homeAsk.responseStart) + ' ms, in at ' + Math.round(homeAsk.responseEnd) + ' ms, after ' + before.length + ' files]' : '';
+          report('ui: started, home on screen ' + (Date.now() - pt.navigationStart) + ' ms after the page was asked for: html ' + (pt.responseEnd - pt.navigationStart) +
+            ', dom ready ' + (pt.domContentLoadedEventEnd - pt.navigationStart) + ', home asked ' + homeAskedAt + ' (data ' + data + ', rows ' + built + '), home drawn ' + drawn + ' ms, fonts ' + fonts + net);
+        });
+      }
+      // the library is read while Home is looked at, so its tab opens at once
+      setTimeout(function () { loadLibrary(); }, 1500);
+      if (!document.activeElement || document.activeElement === document.body) focus($('hero-play'));
+    }).catch(function (e) {
+      $('sections').innerHTML = '';
+      if (reachable) toast('Home did not load: ' + e.message);
+    });
+  }
+
+  // ---------- library ----------
+  // Read once in the background after Home (so the tab opens at once) and again when sonorad says
+  // the library changed; ghosts stand in while the first read is out.
+  var libraryLoaded = false, libraryAsk = null;
+  var LIKED = { kind: 'liked', id: '', name: 'Liked Songs', subtitle: 'Playlist', cover: null };
+  function loadLibrary(again) {
+    if ((libraryLoaded && !again) || libraryAsk) return;
+    var grid = $('library-grid');
+    if (!libraryLoaded) {
+      grid.innerHTML = '';
+      grid.appendChild(card(LIKED));
+      for (var i = 0; i < 11; i++) grid.appendChild(h('div', { class: 'card skeleton' }, [h('div', { class: 'art' }), h('div', { class: 'title' })]));
+    }
+    libraryAsk = api('playlists').then(function (lists) {
+      libraryAsk = null;
+      libraryLoaded = true;
+      drawLibrary(lists);
+    }, function (e) {
+      libraryAsk = null;
+      if (!libraryLoaded) { grid.innerHTML = ''; grid.appendChild(card(LIKED)); }
+      if (view === 'library') toast('Playlists did not load: ' + e.message);
+    });
+  }
+
+  function drawLibrary(lists) {
+    var grid = $('library-grid');
+    var had = document.activeElement;
+    var key = had && grid.contains(had) ? focusKey(had) : null;
+    var scroll = $('main').scrollTop;
+    forgetCards(grid);
+    grid.innerHTML = '';
+    grid.appendChild(card(LIKED));
+    lists.forEach(function (p) {
+      grid.appendChild(card({ kind: 'playlist', id: p.id, name: p.name, by: p.owner, subtitle: p.owner + (p.track_count ? ', ' + p.track_count + ' songs' : ''), cover: p.cover, covers: p.covers }, true));
+    });
+    if (!key) return;
+    var found = null;
+    each(grid.children, function (el) { if (!found && focusKey(el) === key) found = el; });
+    if (view === 'library') $('main').scrollTop = scroll;
+    if (found) focus(found, true);
+  }
+
+  // ---------- search ----------
+  var searchTimer = null;
+  var lastQuery = '';
+  $('search-input').addEventListener('input', function () {
+    clearTimeout(searchTimer);
+    var q = this.value.trim();
+    searchTimer = setTimeout(function () { runSearch(q); }, 450);
+  });
+
+  function runSearch(q) {
+    if (q === lastQuery) return;
+    lastQuery = q;
+    var box = $('search-results');
+    box.innerHTML = '';
+    if (!q) return;
+    box.appendChild(h('div', { class: 'ghosts' }, [ghostTitle(), ghostRows(6, { cls: 'tracklist' })]));
+    box.appendChild(ghostCards(6, true));
+    box.appendChild(ghostCards(6));
+    api('search?q=' + encodeURIComponent(q)).then(function (found) {
+      if (q !== lastQuery) return;
+      box.innerHTML = '';
+      var any = false;
+      if (found.tracks.length) {
+        any = true;
+        box.appendChild(h('div', { class: 'results-title', text: 'Songs' }));
+        var list = h('div');
+        box.appendChild(list);
+        trackList(list, found.tracks.slice(0, 6), function (i, t, el) {
+          post('play?kind=search&q=' + encodeURIComponent(q) + '&index=' + i)
+            .then(function (s) { if (s) openPlayer(el.querySelector('.thumb')); });
+        }, { album: true });
+      }
+      if (found.artists.length) { any = true; box.appendChild(row('Artists', found.artists.map(function (a) { return { kind: 'artist', id: a.id, name: a.name, subtitle: 'Artist', cover: a.cover }; }))); }
+      if (found.albums.length) { any = true; box.appendChild(row('Albums', found.albums.map(function (a) { return { kind: 'album', id: a.id, name: a.name, subtitle: a.artists, cover: a.cover }; }))); }
+      if (found.playlists.length) { any = true; box.appendChild(row('Playlists', found.playlists.map(function (p) { return { kind: 'playlist', id: p.id, name: p.name, subtitle: p.owner, cover: p.cover }; }))); }
+      if (!any) box.appendChild(h('div', { class: 'empty', text: 'Nothing found for "' + q + '".' }));
+    }).catch(function (e) {
+      if (q !== lastQuery) return;
+      box.innerHTML = '';
+      box.appendChild(h('div', { class: 'empty', text: 'Search failed: ' + e.message }));
+    });
+  }
+
+  // ---------- full-screen player ----------
+  var player = { open: false, el: $('player'), idleTimer: null, returnFocus: null, lyricsOn: true, queueOn: false, night: false, nightTimer: null };
+
+  function renderPlayer(changed) {
+    if (!playing()) return;
+    var t = status.track;
+    if (changed) {
+      $('p-art').style.backgroundImage = cssUrl(sized(t.cover, 'large'));
+      $('p-glow').style.backgroundImage = cssUrl(sized(t.cover, 'medium'));
+      $('p-title').textContent = t.name;
+      $('p-artist').textContent = t.artists;
+      $('p-ntitle').textContent = t.name;
+      $('p-nartist').textContent = t.artists;
+      if (player.open) { replay($('p-cover'), 'swap'); replay($('p-meta'), 'swap'); ambient(t.cover); }
+    }
+    $('p-dur').textContent = clock(status.duration_ms);
+    setIcon($('p-toggle-icon'), running() ? 'pause-solid' : 'play-solid');
+    $('p-toggle').setAttribute('aria-label', running() ? 'Pause' : 'Play');
+    $('p-shuffle').classList.toggle('on', !!status.shuffle);
+    $('p-repeat').classList.toggle('on', !!status.repeat && status.repeat !== 'off');
+    setIcon($('p-repeat-icon'), status.repeat === 'one' ? 'repeat-one' : 'repeat');
+    $('p-like').classList.toggle('on', !!status.liked);
+    $('p-like').setAttribute('aria-label', status.liked ? 'Remove from Liked Songs' : 'Add to Liked Songs');
+    setIcon($('p-like-icon'), status.liked ? 'heart-solid' : 'heart');
+    var v = typeof status.volume === 'number' ? status.volume : 1;
+    bar($('p-vol-fill'), v);
+    $('p-vol-knob').style.left = (v * 100) + '%';
+    setIcon($('p-vol-icon'), v === 0 ? 'volume-mute' : v < 0.5 ? 'volume-low' : 'volume-high');
+  }
+
+  // The cover flies from wherever it was opened into the player (and back on close).
+  function fly(fromEl, reverse, done) {
+    var flyer = $('p-fly');
+    var scale = parseFloat(getComputedStyle($('app')).getPropertyValue('--s')) || 1;
+    var target = flyer.getBoundingClientRect();
+    var src = fromEl && fromEl.getBoundingClientRect();
+    if (!src || !src.width || !target.width) { if (done) done(); return; }
+    var transform = 'translate(' + ((src.left - target.left) / scale) + 'px,' + ((src.top - target.top) / scale) + 'px) scale(' + (src.width / target.width) + ')';
+    flyer.classList.remove('flying');
+    flyer.style.transform = reverse ? '' : transform;
+    void flyer.offsetWidth;
+    flyer.classList.add('flying');
+    flyer.style.transform = reverse ? transform : '';
+    setTimeout(function () { flyer.classList.remove('flying'); if (done) done(); }, 640);
+  }
+
+  function openPlayer(fromEl) {
+    if (!playing() || player.open) return;
+    var t0 = Date.now();
+    // filled while still closed, so it does not replay its swap animations (each forced a layout)
+    renderPlayer(true);
+    player.open = true;
+    player.returnFocus = document.activeElement;
+    setNight(storedNight(), false);
+    var el = player.el;
+    el.classList.remove('parked', 'active');
+    el.classList.toggle('lyrics-off', !player.lyricsOn);
+    el.classList.toggle('queue-on', player.queueOn);
+    // it was laid out while parked at opacity 0, so the fade starts without a forced layout
+    document.body.classList.add('player-open');
+    el.classList.add('shown');
+    ambient(status.track.cover);
+    // the lyrics of the playing track are drawn already when it started; only a missing sheet is asked for
+    var sheet = lyricsCache[status.track.id];
+    if (sheet && lyr.id !== sheet.id) renderLyrics(sheet); else if (!sheet) loadLyrics(status.track.id);
+    lyr.cur = -2;   // the lines move to where the song is now on the first sync
+    if (player.queueOn) loadQueue();
+    // in night mode the cover sits in its corner, so it appears there instead of flying in
+    fly(player.night ? null : fromEl, false, function () { wake(); focus($('p-toggle')); });
+    loop();
+    var script = Date.now() - t0;
+    afterFrame(function () { report('ui: player opened: script ' + script + ' ms, first frame ' + (Date.now() - t0) + ' ms'); });
+  }
+
+  // ---------- Spotify Jam: the people listening along, shown in the player's corner ----------
+  var JAM_FACES = 6;
+  var JAM_TINTS = ['#5e5ce6', '#ff9f0a', '#30d158', '#ff375f', '#64d2ff', '#bf5af2'];
+  var jamKey = null;
+  var jamFaces = 0;     // how many faces were shown, so only new ones animate
+  function renderJam(members) {
+    var key = members ? members.map(function (m) { return m.name + '|' + (m.image || ''); }).join(',') : '';
+    if (key === jamKey) return;
+    jamKey = key;
+    player.el.classList.toggle('jam', !!(members && members.length));
+    if (!members || !members.length) { jamFaces = 0; return; }
+    var faces = $('p-jam-faces');
+    faces.innerHTML = '';
+    members.slice(0, JAM_FACES).forEach(function (m, i) {
+      var face = h('div', { class: 'p-face' });
+      if (m.image) face.style.backgroundImage = cssUrl(m.image);
+      else { face.textContent = (m.name || '?').charAt(0).toUpperCase(); face.style.backgroundColor = JAM_TINTS[i % JAM_TINTS.length]; }
+      faces.appendChild(face);
+    });
+    if (members.length > JAM_FACES) faces.appendChild(h('div', { class: 'p-face more', text: '+' + (members.length - JAM_FACES) }));
+    var names = members.map(function (m) { return m.you ? 'You' : m.name.split(' ')[0]; });
+    // faces that were not there before pop in
+    each(faces.children, function (face, i) { if (i >= jamFaces) face.classList.add('pop'); });
+    jamFaces = members.length;
+    $('p-jam-sub').textContent = names.length <= 3 ? names.join(', ') : names.slice(0, 2).join(', ') + ' and ' + (names.length - 2) + ' others';
+  }
+
+  // Someone joined or left: one card at a time, 4.5 s each. The first list seen (start, reconnect)
+  // is taken as it is, and the listener's own coming and going is not announced.
+  var jamSeen = null;      // id -> member of the last list, null outside a Jam
+  var jamQueue = [];
+  var jamTimer = null;
+  function jamNotes(members) {
+    var now = null;
+    if (members && members.length) {
+      now = {};
+      members.forEach(function (m) { now[m.id || m.name] = m; });
+    }
+    if (jamSeen && now) {
+      members.forEach(function (m) { if (!jamSeen[m.id || m.name] && !m.you) jamQueue.push({ m: m, what: 'joined the Jam' }); });
+      Object.keys(jamSeen).forEach(function (k) { if (!now[k] && !jamSeen[k].you) jamQueue.push({ m: jamSeen[k], what: 'left the Jam' }); });
+      nextJamNote();
+    }
+    jamSeen = now;
+  }
+
+  function nextJamNote() {
+    if (jamTimer || !jamQueue.length) return;
+    var note = jamQueue.shift();
+    var face = $('jn-face');
+    face.textContent = '';
+    face.style.backgroundImage = note.m.image ? cssUrl(note.m.image) : '';
+    face.style.backgroundColor = note.m.image ? '' : JAM_TINTS[(note.m.name || '').length % JAM_TINTS.length];
+    if (!note.m.image) face.textContent = (note.m.name || '?').charAt(0).toUpperCase();
+    $('jn-name').textContent = note.m.name;
+    $('jn-what').textContent = note.what;
+    $('jamnote').classList.add('show');
+    jamTimer = setTimeout(function () {
+      $('jamnote').classList.remove('show');
+      setTimeout(function () { jamTimer = null; nextJamNote(); }, 500);
+    }, 4500);
+  }
+
+  // Playback started here from another device (Spotify Connect): open the full-screen player as soon
+  // as the new track is in. Also asked by the launch that brought the app up (?open=player or launch params).
+  var wantPlayer = 0;      // when the player was asked for; the ask lapses after 15 s
+  function showPlayer() { wantPlayer = Date.now(); tryShowPlayer(); }
+  function tryShowPlayer() {
+    if (!wantPlayer || !playing()) return;
+    var fresh = Date.now() - wantPlayer < 15000;
+    wantPlayer = 0;
+    if (!fresh) return;
+    if (player.open) return;
+    openPlayer(view === 'home' && heroVisible ? $('hero-art') : $('dock-art'));
+    report('ui: opened the player for a playback started elsewhere');
+  }
+  function launchedForPlayer() {
+    try {
+      var p = window.PalmSystem && window.PalmSystem.launchParams;
+      return !!p && JSON.parse(p).open === 'player';
+    } catch (e) { return false; }
+  }
+  document.addEventListener('webOSRelaunch', function () { if (launchedForPlayer()) showPlayer(); });
+
+  function closePlayer() {
+    if (!player.open) return;
+    player.open = false;
+    clearTimeout(player.idleTimer);
+    var el = player.el;
+    var to = heroVisible && view === 'home' ? $('hero-art') : $('dock-art');
+    el.classList.remove('active');
+    document.body.classList.remove('player-open', 'player-night');
+    fly(to, true);
+    el.classList.remove('shown');
+    setTimeout(function () {
+      if (!player.open) { el.classList.add('parked'); $('p-fly').style.transform = ''; }
+    }, 650);
+    var back = player.returnFocus;
+    if (back && usable(back, true)) focus(back, true); else focusFirst();
+    ambientFocus();
+  }
+
+  function wake() {
+    if (!player.open) return;
+    player.el.classList.add('active');
+    clearTimeout(player.idleTimer);
+    player.idleTimer = setTimeout(function () {
+      if (seekDrag.active) { wake(); return; }
+      player.el.classList.remove('active');
+    }, IDLE_AFTER);
+  }
+
+  function bump(el) { replay(el, 'bump'); }
+  $('p-close').addEventListener('click', closePlayer);
+  $('p-toggle').addEventListener('click', function () { bump(this); post('toggle'); });
+  $('p-prev').addEventListener('click', function () { bump(this); post('prev'); });
+  $('p-next').addEventListener('click', function () { bump(this); post('next'); });
+  $('p-shuffle').addEventListener('click', function () { bump(this); post('shuffle?on=' + !(status && status.shuffle)); });
+  $('p-repeat').addEventListener('click', function () {
+    bump(this);
+    var next = { off: 'all', all: 'one', one: 'off' }[(status && status.repeat) || 'off'];
+    post('repeat?mode=' + next);
+  });
+  $('p-like').addEventListener('click', function () {
+    replay(this, 'pop');
+    var add = !(status && status.liked);
+    delete lists.liked;
+    post('like?saved=' + add).then(function (s) { if (s) toast(add ? 'Added to Liked Songs' : 'Removed from Liked Songs'); });
+  });
+  $('p-lyrics-btn').addEventListener('click', function () {
+    // night mode has no lyrics: asking for them leaves it
+    if (player.night) { setNight(false, true); player.lyricsOn = false; }
+    player.lyricsOn = !player.lyricsOn;
+    if (player.lyricsOn) setQueue(false);
+    this.classList.toggle('on', player.lyricsOn);
+    player.el.classList.toggle('lyrics-off', !player.lyricsOn);
+    applyLayout();
+  });
+  $('p-queue-btn').addEventListener('click', function () { setQueue(!player.queueOn); });
+  $('p-night-btn').addEventListener('click', function () { setNight(!player.night, true); wake(); });
+
+  // ---------- night mode ----------
+  var NIGHT_KEY = 'music.night';
+  function storedNight() { try { return localStorage.getItem(NIGHT_KEY) === '1'; } catch (e) { return false; } }
+
+  // `remember` keeps the choice for the next time the player opens.
+  function setNight(on, remember) {
+    player.night = !!on;
+    if (remember) { try { localStorage.setItem(NIGHT_KEY, player.night ? '1' : '0'); } catch (e) { /* private mode */ } }
+    if (player.night && player.queueOn) setQueue(false);
+    player.el.classList.toggle('night', player.night);
+    document.body.classList.toggle('player-night', player.night && player.open);
+    $('p-night-btn').classList.toggle('on', player.night);
+    $('p-night-btn').setAttribute('aria-label', player.night ? 'Leave night mode' : 'Night mode');
+    setIcon($('p-night-icon'), player.night ? 'moon-solid' : 'moon');
+    if (!player.night) { player.el.style.removeProperty('--nx'); player.el.style.removeProperty('--ny'); }
+    lyr.cur = -2;   // the lyrics catch up when they come back
+  }
+
+  // The TV's screen saver: when its 130 s timer runs out, tvpowerd asks its registered clients and
+  // a single `ack: false` cancels it. It only takes an answer from the connection that registered,
+  // which a luna-send from sonorad never is, so the app registers through its own Luna connection
+  // (PalmServiceBridge) and refuses while something plays and the app is in front.
+  var SAVER = 'luna://com.webos.service.tvpower/power/';
+  var SAVER_CLIENT = 'com.lucariki.music';
+  var saverBridge = null;   // kept alive: dropping it ends the subscription
+  function luna(uri, params, onReply) {
+    if (typeof window.PalmServiceBridge !== 'function') return null;
+    var bridge = new window.PalmServiceBridge();
+    bridge.onservicecallback = function (msg) {
+      var reply = null;
+      try { reply = JSON.parse(msg); } catch (e) { /* not JSON */ }
+      if (onReply) onReply(reply || {}, msg);
+    };
+    bridge.call(uri, JSON.stringify(params));
+    return bridge;
+  }
+
+  function guardScreenSaver() {
+    saverBridge = luna(SAVER + 'registerScreenSaverRequest', { subscribe: true, clientName: SAVER_CLIENT }, function (r, raw) {
+      if (!r.timestamp) {
+        report('ui: screen saver subscription ' + String(raw).slice(0, 160));
+        return;
+      }
+      var block = running() && !document.hidden;
+      luna(SAVER + 'responseScreenSaverRequest', { clientName: SAVER_CLIENT, ack: !block, timestamp: String(r.timestamp) }, function (a, rawAnswer) {
+        report('ui: screen saver asked, ' + (block ? 'refused' : 'allowed') + ', tvpower said ' + String(rawAnswer).slice(0, 160));
+      });
+    });
+    if (!saverBridge) report('ui: no PalmServiceBridge, the screen saver cannot be held off from the app');
+  }
+
+  // against OLED burn-in: the night layout drifts by a few px every minute
+  setInterval(function () {
+    if (!player.open || !player.night) return;
+    player.el.style.setProperty('--nx', (Math.round(Math.random() * 16) - 8) + 'px');
+    player.el.style.setProperty('--ny', (Math.round(Math.random() * 12) - 6) + 'px');
+  }, 60000);
+
+  function setQueue(on) {
+    if (on && player.night) setNight(false, true);
+    player.queueOn = on;
+    $('p-queue-btn').classList.toggle('on', on);
+    player.el.classList.toggle('queue-on', on);
+    if (on) {
+      player.lyricsOn = true;
+      $('p-lyrics-btn').classList.remove('on');
+      player.el.classList.remove('lyrics-off');
+      loadQueue();
+    } else {
+      $('p-lyrics-btn').classList.toggle('on', player.lyricsOn);
+    }
+    applyLayout();
+  }
+
+  function loadQueue() {
+    api('queue?limit=60').then(function (q) {
+      var list = $('q-list');
+      var keep = document.activeElement && document.activeElement.closest('#q-list');
+      trackList(list, q.tracks, function (i) { post('jump?index=' + (q.offset + i)); }, { offset: q.offset, album: false });
+      if (keep) focus(list.querySelector('.trk'));
+    }).catch(function () { /* the next status update retries */ });
+  }
+
+  // sliders: D-pad left/right steps, pointer click jumps
+  var seekDrag = { active: false, target: 0, timer: null };
+  function nudge(slider, dir) {
+    if (slider.id === 'p-seek') {
+      if (!status || !status.duration_ms) return;
+      var base = seekDrag.active ? seekDrag.target : position();
+      seekDrag.active = true;
+      seekDrag.target = Math.max(0, Math.min(status.duration_ms - 1000, base + dir * 10000));
+      var ratio = seekDrag.target / status.duration_ms;
+      bar($('p-seek-fill'), ratio);
+      $('p-seek-knob').style.left = (ratio * 100) + '%';
+      $('p-pos').textContent = clock(seekDrag.target);
+      clearTimeout(seekDrag.timer);
+      seekDrag.timer = setTimeout(function () {
+        post('seek?ms=' + Math.round(seekDrag.target)).then(function () { seekDrag.active = false; });
+      }, 450);
+    } else {
+      var v = status && typeof status.volume === 'number' ? status.volume : 1;
+      var step = status && status.volume_step ? status.volume_step : 0.1;
+      post('volume?v=' + Math.max(0, Math.min(1, Math.round((v + dir * step) / step) * step)).toFixed(3));
+    }
+  }
+  ['p-seek', 'p-vol'].forEach(function (id) {
+    $(id).addEventListener('click', function (e) {
+      var r = this.getBoundingClientRect();
+      var ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+      if (id === 'p-seek') { if (status && status.duration_ms) post('seek?ms=' + Math.round(ratio * status.duration_ms)); }
+      else post('volume?v=' + ratio.toFixed(2));
+    });
+  });
+
+  // ---------- lyrics ----------
+  var lyricsCache = {};
+  var lyr = { id: null, lines: [], els: [], cur: -2, synced: false };
+
+  function loadLyrics(id) {
+    if (lyricsCache[id]) { if (currentId() === id) renderLyrics(lyricsCache[id]); return; }
+    api('lyrics?id=' + encodeURIComponent(id)).then(function (sheet) {
+      lyricsCache[id] = sheet;
+      if (currentId() === id) renderLyrics(sheet);
+    }).catch(function () {
+      lyricsCache[id] = { id: id, synced: false, lines: [], plain: null };
+      if (currentId() === id) renderLyrics(lyricsCache[id]);
+    });
+  }
+
+  // Lines as they are drawn: instrumental breaks of 6 s or more become a row of dots.
+  function arrange(sheet) {
+    var out = [];
+    var prevEnd = 0;
+    sheet.lines.forEach(function (l, i) {
+      if (!l.t || !l.t.trim()) { out.push({ gap: true, s: l.s, e: sheet.lines[i + 1] ? sheet.lines[i + 1].s : l.s + 8000 }); prevEnd = l.s; return; }
+      if (l.s - prevEnd >= 6000 && (i === 0 || sheet.lines[i - 1].e)) out.push({ gap: true, s: prevEnd, e: l.s });
+      out.push(l);
+      prevEnd = l.e || l.s;
+    });
+    return out;
+  }
+
+  // Fills `box` with the line's words and returns their spans, kept so the sync never queries.
+  function words(box, l, into) {
+    if (l.w && l.w.length) {
+      l.w.forEach(function (w) { var span = h('span', { class: 'w', text: w.t }); span.__w = w; span.__st = ''; box.appendChild(span); into.push(span); });
+    } else {
+      box.textContent = l.t;
+    }
+  }
+
+  function renderLyrics(sheet) {
+    var box = $('p-lines');
+    box.innerHTML = '';
+    box.className = 'lines';
+    box.style.transform = '';
+    lyr = { id: sheet.id, lines: [], els: [], cur: -2, synced: !!sheet.synced };
+    var has = (sheet.synced && sheet.lines.length) || !!sheet.plain;
+    player.el.classList.toggle('no-lyrics', !has);
+    applyLayout();
+    if (!has) return;
+    if (sheet.synced) {
+      lyr.lines = arrange(sheet);
+      lyr.lines.forEach(function (l) {
+        var el = h('div', { class: 'ly' + (l.counter ? ' counter' : '') + (l.gap ? ' gap' : '') });
+        if (l.gap) {
+          el.appendChild(h('span', { class: 'dots' }, [h('i'), h('i'), h('i')]));
+        } else {
+          var main = h('div', { class: 'main' });
+          el.__words = [];
+          words(main, l, el.__words);
+          el.appendChild(main);
+          (l.bg || []).forEach(function (b) { var bg = h('div', { class: 'bgv' }); words(bg, b, el.__words); el.appendChild(bg); });
+        }
+        box.appendChild(el);
+        lyr.els.push(el);
+      });
+    } else {
+      box.classList.add('plain');
+      sheet.plain.split('\n').forEach(function (text) { box.appendChild(h('div', { class: 'ly', text: text || ' ' })); });
+    }
+    box.appendChild(creditNote(sheet));
+  }
+
+  // Where the words came from, after the last verse (as in Sonora): the source, the writers when
+  // named, and the service when its terms ask for it.
+  function creditNote(sheet) {
+    var lines = [];
+    if (sheet.source) lines.push('Lyrics from ' + sheet.source);
+    if (sheet.writers && sheet.writers.length) lines.push('Written by ' + sheet.writers.join(', '));
+    if (sheet.credit) lines.push('Via ' + sheet.credit);
+    return h('div', { class: 'ly-credit' }, lines.map(function (text) { return h('div', { text: text }); }));
+  }
+
+  function applyLayout() {
+    var lone = (player.el.classList.contains('no-lyrics') || !player.lyricsOn) && !player.queueOn;
+    player.el.classList.toggle('lone', lone);
+  }
+
+  function syncLyrics() {
+    var box = $('p-lines');
+    var plain = box.classList.contains('plain');
+    if (!lyr.lines.length && !plain) return;
+    var pos = position() - LAG;
+    if (plain) {
+      var over = box.scrollHeight - 700;
+      if (over > 0 && status.duration_ms) box.style.transform = 'translateY(' + (180 - over * Math.min(1, pos / status.duration_ms)) + 'px)';
+      return;
+    }
+    var cur = -1;
+    for (var i = 0; i < lyr.lines.length; i++) { if (lyr.lines[i].s <= pos) cur = i; else break; }
+    if (cur !== lyr.cur) {
+      lyr.cur = cur;
+      lyr.els.forEach(function (el, j) {
+        var d = j - cur;
+        el.classList.toggle('cur', d === 0);
+        el.classList.toggle('past', d < 0);
+        el.classList.toggle('near', d > 0 && d <= 2);
+        el.classList.toggle('far', d < -1 || d > 2);
+        if (TV) { var o = fade(d); if (el.__o !== o) { el.__o = o; el.style.opacity = o; } }
+      });
+      var anchor = cur < 0 ? lyr.els[0] : lyr.els[cur];
+      if (anchor) box.style.transform = 'translateY(' + (440 - anchor.offsetTop) + 'px)';
+    }
+    var el = lyr.els[cur];
+    if (!el || !el.__words) return;
+    el.__words.forEach(function (span) {
+      var w = span.__w;
+      var st = pos >= w.e ? 'done' : pos <= w.s ? '' : 'run';
+      if (st === 'run') {
+        span.style.backgroundPosition = (100 - (pos - w.s) / Math.max(1, w.e - w.s) * 100).toFixed(1) + '% 0';
+      } else if (st !== span.__st) {
+        span.style.backgroundPosition = '';
+      }
+      if (st !== span.__st) { span.classList.toggle('done', st === 'done'); span.__st = st; }
+    });
+  }
+
+  // On the TV the lines fade out towards the edges by opacity (a mask would cost a render pass).
+  function fade(d) {
+    if (d === 0) return '1';
+    if (d < 0) return d === -1 ? '.3' : d === -2 ? '.22' : d === -3 ? '.12' : '.05';
+    return d <= 2 ? '.46' : d <= 4 ? '.3' : d === 5 ? '.16' : '.07';
+  }
+
+  // Every frame on a desktop; about 20 times a second on the TV, where each step repaints a word.
+  var lastSync = 0;
+  function loop(t) {
+    if (!player.open) return;
+    if (status && !player.queueOn && !player.night && (!TV || !t || t - lastSync >= 48)) { lastSync = t || 0; syncLyrics(); }
+    requestAnimationFrame(loop);
+  }
+
+  // ---------- spatial navigation (D-pad) + Magic Remote pointer ----------
+  function usable(el, outsidePlayer) {
+    if (!el || !el.isConnected || el.offsetParent === null || el.closest('.off') || el.closest('.hidden')) return false;
+    var inPlayer = !!el.closest('#player');
+    if (outsidePlayer) return !inPlayer;
+    if (inPlayer && player.queueOn && el.closest('#p-lyrics')) return false;
+    if (inPlayer && !player.queueOn && el.closest('#p-queue')) return false;
+    return player.open ? inPlayer : !inPlayer;
+  }
+  function focusedCard() { var a = document.activeElement; return a && a.classList.contains('card') ? a : null; }
+
+  function focus(el, instant) {
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    var behavior = instant ? 'auto' : 'smooth';
+    if (el.classList.contains('card') || el.classList.contains('trk')) {
+      el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: behavior });
+      if (el.__more) el.__more();
+    } else if (el.closest('#hero') || el.closest('.d-head') || el.closest('.search-box') || el.classList.contains('tab')) {
+      $('main').scrollTo({ top: 0, behavior: behavior });
+    }
+  }
+
+  // the row the focus is in lights its heading
+  var litSection = null;
+  function lightSection(el) {
+    var section = el && el.closest ? el.closest('.section') : null;
+    if (section === litSection) return;
+    if (litSection) litSection.classList.remove('lit');
+    if (section) section.classList.add('lit');
+    litSection = section;
+  }
+
+  document.addEventListener('focusin', function (e) {
+    if (player.open) return;
+    var el = e.target;
+    lightSection(el);
+    prefetch(el.classList && el.classList.contains('card') ? el.__item : null);
+    ambientFocus();
+  });
+
+  function move(dir) {
+    var cur = document.activeElement;
+    var inPlace = cur && cur.classList && cur.classList.contains('focusable') && usable(cur);
+    // the few places a press can reach first; every focusable element only when they hold nothing
+    var near = inPlace ? nearby(cur, dir) : null;
+    var best = near && near.length ? nearest(cur, dir, near) : null;
+    if (!best) {
+      var items = focusables(document);
+      if (!inPlace || items.indexOf(cur) < 0) { focus(items[0]); return; }
+      best = nearest(cur, dir, items);
+    }
+    if (best) focus(best);
+  }
+
+  function focusables(root) {
+    return Array.prototype.filter.call(root.querySelectorAll('.focusable'), function (el) { return usable(el); });
+  }
+
+  // Where a press from `cur` can land, so the geometry measures a handful of elements instead of
+  // every card on the page (~19 ms a press on the TV's home): the next or previous song of a
+  // list, the cards of the same row, the cards of the row above or below. Null: look everywhere.
+  function nearby(cur, dir) {
+    var vertical = dir === 'up' || dir === 'down';
+    if (cur.classList.contains('trk')) {
+      if (!vertical) return null;
+      var sib = dir === 'down' ? cur.nextElementSibling : cur.previousElementSibling;
+      return sib && sib.classList.contains('trk') && sib.classList.contains('focusable') && usable(sib) ? [sib] : null;
+    }
+    if (!cur.classList.contains('card')) return null;
+    if (!vertical) return focusables(cur.parentNode);
+    var section = cur.closest('.section');
+    if (!section || cur.parentNode.classList.contains('grid')) return null;
+    var next = dir === 'down' ? section.nextElementSibling : section.previousElementSibling;
+    return next ? focusables(next) : null;
+  }
+
+  // The element of `items` a press towards `dir` lands on: the nearest that way, straight ahead first.
+  function nearest(cur, dir, items) {
+    var a = cur.getBoundingClientRect();
+    // a song row is as wide as the page: leaving it downwards aims at its start, so the D-pad
+    // lands on the first card under a list (an artist's most popular album)
+    var ax = cur.classList.contains('trk') && dir === 'down' ? a.left + ROW_ANCHOR : a.left + a.width / 2, ay = a.top + a.height / 2;
+    var best = null, bestScore = Infinity;
+    items.forEach(function (el) {
+      if (el === cur) return;
+      var b = el.getBoundingClientRect();
+      var bx = b.left + b.width / 2, by = b.top + b.height / 2;
+      var primary, secondary;
+      if (dir === 'right') { if (b.left < a.right - 12) return; primary = b.left - a.right; secondary = Math.abs(by - ay); }
+      else if (dir === 'left') { if (b.right > a.left + 12) return; primary = a.left - b.right; secondary = Math.abs(by - ay); }
+      else if (dir === 'down') { if (b.top < a.bottom - 12) return; primary = b.top - a.bottom; secondary = across(b, ax, bx); }
+      else { if (b.bottom > a.top + 12) return; primary = a.top - b.bottom; secondary = across(b, ax, bx); }
+      var score = Math.max(0, primary) + secondary * 2;
+      if (score < bestScore) { bestScore = score; best = el; }
+    });
+    return best;
+  }
+
+  // Up and down: a box straight under the focus (a song row the width of the page) counts as
+  // no step sideways, so it wins over a card off to the side that is a little nearer.
+  function across(b, ax, bx) { return ax >= b.left && ax <= b.right ? 0 : Math.abs(bx - ax); }
+
+  function exitApp() {
+    if (window.PalmSystem && typeof window.PalmSystem.platformBack === 'function') window.PalmSystem.platformBack();
+    else window.close();
+  }
+
+  document.addEventListener('keydown', function (e) {
+    var k = e.keyCode;
+    var dirs = {}; dirs[KEY.LEFT] = 'left'; dirs[KEY.RIGHT] = 'right'; dirs[KEY.UP] = 'up'; dirs[KEY.DOWN] = 'down';
+    var media = k === KEY.PLAY || k === KEY.PAUSE || k === KEY.FF || k === KEY.RW;
+    var active = document.activeElement;
+    var typing = active && active.tagName === 'INPUT';
+
+    if (player.open) {
+      if (k === KEY.BACK || k === KEY.ESC) {
+        e.preventDefault();
+        if (player.queueOn) { setQueue(false); focus($('p-queue-btn')); }
+        else if (player.night) { setNight(false, true); focus($('p-toggle')); }
+        else closePlayer();
+        return;
+      }
+      var asleep = !player.el.classList.contains('active');
+      wake();
+      if (asleep && !media) {
+        // the first press only brings the controls back
+        e.preventDefault();
+        if (!active || !active.closest('#player')) focus($('p-toggle'));
+        return;
+      }
+      if ((k === KEY.LEFT || k === KEY.RIGHT) && active && active.classList.contains('slider')) {
+        e.preventDefault(); nudge(active, k === KEY.RIGHT ? 1 : -1); return;
+      }
+    }
+
+    if (typing) {
+      if (k === KEY.LEFT || k === KEY.RIGHT) return;            // the caret moves
+      if (k === KEY.ENTER) { e.preventDefault(); active.blur(); var r = document.querySelector('#search-results .focusable'); focus(r || $('search-input')); return; }
+      if (k === KEY.BACK || k === KEY.ESC) { e.preventDefault(); active.blur(); focus(document.querySelector('.tab.active')); return; }
+    }
+
+    if (dirs[k]) { e.preventDefault(); move(dirs[k]); return; }
+    if (k === KEY.ENTER) {
+      if (active && active.classList.contains('focusable') && !active.classList.contains('slider')) { e.preventDefault(); active.click(); }
+      return;
+    }
+    if (media) {
+      e.preventDefault();
+      var fc = focusedCard();
+      if ((k === KEY.PLAY) && fc && fc.__item && !player.open) { playItem(fc.__item); return; }
+      if (k === KEY.FF) post('next');
+      else if (k === KEY.RW) post('prev');
+      else post('toggle');
+      return;
+    }
+    if (k === KEY.BACK || k === KEY.ESC) {
+      e.preventDefault();
+      if (back()) return;
+      if (view !== 'home') { show('home', false); focus($('hero-play')); return; }
+      if ($('main').scrollTop > 0) { focus($('hero-play')); return; }
+      if (IN_APP) exitApp();
+    }
+  });
+
+  document.addEventListener('mousemove', function () { if (player.open) wake(); });
+  document.addEventListener('mouseover', function (e) {
+    var el = e.target.closest ? e.target.closest('.focusable') : null;
+    if (el && el !== document.activeElement && usable(el) && el.tagName !== 'INPUT') el.focus({ preventScroll: true });
+  });
+
+  // ---------- frame meter (?fps) and the bench sonorad starts (POST /api/perf?tv=0|1) ----------
+  // rAF intervals stand in for frame times: a busy main thread or a GPU behind both stretch them.
+  function meter() {
+    var m = { frames: 0, long: 0, worst: 0, gaps: [], on: true, t0: performance.now(), last: 0 };
+    function frame(t) {
+      if (!m.on) return;
+      if (m.last) { var dt = t - m.last; m.gaps.push(dt); if (dt > 50) m.long++; if (dt > m.worst) m.worst = dt; }
+      m.last = t;
+      m.frames++;
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+    m.stop = function () {
+      m.on = false;
+      var span = performance.now() - m.t0;
+      var sorted = m.gaps.slice().sort(function (a, b) { return a - b; });
+      var p95 = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 0;
+      return { fps: +(m.frames * 1000 / Math.max(1, span)).toFixed(1), p95: Math.round(p95), worst: Math.round(m.worst), long: m.long };
+    };
+    return m;
+  }
+
+  if (/[?&]fps\b/.test(params)) {
+    var fpsBox = h('div', { class: 'fps' });
+    document.body.appendChild(fpsBox);
+    (function round() {
+      var m = meter();
+      setTimeout(function () { var r = m.stop(); fpsBox.textContent = r.fps + ' fps, p95 ' + r.p95 + ' ms'; round(); }, 2000);
+    })();
+  }
+
+  function report(text) { fetch('/api/perf', { method: 'POST', body: text }).catch(function () {}); }
+
+  // There is no inspector on the TV: script errors land in sonorad's log.
+  window.addEventListener('error', function (e) {
+    report('error ' + e.message + ' at ' + String(e.filename).replace(/^.*\//, '') + ':' + e.lineno + ':' + e.colno);
+  });
+
+  function box(id) {
+    var r = $(id).getBoundingClientRect();
+    return Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height);
+  }
+
+  // Steps through the UI the way the remote would and posts frame rates per phase to sonorad's log.
+  var benching = false;
+  function bench(opts) {
+    if (benching) return;
+    benching = true;
+    if (opts.pages) { pagesBench(); return; }
+    var keepTv = TV;
+    if (typeof opts.tv === 'boolean') setTv(opts.tv);
+    var label = TV ? 'tv' : 'full';
+    var keys = null;
+    // JS per press, and press → the frame it changed being done (what the eye waits for)
+    function press(dir) {
+      var t0 = performance.now();
+      move(dir);
+      var dt = performance.now() - t0;
+      keys.n++; keys.total += dt; keys.worst = Math.max(keys.worst, dt);
+      var counted = keys;
+      afterFrame(function () { var f = performance.now() - t0; counted.frame += f; counted.frameWorst = Math.max(counted.frameWorst, f); });
+    }
+    function presses(list, every) {
+      return function (done) {
+        var i = 0;
+        (function next() {
+          if (i >= list.length) { setTimeout(done, 700); return; }
+          press(list[i++]);
+          setTimeout(next, every);
+        })();
+      };
+    }
+    function wait(ms) { return function (done) { setTimeout(done, ms); }; }
+    function act(fn) { return function (done) { fn(); done(); }; }
+    var steps = [
+      ['', act(function () { if (player.open) closePlayer(); show('home', false); focus($('hero-play'), true); })],
+      ['', wait(1200)],
+      ['home-idle', wait(3000)],
+      ['home-nav', presses(['down', 'right', 'right', 'right', 'right', 'right', 'right', 'down', 'left', 'left', 'left', 'down', 'right', 'right', 'up', 'up', 'up', 'up'], 280)],
+      ['', act(function () { openItem({ kind: 'liked', id: '', name: 'Liked Songs', subtitle: 'Playlist', cover: null }); })],
+      ['', wait(3500)],
+      ['', act(function () {
+        var rows = document.querySelectorAll('#d-list .trk');
+        var r0 = rows[0] && rows[0].getBoundingClientRect(), r1 = rows[1] && rows[1].getBoundingClientRect();
+        out.push('list-layout ' + rows.length + ' rows, first ' + (r0 ? Math.round(r0.left) + ',' + Math.round(r0.top) + ' ' + Math.round(r0.width) + 'x' + Math.round(r0.height) : 'none') +
+          ', second at ' + (r1 ? Math.round(r1.left) + ',' + Math.round(r1.top) : 'none'));
+      })],
+      ['list-nav', presses(['down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'up', 'up', 'up', 'up'], 220)],
+      ['', act(function () { back(); show('home', false); focus($('hero-play'), true); })],
+      ['', wait(800)]
+    ];
+    if (playing()) {
+      steps.push(['player-open', function (done) { openPlayer($('hero-art')); setTimeout(done, 1400); }]);
+      steps.push(['player-idle', function (done) {
+        var note = document.querySelector('#p-lines .ly-credit');
+        out.push('credit "' + (note ? note.textContent : 'none') + '" last ' + !!(note && !note.nextSibling));
+        setTimeout(done, 6000);
+      }]);
+      steps.push(['player-active', function (done) { wake(); presses(['left', 'left', 'right', 'up', 'down'], 400)(done); }]);
+      steps.push(['player-night', function (done) {
+        var was = player.night;
+        setNight(true, false);
+        setTimeout(function () { wake(); }, 2000);
+        setTimeout(function () { out.push('night-layout art ' + box('p-art') + ' title ' + box('p-ntitle') + ' controls ' + box('p-controls') + ' toggle ' + box('p-toggle')); }, 3200);
+        setTimeout(function () { setNight(was, false); done(); }, 6000);
+      }]);
+      steps.push(['jam', function (done) {
+        var real = status.jam;
+        renderJam([{ name: 'Luca Test', image: null, host: true, you: true }, { name: 'Ana Pop', image: status.track.cover, host: false, you: false },
+          { name: 'Mihai', image: null, host: false, you: false }, { name: 'Ioana', image: null, host: false, you: false }]);
+        setTimeout(function () { out.push('jam-layout ' + box('p-jam') + ' "' + $('p-jam-sub').textContent + '" faces ' + $('p-jam-faces').children.length); }, 900);
+        setTimeout(function () { renderJam(real); done(); }, 2500);
+      }]);
+      steps.push(['jam-note', function (done) {
+        var seen = jamSeen;
+        jamSeen = { me: { id: 'me', name: 'Luca', you: true } };
+        jamNotes([{ id: 'me', name: 'Luca', you: true }, { id: 'ana', name: 'Ana Pop', image: status.track.cover }]);
+        jamSeen = seen;   // the note is queued; the next status compares against the real list again
+        setTimeout(function () { out.push('jamnote-layout ' + box('jamnote') + ' "' + $('jn-name').textContent + ' ' + $('jn-what').textContent + '"'); }, 1200);
+        setTimeout(done, 5500);
+      }]);
+      if (status.next) {
+        steps.push(['upnext', function (done) {
+          showUpNext(status.next, 2500);
+          setTimeout(function () { out.push('upnext-layout ' + box('upnext') + ' "' + $('un-title').textContent + '"'); }, 1200);
+          setTimeout(done, 3000);
+        }]);
+      }
+      steps.push(['player-close', function (done) { closePlayer(); setTimeout(done, 1200); }]);
+    }
+    var out = [];
+    var i = 0;
+    (function next() {
+      if (i >= steps.length) {
+        if (typeof opts.tv === 'boolean') setTv(keepTv);
+        benching = false;
+        lastInput = Date.now();   // a bench counts as activity: the idle player waits another minute
+        var g = document.createElement('canvas').getContext('2d');
+        var heap = window.performance && performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) + ' of ' + Math.round(performance.memory.totalJSHeapSize / 1048576) + ' MB' : 'unknown';
+        report('bench ' + label + ' (canvas filter ' + (typeof g.filter === 'string') + ') ' + out.join(' | ') + ' | tint ' + tintShown + ' dock ' + $('dock').style.backgroundColor + ' | JS heap ' + heap);
+        return;
+      }
+      var step = steps[i++];
+      if (!step[0]) { step[1](next); return; }
+      keys = { n: 0, total: 0, worst: 0, frame: 0, frameWorst: 0 };
+      var m = meter();
+      step[1](function () {
+        var r = m.stop();
+        if (keys.n) {
+          r.key = +(keys.total / keys.n).toFixed(1); r.keyWorst = Math.round(keys.worst);
+          r.keyToFrame = Math.round(keys.frame / keys.n); r.keyToFrameWorst = Math.round(keys.frameWorst);
+        }
+        out.push(step[0] + ' ' + JSON.stringify(r));
+        next();
+      });
+    })();
+  }
+
+  // Page switches with each suspect cost turned off in turn, three opens each, the list already
+  // in the UI's cache so only drawing counts (POST /api/perf/run?pages=true). Logs "bench pages".
+  function pagesBench() {
+    var item = featured && featured.item.kind === 'playlist' ? featured.item : { kind: 'liked', id: '', name: 'Liked Songs', subtitle: 'Playlist', cover: null };
+    var rows = FIRST_ROWS;
+    // 2026-11-26 on the TV, before covers went in a frame later and 10 rows first: base ~170 ms,
+    // no-view-anim and no-ambient no better, no-thumbs ~120, 8 rows ~145, all four off ~80
+    var variants = [
+      ['base', {}], ['no-thumbs', { noThumbs: true }], ['rows-24', { rows: 24 }],
+      ['no-view-anim', { noViewAnim: true }], ['all-off', { noViewAnim: true, noAmbient: true, noThumbs: true, rows: 6 }]
+    ];
+    var out = [], v = 0, rep = 0, times = [];
+    if (player.open) closePlayer();
+    show('home', false);
+    getList(listPath(item), Infinity).then(next, next);
+    function next() {
+      if (rep === 3) { out.push(variants[v][0] + ' ' + times.join('/')); times = []; rep = 0; v++; }
+      if (v === variants.length) {
+        tune = {}; FIRST_ROWS = rows; document.body.classList.remove('no-view-anim');
+        benching = false;
+        lastInput = Date.now();
+        show('home', false); focus($('hero-play'), true); ambientFocus();
+        report('bench pages (' + item.name + ', ' + (TV ? 'tv' : 'full') + '): ' + out.join(' | '));
+        return;
+      }
+      var t = variants[v][1];
+      tune = t; FIRST_ROWS = t.rows || rows; document.body.classList.toggle('no-view-anim', !!t.noViewAnim);
+      show('home', false);
+      setTimeout(function () {
+        lastOpen = null;
+        getList(listPath(item), Infinity);   // keep it cached past the minute
+        openItem(item);
+        setTimeout(function () { times.push(lastOpen ? lastOpen.total : -1); rep++; next(); }, 1600);
+      }, 1000);
+    }
+  }
+
+  // the top bar darkens what scrolls under it (on the TV instead of a mask on the page)
+  var scrolled = false;
+  $('main').addEventListener('scroll', function () {
+    var on = this.scrollTop > 8;
+    if (on !== scrolled) { scrolled = on; document.body.classList.toggle('scrolled', on); }
+  }, { passive: true });
+
+  // ---------- the TV app's comings and goings: sonorad closes it after 30 s off the screen ----------
+  // so WebAppMgr frees its memory; coming back before that finds it as it was.
+  function tellShown() {
+    var url = '/api/ui?shown=' + !document.hidden;
+    if (navigator.sendBeacon && document.hidden) navigator.sendBeacon(url);
+    else fetch(url, { method: 'POST' }).catch(function () {});
+  }
+  if (IN_APP) {
+    document.addEventListener('visibilitychange', tellShown);
+    document.addEventListener('webOSRelaunch', tellShown);
+  }
+
+  // ---------- start ----------
+  if (/[?&]open=player\b/.test(params) || launchedForPlayer()) wantPlayer = Date.now();
+  if (IN_APP) guardScreenSaver();
+  setTv(/[?&]tv\b/.test(params) || (!/[?&]notv\b/.test(params) && (IN_APP || /Web0S|webOS/i.test(navigator.userAgent))));
+  api('state').then(render).catch(function () { /* the socket brings it */ });
+  if (IN_APP) tellShown();
+  connect();
+  loadHome();
+})();
