@@ -72,7 +72,7 @@ const VOLUME_SETTLE: Duration = Duration::from_secs(5);
 const MIRROR_ECHO: Duration = Duration::from_secs(3);
 /// The least Soloist is given for the TV's level: Soloist's own 0 is its mute, which silences the
 /// optical out too, while the TV at 0 only silences its speakers.
-const MIRROR_FLOOR: f32 = 0.05;
+const MIRROR_FLOOR: f32 = 0.01;
 /// How long Soloist may be off the device list before this device lists itself again.
 const SOLOIST_GONE: Duration = Duration::from_secs(15);
 /// The name on the account's Spotify Connect device list, unless SONORAD_NAME says otherwise.
@@ -725,7 +725,7 @@ impl App {
     /// the TV to 100 while music played.
     fn on_soloist_volume(self: &Arc<Self>, percent: u8) {
         if !self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
-            return;
+            return log::debug!("volume: Soloist at {percent}%, the TV's volume cannot be set");
         }
         let echo = || locked(&self.mirrored_at).is_some_and(|at| at.elapsed() < MIRROR_ECHO);
         if echo() {
@@ -816,7 +816,9 @@ impl App {
             return;
         }
         *locked(&self.mirrored_at) = Some(Instant::now());
-        self.player.set_gain(level.max(MIRROR_FLOOR));
+        // the soloist crate turns a gain into Soloist's percent by its cube root (Spotify's cubic
+        // curve): the cube makes the phone's slider show the TV's number itself (4 → 4%, not 34%)
+        self.player.set_gain(level.max(MIRROR_FLOOR).powi(3));
     }
 
     fn start(&self, list: Vec<Track>, index: usize, context: Option<Collection>) -> Result<()> {
