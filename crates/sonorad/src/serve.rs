@@ -7,10 +7,13 @@
 //! GET  /api/genre/{id}        one category's page: rows of playlists, albums and artists, like Home
 //! GET  /api/lyrics[?id=]      lyrics of the current (or a queued) track, best source first
 //! GET  /api/queue[?limit=]    the queue from the current track on; POST /api/jump?index=
-//! POST /api/play?kind=playlist|album|artist|liked|search|track&id=&q=&index=
+//! POST /api/queue/add?id=[&next=true]  a song into the queue: after the ones queued so far, or next
+//! GET  /api/track/{id}        what a song's menu needs: liked, its artists (with pictures), its album
+//! POST /api/playlist/add?playlist=&id=  a song into one of the listener's playlists (not twice)
+//! POST /api/play?kind=playlist|album|artist|liked|search|track|radio&id=&q=&index=  (radio: a song's)
 //! POST /api/pause | /api/resume | /api/toggle | /api/next | /api/prev
 //! POST /api/seek?ms= | /api/volume?v=0..1   (the TV's own volume on webOS, else a software gain)
-//! POST /api/shuffle?on=true|false | /api/repeat?mode=off|all|one | /api/like?saved=true|false
+//! POST /api/shuffle?on=true|false | /api/repeat?mode=off|all|one | /api/like?saved=true|false[&id=]
 //! POST /api/perf/run[?tv=true|false][&pages=true]  runs the UI's bench on every open screen
 //! POST /api/perf      (body: text)     what a bench measured, written to the log
 //! POST /api/lag?ms=   tells every open UI how far behind the decoder the speakers are (lyrics sync)
@@ -169,6 +172,8 @@ struct PlaylistDto {
     /// Album covers for a playlist without a picture of its own, drawn as a 2x2 mosaic.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     covers: Vec<String>,
+    /// Whether the listener can add songs to it (theirs or collaborative).
+    editable: bool,
     /// Whether `owner` is a name: Spotify now and then answers only the account id.
     #[serde(skip)]
     named: bool,
@@ -182,6 +187,7 @@ fn playlist(p: &Playlist) -> PlaylistDto {
         cover: p.cover.clone(),
         track_count: p.track_count,
         covers: Vec::new(),
+        editable: p.takes_tracks(),
         named: p.owner_id.is_empty() || p.owner != p.owner_id,
     }
 }
@@ -532,6 +538,9 @@ struct Inner {
     /// The queue as it was started, to come back to when shuffle is turned off.
     original: Vec<Track>,
     index: usize,
+    /// How many of the tracks right after `index` were queued by hand, so the next one queued goes
+    /// after them and before the rest of the list, as Spotify's queue does.
+    queued: usize,
     shuffle: bool,
     repeat: Repeat,
     /// The collection the queue was started from, as Spotify Connect names it.
@@ -671,6 +680,7 @@ impl App {
         }
         let mut inner = self.lock();
         inner.index = index.min(list.len() - 1);
+        inner.queued = 0;
         inner.original = list.clone();
         inner.queue = list;
         inner.context = context;
@@ -716,8 +726,10 @@ impl App {
             return self.load_current(inner);
         }
         inner.index += 1;
+        inner.queued = inner.queued.saturating_sub(1);
         if inner.index >= inner.queue.len() && inner.repeat != Repeat::Off {
             inner.index = 0;
+            inner.queued = 0;
         }
         self.load_current(inner)
     }
@@ -740,6 +752,11 @@ impl App {
         if index >= inner.queue.len() {
             return Err(anyhow!("there is no track {index} in the queue"));
         }
+        // queued songs jumped over are gone by; jumping back, a new one goes right after the jump
+        inner.queued = match index > inner.index {
+            true => inner.queued.saturating_sub(index - inner.index),
+            false => 0,
+        };
         inner.index = index;
         self.load_current(&mut inner)
     }
@@ -751,9 +768,11 @@ impl App {
         }
         inner.shuffle = on;
         if on {
-            let from = (inner.index + 1).min(inner.queue.len());
+            // the songs queued by hand stay next
+            let from = (inner.index + 1 + inner.queued).min(inner.queue.len());
             fastrand::shuffle(&mut inner.queue[from..]);
         } else if let Some(current) = inner.queue.get(inner.index).map(|t| t.id.clone()) {
+            inner.queued = 0;
             inner.queue = inner.original.clone();
             inner.index = inner
                 .queue
@@ -766,6 +785,46 @@ impl App {
         }
         inner.status.shuffle = on;
         self.publish(&inner);
+    }
+
+    /// Puts `track` in the queue the way Spotify does: `next` right after the current track,
+    /// otherwise after the songs queued so far and before the rest of the list. It also goes into
+    /// the unshuffled order, after the current track there, so turning shuffle off keeps it.
+    fn enqueue(&self, track: Track, next: bool) {
+        let mut inner = self.lock();
+        let ahead = if next { 0 } else { inner.queued };
+        let at = (inner.index + 1 + ahead).min(inner.queue.len());
+        let current = inner.queue.get(inner.index).and_then(|t| t.id.clone());
+        let in_original = current
+            .and_then(|id| {
+                inner
+                    .original
+                    .iter()
+                    .position(|t| t.id.as_deref() == Some(id.as_str()))
+            })
+            .map_or(inner.original.len(), |i| {
+                (i + 1 + ahead).min(inner.original.len())
+            });
+        inner.original.insert(in_original, track.clone());
+        inner.queue.insert(at, track);
+        inner.queued += 1;
+        inner.status.queue_len = inner.queue.len();
+        self.publish(&inner);
+    }
+
+    /// The track `id` as the queue or a kept list holds it, else read from Spotify.
+    async fn find_track(&self, id: &str) -> Result<Track> {
+        let is = |t: &&Track| t.id.as_deref() == Some(id);
+        let queued = self.lock().queue.iter().find(is).cloned();
+        let known = queued.or_else(|| {
+            locked(&self.lists)
+                .values()
+                .find_map(|(_, list)| list.iter().find(is).cloned())
+        });
+        match known {
+            Some(track) => Ok(track),
+            None => self.api.track(id).await,
+        }
     }
 
     fn set_repeat(&self, repeat: Repeat) {
@@ -832,9 +891,20 @@ impl App {
             "liked" => liked_newest_first(self.api.as_ref()).await?,
             "search" => self.api.search(id).await?,
             "track" => vec![self.api.track(id).await?],
+            "radio" => self.song_radio(id).await?,
             other => return Err(anyhow!("unknown kind `{other}`")),
         };
         Ok(self.keep(list_key(kind, id), list))
+    }
+
+    /// A song's radio, the song first, as Spotify's "Go to song radio" plays it.
+    async fn song_radio(&self, id: &str) -> Result<Vec<Track>> {
+        let (mut list, _) = self.api.track_radio(id, None).await?;
+        if list.first().and_then(|t| t.id.as_deref()) != Some(id) {
+            list.retain(|t| t.id.as_deref() != Some(id));
+            list.insert(0, self.find_track(id).await?);
+        }
+        Ok(list)
     }
 
     /// The list the UI was shown for `kind` and `id` while it is kept, else a fresh read.
@@ -1118,14 +1188,8 @@ impl App {
             }
             Command::Shuffle(on) => self.set_shuffle(on),
             Command::Repeat(mode) => self.set_repeat(Repeat::from_remote(mode)),
-            Command::Enqueue { id, .. } => match self.api.track(&id).await {
-                Ok(track) => {
-                    let mut inner = self.lock();
-                    let at = (inner.index + 1).min(inner.queue.len());
-                    inner.queue.insert(at, track);
-                    inner.status.queue_len = inner.queue.len();
-                    self.publish(&inner);
-                }
+            Command::Enqueue { id, .. } => match self.find_track(&id).await {
+                Ok(track) => self.enqueue(track, false),
                 Err(error) => log::warn!("connect: cannot queue {id}: {error:#}"),
             },
             Command::Start(start) => {
@@ -1147,6 +1211,7 @@ impl App {
                 let keep = (inner.index + 1).min(inner.queue.len());
                 inner.queue.truncate(keep);
                 inner.queue.extend(tracks);
+                inner.queued = 0;
                 inner.status.queue_len = inner.queue.len();
                 self.publish(&inner);
             }
@@ -1231,6 +1296,7 @@ impl App {
         inner.queue = queue;
         inner.original = original;
         inner.index = index;
+        inner.queued = 0;
         inner.context = context;
         inner.claimed = true;
         if let Some(shuffle) = state.shuffle {
@@ -1589,6 +1655,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             queue: Vec::new(),
             original: Vec::new(),
             index: 0,
+            queued: 0,
             shuffle: false,
             repeat: Repeat::Off,
             context: None,
@@ -1734,6 +1801,9 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         .route("/api/like", post(like))
         .route("/api/queue", get(queue))
         .route("/api/jump", post(jump))
+        .route("/api/queue/add", post(queue_add))
+        .route("/api/track/{id}", get(track_info))
+        .route("/api/playlist/add", post(playlist_add))
         .route("/api/perf/run", post(perf_run))
         .route("/api/perf", post(perf_report))
         .route("/api/ui", post(ui_seen))
@@ -2036,14 +2106,19 @@ async fn repeat(State(app): AppState, Query(query): Query<RepeatQuery>) -> ApiRe
 #[derive(Deserialize)]
 struct LikeQuery {
     saved: bool,
+    /// The song, else the one playing.
+    id: Option<String>,
 }
 
 async fn like(State(app): AppState, Query(query): Query<LikeQuery>) -> ApiResult<Status> {
-    let id = app
-        .status()
-        .track
-        .map(|t| t.id)
-        .ok_or_else(|| anyhow!("nothing is playing"))?;
+    let id = match query.id {
+        Some(id) => id,
+        None => app
+            .status()
+            .track
+            .map(|t| t.id)
+            .ok_or_else(|| anyhow!("nothing is playing"))?,
+    };
     app.api.set_track_saved(&id, query.saved).await?;
     app.forget_liked();
     {
@@ -2060,6 +2135,110 @@ async fn like(State(app): AppState, Query(query): Query<LikeQuery>) -> ApiResult
         app.publish(&inner);
     }
     Ok(Json(view(&inner)))
+}
+
+#[derive(Deserialize)]
+struct QueueAddQuery {
+    id: String,
+    /// Right after the current track ("Play next") instead of after the songs queued so far.
+    next: Option<bool>,
+}
+
+/// A song into the queue; with nothing queued at all it simply plays.
+async fn queue_add(State(app): AppState, Query(query): Query<QueueAddQuery>) -> ApiResult<Status> {
+    let track = app.find_track(&query.id).await?;
+    let empty = app.lock().queue.is_empty();
+    match empty {
+        true => app.start(vec![track], 0, None)?,
+        false => app.enqueue(track, query.next.unwrap_or(false)),
+    }
+    Ok(Json(app.status()))
+}
+
+#[derive(Serialize)]
+struct ArtistRefDto {
+    id: String,
+    name: String,
+    cover: Option<String>,
+}
+
+/// What a song's menu needs beyond its row: whether it is liked, and its artists and album to go to.
+#[derive(Serialize)]
+struct TrackInfoDto {
+    id: String,
+    liked: bool,
+    artists: Vec<ArtistRefDto>,
+    album_id: Option<String>,
+    album: String,
+    cover: Option<String>,
+}
+
+async fn track_info(State(app): AppState, Path(id): Path<String>) -> ApiResult<TrackInfoDto> {
+    let track = app.find_track(&id).await?;
+    let refs: Vec<(String, String)> = track
+        .artist_refs
+        .iter()
+        .filter_map(|a| Some((a.id.clone()?, a.name.clone())))
+        .collect();
+    let pictures = match refs.is_empty() {
+        true => HashMap::new(),
+        false => app
+            .api
+            .artist_images(refs.iter().map(|(id, _)| id.clone()).collect())
+            .await
+            .unwrap_or_default(),
+    };
+    Ok(Json(TrackInfoDto {
+        liked: locked(&app.saved).contains(&id),
+        artists: refs
+            .into_iter()
+            .map(|(id, name)| ArtistRefDto {
+                cover: pictures.get(&id).cloned(),
+                id,
+                name,
+            })
+            .collect(),
+        album_id: track.album_id.clone(),
+        album: track.album.clone(),
+        cover: track.cover.clone(),
+        id,
+    }))
+}
+
+#[derive(Deserialize)]
+struct PlaylistAddQuery {
+    playlist: String,
+    id: String,
+}
+
+/// A song into one of the listener's playlists, unless it is there already. The kept list is
+/// read again, so a page showing it is drawn again with the song.
+async fn playlist_add(
+    State(app): AppState,
+    Query(query): Query<PlaylistAddQuery>,
+) -> ApiResult<Status> {
+    let name = locked(&app.library)
+        .as_ref()
+        .and_then(|(_, shelf)| {
+            shelf
+                .iter()
+                .find(|p| p.id == query.playlist)
+                .map(|p| p.name.clone())
+        })
+        .unwrap_or_else(|| "this playlist".to_owned());
+    let shown = app.list("playlist", &query.playlist).await?;
+    if shown
+        .iter()
+        .any(|t| t.id.as_deref() == Some(query.id.as_str()))
+    {
+        return Err(anyhow!("Already in {name}").into());
+    }
+    app.api
+        .add_track_to_playlist(&query.playlist, &query.id)
+        .await?;
+    log::info!("serve: added {} to the playlist {name}", query.id);
+    app.read_again("playlist", query.playlist, shown);
+    Ok(Json(app.status()))
 }
 
 #[derive(Serialize)]

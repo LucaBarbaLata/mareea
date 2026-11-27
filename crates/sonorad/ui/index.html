@@ -169,6 +169,7 @@
     <div id="p-nartist" class="p-nartist"></div>
   </div>
   <div class="p-tools">
+    <button id="p-more" class="tool focusable" aria-label="More"><i class="icon" style="--i:url(hi/more.svg)"></i></button>
     <button id="p-night-btn" class="tool focusable" aria-label="Night mode"><i id="p-night-icon" class="icon" style="--i:url(hi/moon.svg)"></i></button>
     <button id="p-queue-btn" class="tool focusable" aria-label="Queue"><i class="icon" style="--i:url(hi/queue.svg)"></i></button>
     <button id="p-lyrics-btn" class="tool focusable on" aria-label="Lyrics"><i class="icon" style="--i:url(hi/mic.svg)"></i></button>
@@ -180,6 +181,17 @@
   <div class="spinner"></div>
   <div class="offline-title">Waiting for the music service</div>
   <div class="offline-text">sonorad is not answering on this TV yet. This screen goes away by itself as soon as it does.</div>
+</div>
+
+<!-- a song's menu: hold OK on a song, or the player's "more" -->
+<div id="menu" class="menu">
+  <div class="menu-panel">
+    <div class="menu-head">
+      <div id="m-art" class="m-art"></div>
+      <div class="m-meta"><div id="m-title" class="m-title"></div><div id="m-sub" class="m-sub"></div></div>
+    </div>
+    <div id="m-list" class="m-list"></div>
+  </div>
 </div>
 
 <div id="toast" class="toast"></div>

@@ -29,6 +29,10 @@
   var ARTIST_TOP = 5;      // the songs at the top of an artist page, as sonorad sends them
   // costs the page-switch bench turns off one at a time (see pagesBench)
   var tune = {};
+  // a song's menu (see "a song's menu" below): declared here, as usable() asks it from the start
+  var HOLD = 550;
+  var hold = { el: null, timer: null, mouse: false, swallow: false };
+  var menu = { open: false, track: null, info: null, from: null, armed: true, level: 'main' };
   var ROW_ANCHOR = 150;    // where on a song row the D-pad aims from when leaving it downwards
 
   // ---------- fit the 1920x1080 plane into any window ----------
@@ -1822,6 +1826,8 @@
   // ---------- spatial navigation (D-pad) + Magic Remote pointer ----------
   function usable(el, outsidePlayer) {
     if (!el || !el.isConnected || el.offsetParent === null || el.closest('.off') || el.closest('.hidden')) return false;
+    if (el.closest('#menu')) return menu.open;
+    if (menu.open) return false;
     var inPlayer = !!el.closest('#player');
     if (outsidePlayer) return !inPlayer;
     if (inPlayer && player.queueOn && el.closest('#p-lyrics')) return false;
@@ -1934,6 +1940,8 @@
     var active = document.activeElement;
     var typing = active && active.tagName === 'INPUT';
 
+    if (menu.open) { menuKey(e, k); return; }
+
     if (player.open) {
       if (k === KEY.BACK || k === KEY.ESC) {
         e.preventDefault();
@@ -1963,6 +1971,8 @@
 
     if (dirs[k]) { e.preventDefault(); move(dirs[k]); return; }
     if (k === KEY.ENTER) {
+      // on a song OK acts when it is let go: held, it opens the song's menu instead
+      if (active && songOf(active)) { e.preventDefault(); if (hold.el !== active) holdStart(active, false); return; }
       if (active && active.classList.contains('focusable') && !active.classList.contains('slider')) { e.preventDefault(); active.click(); }
       return;
     }
@@ -1984,11 +1994,232 @@
     }
   });
 
+  document.addEventListener('keyup', function (e) {
+    if (e.keyCode !== KEY.ENTER) return;
+    menu.armed = true;
+    if (!hold.el || hold.mouse) return;
+    var el = hold.el, pending = !!hold.timer;
+    holdCancel();
+    if (pending) el.click();
+  });
+
+  // the pointer's button held on a song opens its menu too; the click that ends that press is not a pick
+  document.addEventListener('mousedown', function (e) {
+    if (e.button !== 0 || menu.open) return;
+    var el = e.target.closest ? e.target.closest('.trk, .card') : null;
+    if (el && songOf(el)) holdStart(el, true);
+  }, true);
+  document.addEventListener('mouseup', function () {
+    if (hold.mouse && hold.timer) holdCancel();
+    // the click this press brings (if any) comes in this same task; nothing later is swallowed
+    if (hold.swallow) setTimeout(function () { hold.swallow = false; }, 0);
+  }, true);
+  document.addEventListener('click', function (e) {
+    if (!hold.swallow) return;
+    hold.swallow = false;
+    e.stopPropagation();
+    e.preventDefault();
+  }, true);
+
   document.addEventListener('mousemove', function () { if (player.open) wake(); });
   document.addEventListener('mouseover', function (e) {
     var el = e.target.closest ? e.target.closest('.focusable') : null;
     if (el && el !== document.activeElement && usable(el) && el.tagName !== 'INPUT') el.focus({ preventScroll: true });
   });
+
+  // ---------- a song's menu: hold OK (or the pointer's button) on a song, or the player's "more" ----------
+  // Play next, add to queue, like, add to a playlist, the song's radio, its album and its artists. Asked
+  // for the song's details (liked, artists with pictures) as the press starts, so they are in when it opens.
+  var infos = {};   // song id -> promise of /api/track/{id}
+
+  // The song an element stands for, when holding OK there opens its menu.
+  function songOf(el) {
+    if (!el || !el.classList) return null;
+    if (el.classList.contains('trk') && el.__track) return el.__track;
+    if (el.classList.contains('card') && el.__item && el.__item.kind === 'track') {
+      var it = el.__item;
+      return { id: it.id, name: it.name, artists: it.subtitle, cover: it.cover, album: '', album_id: null };
+    }
+    return null;
+  }
+
+  function trackInfo(id) {
+    if (!infos[id]) infos[id] = api('track/' + encodeURIComponent(id)).catch(function (e) { delete infos[id]; throw e; });
+    return infos[id];
+  }
+
+  function holdStart(el, mouse) {
+    holdCancel();
+    var t = songOf(el);
+    hold.el = el;
+    hold.mouse = mouse;
+    trackInfo(t.id).catch(function () {});
+    hold.timer = setTimeout(function () {
+      hold.timer = null;
+      hold.el = null;
+      hold.swallow = mouse;
+      openMenu(t, el, mouse);
+    }, HOLD);
+  }
+
+  function holdCancel() { clearTimeout(hold.timer); hold.timer = null; hold.el = null; }
+
+  // `fromPointer`: opened with the pointer, so OK can pick at once; held OK must be let go first
+  function openMenu(t, from, fromPointer) {
+    if (!t || !t.id) return;
+    menu.track = t;
+    menu.from = from;
+    menu.info = null;
+    menu.armed = !!fromPointer;
+    $('m-art').className = 'm-art';
+    $('m-art').style.backgroundImage = cssUrl(sized(t.cover, 'medium'));
+    $('m-title').textContent = t.name;
+    $('m-sub').textContent = t.artists || '';
+    menu.open = true;
+    $('menu').classList.add('open');
+    if (player.open) { wake(); clearTimeout(player.idleTimer); }
+    menuMain();
+    trackInfo(t.id).then(function (info) {
+      if (menu.track !== t) return;
+      menu.info = info;
+      if (menu.level === 'main') menuMain(true);
+    }).catch(function () { /* the menu works without: no artist to go to, like as the player knows it */ });
+  }
+
+  function closeMenu(keepFocus) {
+    if (!menu.open) return;
+    menu.open = false;
+    $('menu').classList.remove('open');
+    if (player.open) wake();
+    if (!keepFocus && menu.from && usable(menu.from)) focus(menu.from, true);
+    else if (!keepFocus && player.open) focus($('p-toggle'));
+  }
+
+  // One row: { icon, label, run, more (a list follows), thumb, round, back }
+  function menuRows(rows, level, keepFocus) {
+    var box = $('m-list');
+    var had = document.activeElement && box.contains(document.activeElement) ? document.activeElement.__key : null;
+    menu.level = level;
+    box.innerHTML = '';
+    rows.forEach(function (r) {
+      if (r.note) { box.appendChild(h('div', { class: 'm-note', text: r.note })); return; }
+      var lead = r.thumb !== undefined ? h('i', { class: 'm-thumb' + (r.round ? ' round-art' : '') }) : icon(r.icon);
+      if (r.thumb) lead.style.backgroundImage = cssUrl(sized(r.thumb, 'small'));
+      var el = h('button', { class: 'm-item focusable' + (r.back ? ' back' : '') }, [lead, h('span', { text: r.label }), r.more ? h('i', { class: 'icon chev', style: '--i:url(hi/chevron-right.svg)' }) : null]);
+      el.__key = r.key || r.label;
+      el.__back = !!r.back;
+      el.__more = !!r.more;
+      el.addEventListener('click', function () { r.run(); });
+      box.appendChild(el);
+    });
+    var again = null;
+    if (keepFocus && had) each(box.children, function (el) { if (!again && el.__key === had) again = el; });
+    var first = again || box.querySelector('.m-item:not(.back)') || box.querySelector('.m-item');
+    if (first) { first.focus({ preventScroll: true }); first.scrollIntoView({ block: 'nearest' }); }
+    box.scrollTop = again ? box.scrollTop : 0;
+  }
+
+  function menuMain(keepFocus) {
+    var t = menu.track, info = menu.info;
+    var liked = info ? info.liked : !!(status && status.track && status.track.id === t.id && status.liked);
+    var artists = info ? info.artists : [];
+    var albumId = (info && info.album_id) || t.album_id;
+    var rows = [
+      { key: 'next', icon: 'next', label: 'Play next', run: function () { queueSong(t, true); } },
+      { key: 'queue', icon: 'queue-add', label: 'Add to queue', run: function () { queueSong(t, false); } },
+      { key: 'like', icon: liked ? 'heart-solid' : 'heart', label: liked ? 'Remove from Liked Songs' : 'Add to Liked Songs', run: function () { likeSong(t, !liked); } },
+      { key: 'playlist', icon: 'playlist-add', label: 'Add to playlist', more: true, run: menuPlaylists },
+      { key: 'radio', icon: 'radio', label: 'Go to song radio', run: function () { songRadio(t); } }
+    ];
+    if (albumId) rows.push({ key: 'album', icon: 'album', label: 'Go to album', run: function () { goTo({ kind: 'album', id: albumId, name: (info && info.album) || t.album, subtitle: t.artists, cover: (info && info.cover) || t.cover }); } });
+    if (artists.length === 1) rows.push({ key: 'artist', icon: 'artist', label: 'Go to artist', run: function () { goTo(artistItem(artists[0])); } });
+    if (artists.length > 1) rows.push({ key: 'artist', icon: 'artist', label: 'Go to artists', more: true, run: menuArtists });
+    menuRows(rows, 'main', keepFocus);
+  }
+
+  function artistItem(a) { return { kind: 'artist', id: a.id, name: a.name, subtitle: 'Artist', cover: a.cover }; }
+
+  function menuArtists() {
+    var rows = [{ icon: 'chevron-right', label: 'Back', back: true, run: function () { menuMain(); } }];
+    menu.info.artists.forEach(function (a) { rows.push({ thumb: a.cover || null, round: true, label: a.name, key: a.id, run: function () { goTo(artistItem(a)); } }); });
+    menuRows(rows, 'artists');
+  }
+
+  function menuPlaylists() {
+    var t = menu.track;
+    menuRows([{ icon: 'chevron-right', label: 'Back', back: true, run: function () { menuMain(); } }, { note: 'Loading your playlists\u2026' }], 'playlists');
+    api('playlists').then(function (lists) {
+      if (!menu.open || menu.track !== t || menu.level !== 'playlists') return;
+      var mine = lists.filter(function (p) { return p.editable; });
+      var rows = [{ icon: 'chevron-right', label: 'Back', back: true, run: function () { menuMain(); } }];
+      mine.forEach(function (p) {
+        rows.push({ thumb: p.cover || (p.covers && p.covers[0]) || null, label: p.name, key: p.id, run: function () { addToPlaylist(t, p); } });
+      });
+      if (!mine.length) rows.push({ note: 'No playlists of yours to add to.' });
+      menuRows(rows, 'playlists');
+    }).catch(function (e) { toast('Playlists did not load: ' + e.message); menuMain(); });
+  }
+
+  function queueSong(t, next) {
+    closeMenu();
+    post('queue/add?id=' + encodeURIComponent(t.id) + (next ? '&next=true' : '')).then(function (s) {
+      if (s) toast(next ? 'Playing next: ' + t.name : 'Added to queue: ' + t.name);
+      if (s && player.queueOn) loadQueue();
+    });
+  }
+
+  function likeSong(t, saved) {
+    closeMenu();
+    post('like?saved=' + saved + '&id=' + encodeURIComponent(t.id)).then(function (s) {
+      if (!s) return;
+      if (infos[t.id]) infos[t.id].then(function (info) { info.liked = saved; }).catch(function () {});
+      toast(saved ? 'Added to Liked Songs' : 'Removed from Liked Songs');
+    });
+  }
+
+  function addToPlaylist(t, p) {
+    closeMenu();
+    post('playlist/add?playlist=' + encodeURIComponent(p.id) + '&id=' + encodeURIComponent(t.id)).then(function (s) {
+      if (s) toast('Added to ' + p.name);
+    });
+  }
+
+  function songRadio(t) {
+    var from = menu.from && menu.from.querySelector ? menu.from.querySelector('.thumb') : null;
+    closeMenu();
+    toast('Starting the radio of ' + t.name);
+    post('play?kind=radio&id=' + encodeURIComponent(t.id)).then(function (s) {
+      if (s && !player.open) openPlayer(from && usable(from) ? from : $('hero-art'));
+    });
+  }
+
+  // An album or an artist page, from wherever the menu was opened (the player closes first).
+  function goTo(item) {
+    closeMenu(true);
+    if (player.open) closePlayer();
+    openItem(item);
+  }
+
+  function menuKey(e, k) {
+    e.preventDefault();
+    var box = $('m-list');
+    var items = Array.prototype.slice.call(box.querySelectorAll('.m-item'));
+    var at = items.indexOf(document.activeElement);
+    if (k === KEY.BACK || k === KEY.ESC || (k === KEY.LEFT && menu.level !== 'main')) {
+      if (menu.level !== 'main') menuMain(); else closeMenu();
+      return;
+    }
+    if (k === KEY.UP || k === KEY.DOWN) {
+      var next = items[Math.max(0, Math.min(items.length - 1, (at < 0 ? 0 : at + (k === KEY.DOWN ? 1 : -1))))];
+      if (next) { next.focus({ preventScroll: true }); next.scrollIntoView({ block: 'nearest' }); }
+      return;
+    }
+    if (k === KEY.RIGHT && items[at] && items[at].__more) { items[at].click(); return; }
+    // OK picks only once the press that opened the menu was let go
+    if (k === KEY.ENTER && menu.armed && !e.repeat && items[at]) items[at].click();
+  }
+
+  $('p-more').addEventListener('click', function () { if (status && status.track) openMenu(status.track, $('p-more'), true); });
 
   // ---------- frame meter (?fps) and the bench sonorad starts (POST /api/perf?tv=0|1) ----------
   // rAF intervals stand in for frame times: a busy main thread or a GPU behind both stretch them.
