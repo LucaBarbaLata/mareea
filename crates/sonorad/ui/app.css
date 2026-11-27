@@ -173,6 +173,9 @@ body.no-view-anim .view { animation: none; }
 /* Home's bars and the hero's eq take the playing cover's bright tone (app.js sets --tint-fill on #app);
    a colour fade on a 5 px bar repaints next to nothing, so the TV keeps it */
 .hero-progress .fill, .dock-line .fill { background-color: var(--tint-fill, var(--ink)); transition: background-color .9s var(--ease); }
+/* each tick (4 a second) moves a fill: on a layer of its own that is a compositor step, where before
+   it painted its whole box again, the dock with its 60 px shadow included */
+.hero-progress .fill, .dock-line .fill, .slider .fill { will-change: transform; }
 .hero .eq { color: var(--tint-fill, var(--ink)); transition: color .9s var(--ease); }
 
 /* now-playing bars: the one motion that runs on its own, and it says "this is playing" */
