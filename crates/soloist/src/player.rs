@@ -1335,7 +1335,7 @@ impl Brain {
     /// Puts the daemon's volume back when one of Spotify's apps moved it. Sonora's own volume
     /// is the one the listener sees, unless the host follows the daemon's (`follow_volume`).
     fn hold_volume(&mut self, volume: u8) {
-        if !self.muted && volume > 0 && volume != self.volume && crate::tell_volume(volume) {
+        if !self.muted && volume != self.volume && crate::tell_volume(volume) {
             self.volume = volume;
             return;
         }

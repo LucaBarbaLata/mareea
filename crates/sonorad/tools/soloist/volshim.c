@@ -13,6 +13,7 @@
  * Build: tools/soloist/build-shim.sh. Soloist finds it first through run.sh's --library-path. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <pulse/pulseaudio.h>
 
@@ -34,6 +35,9 @@ static const pa_cvolume *applied(const pa_cvolume *asked, pa_cvolume *out) {
     wanted = *asked;
     known = 1;
     pa_volume_t top = pa_cvolume_max(asked);
+    /* on Soloist's stderr, which sonorad logs at debug: how Soloist's percent maps to PulseAudio */
+    fprintf(stderr, "volshim: Soloist asked %u of %u, playing %s\n", top, PA_VOLUME_NORM,
+            top == PA_VOLUME_MUTED ? "muted" : "at full level");
     return pa_cvolume_set(out, asked->channels, top == PA_VOLUME_MUTED ? PA_VOLUME_MUTED : PA_VOLUME_NORM);
 }
 

@@ -56,16 +56,23 @@ use crate::tv_volume::TvVolume;
 /// Sonora's default lyrics order for the sources sonorad asks.
 const LYRICS_PRIORITY: [&str; 4] = ["Spotify", "Apple Music", "Musixmatch", "LrcLib"];
 const LYRICS_TIMEOUT: Duration = Duration::from_secs(8);
-/// The most one change from Spotify Connect raises the volume (the TV's own, 0..1).
-const VOLUME_LEAP: f32 = 0.1;
-/// The loudest Spotify Connect ever sets the TV; louder takes the TV's own remote.
-const CONNECT_MAX_VOLUME: f32 = 0.4;
+/// A volume from Spotify Connect at or above this, from below `FULL_FROM`, is not followed: it is
+/// what Spotify says by itself at a transfer (100%), not a listener. A listener gets there through
+/// a step below it.
+const FULL: f32 = 0.995;
+const FULL_FROM: f32 = 0.9;
 /// How long Soloist's volume on the device list has to stay put before the TV follows it: it is
 /// reported in steps while it ramps, and while a slider is dragged.
 const VOLUME_STILL: Duration = Duration::from_millis(1000);
 /// How long after a track is loaded (a start, a transfer, a pick) Soloist's volume is not
 /// followed: a start can carry any volume, 100% included.
 const VOLUME_SETTLE: Duration = Duration::from_secs(5);
+/// How long after the TV's level is handed to Soloist its own volume reports are its ramp to that
+/// level, not a phone's, and are not followed.
+const MIRROR_ECHO: Duration = Duration::from_secs(3);
+/// The least Soloist is given for the TV's level: Soloist's own 0 is its mute, which silences the
+/// optical out too, while the TV at 0 only silences its speakers.
+const MIRROR_FLOOR: f32 = 0.05;
 /// How long Soloist may be off the device list before this device lists itself again.
 const SOLOIST_GONE: Duration = Duration::from_secs(15);
 /// The name on the account's Spotify Connect device list, unless SONORAD_NAME says otherwise.
@@ -615,6 +622,8 @@ struct App {
     loaded_at: Mutex<Option<Instant>>,
     /// The last volume the device list gave for Soloist and when, waiting to stay put.
     soloist_volume: Mutex<Option<(f32, Instant)>>,
+    /// When the TV's level was last handed to Soloist (see `MIRROR_ECHO`).
+    mirrored_at: Mutex<Option<Instant>>,
     /// The last state told to Spotify Connect.
     sent: Mutex<Option<Arc<Snapshot>>>,
     tx: broadcast::Sender<String>,
@@ -691,7 +700,10 @@ impl App {
     fn set_volume(&self, level: f32) -> Status {
         let level = level.clamp(0.0, 1.0);
         match &self.tv_volume {
-            Some(tv) if tv.adjustable() => tv.set(level),
+            Some(tv) if tv.adjustable() => {
+                tv.set(level);
+                self.mirror_into_soloist(level);
+            }
             _ => self.player.set_gain(level),
         }
         let mut inner = self.lock();
@@ -706,14 +718,19 @@ impl App {
     }
 
     /// With Soloist, the volume a phone sets on it (`soloist::follow_volume`, in percent, ramp
-    /// steps included), which the TV's own volume follows within limits: only once it has stayed
-    /// put for `VOLUME_STILL`, not within `VOLUME_SETTLE` of a load, never 0, up by at most
-    /// `VOLUME_LEAP` at a time and never above `CONNECT_MAX_VOLUME` (`connect_volume`). Nothing
-    /// goes back from the TV into Soloist. On 2026-11-27 an earlier version, without these and
-    /// with the TV's level fed back into Soloist, took the TV to 100 while music played.
+    /// steps included), which the TV's own volume follows one to one (`connect_volume`): only
+    /// once it has stayed put for `VOLUME_STILL`, not within `VOLUME_SETTLE` of a load, and not
+    /// while Soloist ramps to the TV's level handed to it (`MIRROR_ECHO`). On 2026-11-27 an
+    /// earlier version, without these guards and with Soloist held at full (100) behind them, took
+    /// the TV to 100 while music played.
     fn on_soloist_volume(self: &Arc<Self>, percent: u8) {
         if !self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
             return;
+        }
+        let echo = || locked(&self.mirrored_at).is_some_and(|at| at.elapsed() < MIRROR_ECHO);
+        if echo() {
+            // Soloist ramping to the TV's level, which was just handed to it
+            return log::debug!("volume: Soloist at {percent}%, its ramp to the TV's level");
         }
         let asked = (f32::from(percent) / 100.0).clamp(0.0, 1.0);
         let at = Instant::now();
@@ -726,13 +743,20 @@ impl App {
             }
             let settling =
                 locked(&app.loaded_at).is_some_and(|loaded| loaded.elapsed() < VOLUME_SETTLE);
-            if settling || asked < 0.005 {
-                return;
+            let echo = locked(&app.mirrored_at).is_some_and(|at| at.elapsed() < MIRROR_ECHO);
+            if settling || echo {
+                return log::debug!(
+                    "volume: the phone set Soloist to {percent}%, not followed ({})",
+                    match settling {
+                        true => "a track was just loaded",
+                        false => "the TV's level was just handed to Soloist",
+                    }
+                );
             }
             let now = app.lock().status.volume;
             let to = connect_volume(now, asked);
             if (to - now).abs() < 0.005 {
-                return;
+                return log::debug!("volume: the phone set Soloist to {percent}%, the TV stays");
             }
             log::info!(
                 "volume: the phone set Soloist to {:.0}%, the TV goes from {:.0}% to {:.0}%",
@@ -779,6 +803,20 @@ impl App {
         }
         inner.status.volume = level;
         self.publish(&inner);
+        drop(inner);
+        self.mirror_into_soloist(level);
+    }
+
+    /// With Soloist, it is told the TV's level, so a phone's slider shows the TV's volume. Its
+    /// stream stays at full level (the shim never applies it), and it never gets less than
+    /// `MIRROR_FLOOR`. What Soloist reports for `MIRROR_ECHO` after is its ramp to this level
+    /// and is not followed back into the TV.
+    fn mirror_into_soloist(&self, level: f32) {
+        if !self.soloist || !self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
+            return;
+        }
+        *locked(&self.mirrored_at) = Some(Instant::now());
+        self.player.set_gain(level.max(MIRROR_FLOOR));
     }
 
     fn start(&self, list: Vec<Track>, index: usize, context: Option<Collection>) -> Result<()> {
@@ -1744,17 +1782,14 @@ fn view(inner: &Inner) -> Status {
     status
 }
 
-/// Where a volume Spotify Connect asks for takes the TV from `now`: down as asked, up by at most
-/// `VOLUME_LEAP`, and never above `CONNECT_MAX_VOLUME` (unless the TV is above it already, where
-/// it only goes down).
+/// Where a volume Spotify Connect asks for takes the TV from `now`: exactly there (1% in Spotify
+/// is the TV's 1), except a jump to full from below `FULL_FROM`, which stays where it is.
 fn connect_volume(now: f32, asked: f32) -> f32 {
     let asked = asked.clamp(0.0, 1.0);
-    if asked <= now {
-        return asked;
+    match asked >= FULL && now < FULL_FROM {
+        true => now,
+        false => asked,
     }
-    asked
-        .min(now + VOLUME_LEAP)
-        .min(CONNECT_MAX_VOLUME.max(now))
 }
 
 /// The track that plays after the current one; none on repeat one or at the end of the queue.
@@ -1905,6 +1940,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         roster_devices: Mutex::new(Vec::new()),
         loaded_at: Mutex::new(None),
         soloist_volume: Mutex::new(None),
+        mirrored_at: Mutex::new(None),
         sent: Mutex::new(None),
         tx,
         seq: AtomicU64::new(
