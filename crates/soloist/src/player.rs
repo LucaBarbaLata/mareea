@@ -1390,6 +1390,7 @@ impl Brain {
     /// Sends a command, which the daemon only takes once it is signed in.
     fn send(&self, name: &str, fields: Value) {
         if let Some(link) = self.link.as_ref().filter(|_| self.signed_in) {
+            log::debug!("soloist: sending {name} {fields}");
             link.outgoing.send(wire::command(name, fields)).ok();
         }
     }
