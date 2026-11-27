@@ -66,7 +66,18 @@
   function each(list, fn) { Array.prototype.forEach.call(list, fn); }
   function cssUrl(url) { return url ? 'url("' + String(url).replace(/"/g, '%22') + '")' : 'none'; }
   function icon(name) { return h('i', { class: 'icon', style: '--i:url(hi/' + name + '.svg)' }); }
-  function setIcon(el, name) { el.style.setProperty('--i', 'url(hi/' + name + '.svg)'); }
+  function setIcon(el, name) {
+    if (el.__icon === name) return;
+    el.__icon = name;
+    el.style.setProperty('--i', 'url(hi/' + name + '.svg)');
+  }
+  // Text written only when it changed: the same text written again still replaces the text node,
+  // which lays out and repaints its box. Every status (about one a second while playing) rewrote the
+  // hero's titles and the dock's, a repaint landing in the middle of scrolling Home.
+  function setText(el, text) {
+    text = text === null || text === undefined ? '' : String(text);
+    if (el.textContent !== text) el.textContent = text;
+  }
   function replay(el, cls) { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
 
   // Spotify album art comes as 64 px; ask the CDN for another size (same rule as Sonora's wire.rs).
@@ -559,22 +570,22 @@
     if (playing()) {
       var t = status.track;
       cls += ' playing' + (running() ? '' : ' paused');
-      $('hero-kicker').textContent = running() ? 'Now playing' : 'Paused';
-      $('hero-title').textContent = t.name;
-      $('hero-artist').textContent = t.artists;
-      $('hero-album').textContent = t.album;
-      $('hero-play-label').textContent = running() ? 'Pause' : 'Resume';
+      setText($('hero-kicker'), running() ? 'Now playing' : 'Paused');
+      setText($('hero-title'), t.name);
+      setText($('hero-artist'), t.artists);
+      setText($('hero-album'), t.album);
+      setText($('hero-play-label'), running() ? 'Pause' : 'Resume');
       setIcon($('hero-play-icon'), running() ? 'pause-solid' : 'play-solid');
-      $('hero-dur').textContent = clock(status.duration_ms);
+      setText($('hero-dur'), clock(status.duration_ms));
       art = t.cover;
     } else if (featured) {
       cls += ' featured';
       var by = featured.item.subtitle || '';
-      $('hero-kicker').textContent = featured.section;
-      $('hero-title').textContent = featured.item.name;
-      $('hero-artist').textContent = featured.item.kind === 'album' ? by : '';
-      $('hero-album').textContent = featured.item.kind === 'album' || !by ? '' : 'By ' + by;
-      $('hero-play-label').textContent = 'Play';
+      setText($('hero-kicker'), featured.section);
+      setText($('hero-title'), featured.item.name);
+      setText($('hero-artist'), featured.item.kind === 'album' ? by : '');
+      setText($('hero-album'), featured.item.kind === 'album' || !by ? '' : 'By ' + by);
+      setText($('hero-play-label'), 'Play');
       setIcon($('hero-play-icon'), 'play-solid');
       art = featured.item.cover;
     } else {
@@ -582,8 +593,11 @@
     }
     hero.className = cls;
     if (changed) replay(hero, 'swap');
-    $('hero-art').style.backgroundImage = cssUrl(sized(art, 'large'));
-    $('hero-glow').style.backgroundImage = cssUrl(sized(art, 'medium'));
+    if (hero.__art !== art) {
+      hero.__art = art;
+      $('hero-art').style.backgroundImage = cssUrl(sized(art, 'large'));
+      $('hero-glow').style.backgroundImage = cssUrl(sized(art, 'medium'));
+    }
     // the ambient follows the focus; here it only moves when what plays (or is featured) changed
     if (changed && !player.open) ambientFocus();
   }
@@ -607,9 +621,10 @@
     $('dock').classList.toggle('off', !on);
     if (!playing()) return;
     var t = status.track;
-    $('dock-title').textContent = t.name;
-    $('dock-artist').textContent = t.artists;
-    $('dock-art').style.backgroundImage = cssUrl(sized(t.cover, 'medium'));
+    setText($('dock-title'), t.name);
+    setText($('dock-artist'), t.artists);
+    var dockArt = $('dock-art');
+    if (dockArt.__cover !== t.cover) { dockArt.__cover = t.cover; dockArt.style.backgroundImage = cssUrl(sized(t.cover, 'medium')); }
     setIcon($('dock-toggle-icon'), running() ? 'pause-solid' : 'play-solid');
   }
   if ('IntersectionObserver' in window) {
@@ -1370,7 +1385,7 @@
       $('p-nartist').textContent = t.artists;
       if (player.open) { replay($('p-cover'), 'swap'); replay($('p-meta'), 'swap'); ambient(t.cover); }
     }
-    $('p-dur').textContent = clock(status.duration_ms);
+    setText($('p-dur'), clock(status.duration_ms));
     setIcon($('p-toggle-icon'), running() ? 'pause-solid' : 'play-solid');
     $('p-toggle').setAttribute('aria-label', running() ? 'Pause' : 'Play');
     $('p-shuffle').classList.toggle('on', !!status.shuffle);
