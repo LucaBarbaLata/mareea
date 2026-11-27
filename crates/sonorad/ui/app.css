@@ -7,6 +7,9 @@
 @font-face { font-family: Inter; src: url(fonts/Inter-Medium.woff2) format('woff2'); font-weight: 500; }
 @font-face { font-family: Inter; src: url(fonts/Inter-SemiBold.woff2) format('woff2'); font-weight: 600; }
 @font-face { font-family: Inter; src: url(fonts/Inter-Bold.woff2) format('woff2'); font-weight: 700; }
+/* the lyrics' face (Luca's pick, 2026-11-27): Varela Round, OFL (fonts/LICENSE-VarelaRound.txt), one weight
+   only, subset like Inter; no Greek or Cyrillic, which fall back to Inter. Loaded when lyrics are first laid out. */
+@font-face { font-family: 'Varela Round'; src: url(fonts/VarelaRound-Regular.woff2) format('woff2'); font-weight: 400; }
 
 :root {
   --void: #000;
@@ -343,8 +346,9 @@ body.player-open .dock { transform: translateY(150px); }
 }
 .player.no-lyrics .p-lyrics, .player.lyrics-off .p-lyrics, .player.queue-on .p-lyrics { opacity: 0; }
 .lines { position: absolute; top: 0; left: 0; right: 0; transition: transform .7s var(--ease); will-change: transform; }
+/* Varela Round has a single weight: 400, or Chromium would thicken it by hand */
 .ly {
-  margin-bottom: 34px; font-size: 52px; font-weight: 700; letter-spacing: -.02em; line-height: 1.16;
+  margin-bottom: 34px; font-family: 'Varela Round', Inter, system-ui, sans-serif; font-size: 52px; font-weight: 400; letter-spacing: -.01em; line-height: 1.2;
   color: rgba(245, 245, 247, .3); transform: scale(.84); transform-origin: 0 50%;
   transition: transform .6s var(--ease), color .6s var(--ease), filter .6s var(--ease), opacity .6s var(--ease);
 }
@@ -353,7 +357,7 @@ body.player-open .dock { transform: translateY(150px); }
 .ly.cur { color: var(--ink); transform: none; }
 .ly.past { color: rgba(245, 245, 247, .26); }
 .ly.counter { text-align: right; transform-origin: 100% 50%; }
-.ly .bgv { margin-top: 8px; font-size: 32px; font-weight: 600; color: rgba(245, 245, 247, .5); }
+.ly .bgv { margin-top: 8px; font-size: 32px; font-weight: 400; color: rgba(245, 245, 247, .5); }
 .ly.cur .w {
   color: transparent;
   background-image: linear-gradient(90deg, var(--ink) 0%, var(--ink) 50%, rgba(245, 245, 247, .38) 50%, rgba(245, 245, 247, .38) 100%);
