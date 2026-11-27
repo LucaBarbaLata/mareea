@@ -776,6 +776,10 @@ pub trait Player: Send + Sync {
     /// the queue follows that collection's own order. An engine whose service shows its queue
     /// to the account's other devices plays the track there so they see what comes next.
     fn within(&self, _collection: Option<&connect::Collection>) {}
+
+    /// Gets the engine ready without playing. An engine that is a device of its own on the
+    /// service's device list (Spotify's Soloist) shows up there; any other has nothing to do.
+    fn warm(&self) {}
     fn play(&self);
     fn pause(&self);
 

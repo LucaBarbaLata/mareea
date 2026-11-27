@@ -153,6 +153,12 @@ impl Engine {
         self.ask(Command::Volume(percent(gain)));
     }
 
+    /// Starts the daemon without playing, so it is on the account's device list before anything
+    /// plays here (see [`crate::signed_in`]).
+    pub fn warm(&self) {
+        self.ask(Command::Warm);
+    }
+
     fn ask(&self, command: Command) {
         self.commands.send(command).ok();
     }
@@ -214,6 +220,7 @@ enum Command {
     Next(String),
     Unline,
     Within(Option<String>),
+    Warm,
 }
 
 /// What a daemon is started with, beyond the key.
@@ -452,6 +459,7 @@ impl Brain {
                 self.recalled = self.fed.is_some();
             }
             Command::Within(context) => self.within = context,
+            Command::Warm => self.wake(),
         }
     }
 
@@ -817,6 +825,7 @@ impl Brain {
     fn event(&mut self, event: Event) {
         match event {
             Event::AuthState { logged_in } => {
+                crate::set_signed_in(logged_in);
                 let was = std::mem::replace(&mut self.signed_in, logged_in);
                 if logged_in && !was {
                     self.refusals = 0;
@@ -1241,6 +1250,7 @@ impl Brain {
     fn gone(&mut self, end: End) {
         self.link = None;
         self.signed_in = false;
+        crate::set_signed_in(false);
         self.muted = false;
         self.next = None;
         self.after = None;
@@ -1299,6 +1309,7 @@ impl Brain {
     /// Stops the daemon without waiting for it.
     fn hang_up(&mut self) {
         self.signed_in = false;
+        crate::set_signed_in(false);
         self.muted = false;
         if let Some(link) = self.link.take() {
             tokio::spawn(link.close());
@@ -1324,7 +1335,7 @@ impl Brain {
     /// Puts the daemon's volume back when one of Spotify's apps moved it. Sonora's own volume
     /// is the one the listener sees, unless the host follows the daemon's (`follow_volume`).
     fn hold_volume(&mut self, volume: u8) {
-        if crate::follows_volume() && !self.muted && volume > 0 {
+        if !self.muted && volume > 0 && volume != self.volume && crate::tell_volume(volume) {
             self.volume = volume;
             return;
         }

@@ -66,6 +66,8 @@ const VOLUME_STILL: Duration = Duration::from_millis(1000);
 /// How long after a track is loaded (a start, a transfer, a pick) Soloist's volume is not
 /// followed: a start can carry any volume, 100% included.
 const VOLUME_SETTLE: Duration = Duration::from_secs(5);
+/// How long Soloist may be off the device list before this device lists itself again.
+const SOLOIST_GONE: Duration = Duration::from_secs(15);
 /// The name on the account's Spotify Connect device list, unless SONORAD_NAME says otherwise.
 /// Soloist goes by it too (`soloist/run.sh` renames it), as the device that plays.
 const DEVICE_NAME: &str = "LG webOS TV OLED55A13LA";
@@ -698,30 +700,22 @@ impl App {
         self.stamped(&inner)
     }
 
-    /// The account's other devices (kept for the debug endpoint), and with Soloist the volume a
-    /// phone sets on it, which the TV's own volume follows within limits: only once it has stayed
-    /// put for `VOLUME_STILL` (Soloist reports a change in steps as it ramps), not within
-    /// `VOLUME_SETTLE` of a load, never 0, up by at most `VOLUME_LEAP` at a time and never above
-    /// `CONNECT_MAX_VOLUME` (`connect_volume`). Nothing goes back from the TV into Soloist. On
-    /// 2026-11-27 an earlier version, without these and with the TV's level fed back into Soloist,
-    /// took the TV to 100 while music played.
-    fn on_roster(self: &Arc<Self>, roster: Roster) {
+    /// The account's other devices, kept for the debug endpoint (Soloist's id).
+    fn on_roster(&self, roster: Roster) {
         *locked(&self.roster_devices) = roster.devices;
-        if !self.soloist || !self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
+    }
+
+    /// With Soloist, the volume a phone sets on it (`soloist::follow_volume`, in percent, ramp
+    /// steps included), which the TV's own volume follows within limits: only once it has stayed
+    /// put for `VOLUME_STILL`, not within `VOLUME_SETTLE` of a load, never 0, up by at most
+    /// `VOLUME_LEAP` at a time and never above `CONNECT_MAX_VOLUME` (`connect_volume`). Nothing
+    /// goes back from the TV into Soloist. On 2026-11-27 an earlier version, without these and
+    /// with the TV's level fed back into Soloist, took the TV to 100 while music played.
+    fn on_soloist_volume(self: &Arc<Self>, percent: u8) {
+        if !self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
             return;
         }
-        let Some(elsewhere) = roster.elsewhere else {
-            return;
-        };
-        if elsewhere.device.name != self.device_name {
-            return;
-        }
-        let asked = elsewhere.device.volume.clamp(0.0, 1.0);
-        let changed =
-            locked(&self.soloist_volume).is_none_or(|(before, _)| (before - asked).abs() >= 0.005);
-        if !changed {
-            return;
-        }
+        let asked = (f32::from(percent) / 100.0).clamp(0.0, 1.0);
         let at = Instant::now();
         *locked(&self.soloist_volume) = Some((asked, at));
         let app = self.clone();
@@ -748,6 +742,33 @@ impl App {
             );
             app.set_volume(to);
         });
+    }
+
+    /// With Soloist, it is the TV on the account's device list (named like this device): once it
+    /// is signed in, this device leaves the list, so the phone shows one TV; when it has not been
+    /// signed in for `SOLOIST_GONE`, this device comes back, so the TV never drops off the list.
+    async fn one_device(self: Arc<Self>, link: Arc<Connect>) {
+        let mut listed = true;
+        let mut down_since: Option<Instant> = None;
+        loop {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let up = soloist::signed_in();
+            down_since = match up {
+                true => None,
+                false => down_since.or_else(|| Some(Instant::now())),
+            };
+            if up && listed {
+                listed = false;
+                link.send(Request::Enable(false));
+                log::info!(
+                    "connect: Soloist is on the device list as the TV, this device leaves it"
+                );
+            } else if !listed && down_since.is_some_and(|since| since.elapsed() >= SOLOIST_GONE) {
+                listed = true;
+                link.send(Request::Enable(true));
+                log::warn!("connect: Soloist is not signed in, this device is back on the list");
+            }
+        }
     }
 
     /// The TV's volume moved (the remote, another app): show it here and on the account's devices.
@@ -1895,9 +1916,17 @@ pub async fn run(session: ProviderSession) -> Result<()> {
     });
 
     // With Soloist and the TV's own volume, a volume the phone sets on Soloist stands there (its
-    // stream stays at full level) and the TV follows it within limits (`on_roster`).
+    // stream stays at full level) and the TV follows it within limits (`on_soloist_volume`).
     if app.soloist && app.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
-        soloist::follow_volume(true);
+        let follower = Arc::downgrade(&app);
+        soloist::follow_volume(move |percent| {
+            let Some(app) = follower.upgrade() else {
+                return;
+            };
+            if tokio::runtime::Handle::try_current().is_ok() {
+                app.on_soloist_volume(percent);
+            }
+        });
     }
 
     // With Soloist, what a phone starts on it (it is the device that plays) is followed here
@@ -1928,6 +1957,12 @@ pub async fn run(session: ProviderSession) -> Result<()> {
                 false => "through librespot (320 kbps)",
             }
         );
+        // with Soloist, it starts now (not at the first song), so the TV is on the list at once,
+        // and this device leaves the list while Soloist is on it
+        if app.soloist {
+            app.player.warm();
+            tokio::spawn(app.clone().one_device(link.clone()));
+        }
         if let Some(mut events) = link.events() {
             let remote = app.clone();
             tokio::spawn(async move {

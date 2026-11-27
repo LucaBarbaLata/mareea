@@ -383,6 +383,10 @@ impl MusicPlayer for Official {
     fn set_gain(&self, gain: f32) {
         self.engine.set_gain(gain);
     }
+
+    fn warm(&self) {
+        self.engine.warm();
+    }
 }
 
 /// The librespot player with our sink behind it. Every method queues a command to librespot's

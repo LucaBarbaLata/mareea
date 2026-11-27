@@ -86,20 +86,49 @@ static SWITCH: AtomicU8 = AtomicU8::new(UNKNOWN);
 /// What [`wanted`] last found: `READY` for a denied account, `UNREADY` for any other.
 static DENIED: AtomicU8 = AtomicU8::new(UNKNOWN);
 
-/// Whether a volume Spotify's apps set on the daemon stands (see [`follow_volume`]).
-static FOLLOW_VOLUME: AtomicBool = AtomicBool::new(false);
+/// Whether a daemon runs and is signed in, which puts it on the account's device list.
+static SIGNED_IN: AtomicBool = AtomicBool::new(false);
 
-/// Lets a volume one of Spotify's apps sets on the daemon stand instead of putting the host's
-/// back, for a host that reads it off the account's device list and applies it elsewhere (sonorad
-/// sets the TV's own volume, with its own limits, and keeps the daemon's stream at full level). A
-/// volume of 0 is still put back, as the daemon's 0 is also the mute a skip uses. Off by default:
-/// in Sonora the app's own volume is the one the listener sees.
-pub fn follow_volume(on: bool) {
-    FOLLOW_VOLUME.store(on, Ordering::Relaxed);
+/// Whether a daemon runs and is signed in: it is then a device of its own on the account's device
+/// list (see [`Engine::warm`]), even while it plays nothing.
+pub fn signed_in() -> bool {
+    SIGNED_IN.load(Ordering::Relaxed)
 }
 
-pub(crate) fn follows_volume() -> bool {
-    FOLLOW_VOLUME.load(Ordering::Relaxed)
+pub(crate) fn set_signed_in(on: bool) {
+    SIGNED_IN.store(on, Ordering::Relaxed);
+}
+
+type VolumeFollower = Box<dyn Fn(u8) + Send + Sync>;
+
+/// Who follows the daemon's volume (see [`follow_volume`]).
+static VOLUME_FOLLOWER: std::sync::Mutex<Option<VolumeFollower>> = std::sync::Mutex::new(None);
+
+/// Lets a volume one of Spotify's apps sets on the daemon stand instead of putting the host's
+/// back, and tells `follower` each one (in percent, as the daemon reports it, ramp steps
+/// included), for a host that applies it elsewhere: sonorad sets the TV's own volume, with its own
+/// limits, and keeps the daemon's stream at full level. A volume of 0 is still put back, as the
+/// daemon's 0 is also the mute a skip uses. Without a follower (Sonora) the app's own volume is
+/// the one the listener sees.
+pub fn follow_volume(follower: impl Fn(u8) + Send + Sync + 'static) {
+    *VOLUME_FOLLOWER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(follower));
+}
+
+/// Hands `volume` to the follower, if there is one. Says whether there was.
+pub(crate) fn tell_volume(volume: u8) -> bool {
+    match VOLUME_FOLLOWER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        Some(follower) => {
+            follower(volume);
+            true
+        }
+        None => false,
+    }
 }
 
 /// A track one of Spotify's apps started on the daemon, which the host did not ask for: a song
