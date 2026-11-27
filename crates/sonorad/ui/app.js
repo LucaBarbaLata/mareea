@@ -138,8 +138,9 @@
   var amb = { url: null, front: 'a', timer: null };
   // What the ambient shows outside the player: the focused card's or song's cover, else the open
   // page's, else what plays, else the featured item. Every change of focus or track asks this,
-  // so a status update never takes the light away from what has the focus.
-  function ambientFocus() {
+  // so a status update never takes the light away from what has the focus. `moved`: the focus just
+  // moved, so on the TV the light waits for it to rest (AMBIENT_REST).
+  function ambientFocus(moved) {
     var el = document.activeElement;
     var cover = null;
     if (el && el.classList && el.classList.contains('card') && el.__item && el.__item.cover) cover = el.__item.cover;
@@ -148,10 +149,16 @@
     else if (view === 'genre' && genre.item && genre.item.cover) cover = genre.item.cover;
     else if (playing()) cover = status.track.cover;
     else if (featured) cover = featured.item.cover;
-    if (cover) ambient(cover);
+    if (cover) ambient(cover, moved);
   }
 
-  function ambient(url) {
+  // On the TV a light that follows the focus waits for it to rest this long: each change rasters a
+  // full-screen layer and crossfades two, and following every press of a walk down Home held the D-pad
+  // at ~24 fps and 60 ms a press; waiting for the rest gave 31-35 fps and ~45 ms, and a song list
+  // 57 fps instead of 39 (bench home-nav / list-nav, 2026-11-27). Anything else (a page opens, the
+  // track changes) still lights up at once.
+  var AMBIENT_REST = 600;
+  function ambient(url, moved) {
     if (tune.noAmbient) return;
     url = sized(url, 'small');
     if (!url || url === amb.url) return;
@@ -165,7 +172,7 @@
       var img = new Image();
       img.onload = function () { if (amb.url === url) swapAmbient(cssUrl(url)); };
       img.src = url;
-    }, TV ? 220 : 160);
+    }, TV ? (moved ? AMBIENT_REST : 220) : 160);
   }
 
   function swapAmbient(image) {
@@ -1029,20 +1036,6 @@
     each(section.querySelectorAll('.card'), function (el) { if (el.__paint) el.__paint(); });
   }
 
-  // A few seconds after Home is up, the rows not painted yet get their covers one at a time, so the
-  // first trip down Home with the D-pad does not wait on decoding them (it took press → frame from
-  // ~52 to ~70-80 ms on the TV), while the start stays as quick as with them waiting.
-  var HOME_PAINT_AFTER = 3000, HOME_PAINT_EVERY = 250;
-  function paintAllRows() {
-    var waiting = Array.prototype.filter.call(document.querySelectorAll('#sections .section'), function (s) { return !s.__painted; });
-    (function next() {
-      var section = waiting.shift();
-      if (!section) return;
-      if (!section.__painted && section.isConnected) { if (lazyRows) lazyRows.unobserve(section); paintRow(section); }
-      setTimeout(next, HOME_PAINT_EVERY);
-    })();
-  }
-
   var lazyRows = 'IntersectionObserver' in window ? new IntersectionObserver(function (entries) {
     entries.forEach(function (e) {
       if (!e.isIntersecting) return;
@@ -1053,31 +1046,79 @@
 
   // ---------- home ----------
   var homeLoaded = false, homeShownOnce = false;
-  var HOME_FIRST = 3, HOME_STEP = 4;   // rows built at once, then per frame
+  var HOME_FIRST = 3;   // rows whose cards are built at once; the others as they near the screen
   function skeleton(box) {
-    if (lazyRows) each(box.querySelectorAll('.section'), function (section) { lazyRows.unobserve(section); });
+    forgetRows(box);
     box.innerHTML = '';
     for (var s = 0; s < 2; s++) box.appendChild(ghostCards(7));
   }
 
-  // The rows on screen now, the ones below a few per frame once it is up. `still()`, when given,
-  // says whether the page is still the one they are for; `done` runs after the last row.
-  function drawRows(box, sections, still, done) {
-    var rest = sections.slice();
-    rest.splice(0, HOME_FIRST).forEach(function (section) { box.appendChild(row(section.title, section.items)); });
-    (function more() {
-      if (!rest.length) { if (done) done(); return; }
-      afterFrame(function () {
-        if (still && !still()) return;
-        rest.splice(0, HOME_STEP).forEach(function (section) { box.appendChild(row(section.title, section.items)); });
-        more();
-      });
-    })();
+  // Home's and a genre page's rows, windowed like long song lists: every heading is there at once, but
+  // only a row near the screen holds its cards (the first HOME_FIRST at once, the others when they come
+  // within ROW_WINDOW of it); one further away is emptied to its fixed height and drops its layer, so
+  // the TV keeps ~6 of Home's 16 rows of covers instead of all of them. A row keeps its sideways scroll.
+  var ROW_WINDOW = '800px 0px';
+  var rowWindow = 'IntersectionObserver' in window ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting) buildRow(e.target);
+      // a page that is hidden reports every row away: they stay, so Back finds the focused card again
+      else if (e.boundingClientRect.height) dropRow(e.target);
+    });
+  }, { root: $('main'), rootMargin: ROW_WINDOW }) : null;
+
+  function drawRows(box, sections) {
+    sections.forEach(function (section, i) {
+      var r = h('div', { class: 'row' });
+      var el = h('div', { class: 'section windowed' }, [h('h2', { text: section.title }), r]);
+      el.__items = section.items;
+      box.appendChild(el);
+      if (i < HOME_FIRST || !rowWindow) buildRow(el);
+      if (rowWindow) rowWindow.observe(el);
+    });
   }
 
-  // Rows about to be dropped stop being watched, like cards (the observer would keep them alive).
+  function buildRow(section) {
+    if (section.__built) return;
+    section.__built = true;
+    var r = section.querySelector('.row');
+    section.__items.forEach(function (item) {
+      var c = card(item, 'row');
+      r.appendChild(c);
+      c.__paint();
+    });
+    r.classList.add('built');
+    if (section.__left) r.scrollLeft = section.__left;
+  }
+
+  function dropRow(section) {
+    if (!section.__built || section.contains(document.activeElement)) return;
+    var r = section.querySelector('.row');
+    section.__left = r.scrollLeft;
+    section.__built = false;
+    r.classList.remove('built');
+    r.innerHTML = '';
+  }
+
+  // The card of a windowed page that `key` (focusKey) names, its row built first if it was emptied.
+  function rowCard(box, key) {
+    var found = null;
+    if (!key) return null;
+    each(box.querySelectorAll('.section.windowed'), function (section) {
+      if (found || !section.__items) return;
+      var has = section.__items.some(function (item) { return 'card:' + item.kind + ':' + item.id === key; });
+      if (!has) return;
+      buildRow(section);
+      each(section.querySelectorAll('.card'), function (el) { if (!found && focusKey(el) === key) found = el; });
+    });
+    return found;
+  }
+
+  // Rows about to be dropped stop being watched, like cards (the observers would keep them alive).
   function forgetRows(box) {
-    if (lazyRows) each(box.querySelectorAll('.section'), function (section) { lazyRows.unobserve(section); });
+    each(box.querySelectorAll('.section'), function (section) {
+      if (lazyRows) lazyRows.unobserve(section);
+      if (rowWindow) rowWindow.unobserve(section);
+    });
     forgetCards(box);
   }
 
@@ -1096,7 +1137,7 @@
       sections.forEach(function (section) {
         if (!featured && section.items.length) featured = { item: section.items[0], section: section.title };
       });
-      drawRows(box, sections, null, function () { setTimeout(paintAllRows, HOME_PAINT_AFTER); });
+      drawRows(box, sections);
       var built = Date.now() - asked - data;
       renderHero(!playing());
       if (!homeShownOnce) {
@@ -1245,17 +1286,16 @@
     var holder = activeTab();
     if (holder) focus(holder, true);
     ambient(item.cover);
-    var still = function () { return genre.item === item && view === 'genre'; };
     getList(listPath(item), opts.back ? Infinity : 0).then(function (page) {
       if (genre.item !== item) return;
       if (page.name) $('g-title').textContent = page.name;
       forgetRows(box);
       box.innerHTML = '';
       if (!page.sections.length) { box.appendChild(h('div', { class: 'empty', text: 'Nothing to show here yet.' })); return; }
-      drawRows(box, page.sections, still);
+      drawRows(box, page.sections);
       if (opts.back) {
         $('main').scrollTop = opts.back.scroll;
-        focus(genreKey(opts.back.focusKey) || box.querySelector('.card'), true);
+        focus(rowCard(box, opts.back.focusKey) || box.querySelector('.card'), true);
       } else if (!document.activeElement || document.activeElement === holder || document.activeElement === document.body) {
         focus(box.querySelector('.card'), true);
       }
@@ -1264,12 +1304,6 @@
       box.innerHTML = '';
       box.appendChild(h('div', { class: 'empty', text: 'Could not load this genre: ' + e.message }));
     });
-  }
-
-  function genreKey(key) {
-    var found = null;
-    if (key) each(document.querySelectorAll('#g-sections .card'), function (el) { if (!found && focusKey(el) === key) found = el; });
-    return found;
   }
 
   // ---------- search ----------
@@ -1823,7 +1857,7 @@
     var el = e.target;
     lightSection(el);
     prefetch(el.classList && el.classList.contains('card') ? el.__item : null);
-    ambientFocus();
+    ambientFocus(true);
   });
 
   function move(dir) {
@@ -2094,7 +2128,8 @@
         show('home', false);
         focus($('hero-play'), true);
       })],
-      ['', wait(800)]
+      // the light coming back to what plays settles first (it waits AMBIENT_REST, then fades .8 s)
+      ['', wait(1800)]
     ];
     if (playing()) {
       steps.push(['player-open', function (done) { openPlayer($('hero-art')); setTimeout(done, 1400); }]);

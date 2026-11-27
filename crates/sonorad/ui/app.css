@@ -197,6 +197,8 @@ body.player-open .eq i, body.hero-away .hero .eq i, body.player-open .trk.now .n
 }
 .section.lit h2 { color: var(--ink); transform: translateX(8px) scale(1.04); }
 .row { display: flex; overflow-x: auto; scroll-behavior: smooth; margin-left: -20px; padding: 24px var(--gutter) 22px 20px; }
+/* a windowed row (Home, a genre) keeps its height while its cards are away: every card is the same size */
+.section.windowed .row { height: 352px; }
 #sections.reveal .section { animation: rise .7s var(--ease) both; }
 #sections.reveal .section:nth-child(2) { animation-delay: .07s; }
 #sections.reveal .section:nth-child(3) { animation-delay: .14s; }
@@ -527,6 +529,8 @@ body.lite .ly.far { filter: none; opacity: .4; }
 body.tv .amb { top: 0; left: 0; right: 0; bottom: 0; filter: none; will-change: opacity; transition-duration: .8s; }
 body.tv .hero-glow, body.tv .p-glow, body.tv .card .glow { display: none; }
 body.tv .row { will-change: transform; }
+/* an emptied row of a windowed page has no layer */
+body.tv .section.windowed .row:not(.built) { will-change: auto; }
 body.tv #tabs, body.tv .pill.ghost, body.tv .round, body.tv .dock,
 body.tv .search-box, body.tv .offline { -webkit-backdrop-filter: none; backdrop-filter: none; }
 body.tv #tabs, body.tv .search-box { background: rgba(38, 38, 42, .78); }
