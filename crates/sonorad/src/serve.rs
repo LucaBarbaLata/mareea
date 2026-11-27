@@ -9,6 +9,7 @@
 //! GET  /api/queue[?limit=]    the queue from the current track on; POST /api/jump?index=
 //! POST /api/queue/add?id=[&next=true]  a song into the queue: after the ones queued so far, or next
 //! GET  /api/track/{id}        what a song's menu needs: liked, its artists (with pictures), its album
+//! GET  /api/radio/{id}        a song's radio, the song first (played with play?kind=radio&id=&index=)
 //! POST /api/playlist/add?playlist=&id=  a song into one of the listener's playlists (not twice)
 //! POST /api/play?kind=playlist|album|artist|liked|search|track|radio&id=&q=&index=  (radio: a song's)
 //! POST /api/pause | /api/resume | /api/toggle | /api/next | /api/prev
@@ -499,6 +500,9 @@ struct Status {
     next: Option<TrackDto>,
     /// The Spotify Jam the account is in, host first, for the player's corner.
     jam: Option<Vec<JamMemberDto>>,
+    /// Which change this is: every publish counts one up, from the start time in ms, so a UI can
+    /// drop a status older than one it drew (a POST's answer coming in after the socket's news).
+    seq: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -592,6 +596,8 @@ struct App {
     /// The last state told to Spotify Connect.
     sent: Mutex<Option<Arc<Snapshot>>>,
     tx: broadcast::Sender<String>,
+    /// The number of the last status published (see `Status::seq`).
+    seq: AtomicU64,
     /// Whether Spotify's Soloist plays here (set up with `sonorad soloist`). It is a Spotify
     /// Connect device of its own and reports what it plays, so this device then never does,
     /// and the release Soloist's start brings is not a reason to pause.
@@ -608,7 +614,9 @@ impl App {
     }
 
     fn publish(&self, inner: &Inner) {
-        if let Ok(json) = serde_json::to_string(&view(inner)) {
+        let mut status = view(inner);
+        status.seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(json) = serde_json::to_string(&status) {
             let _ = self.tx.send(json);
         }
         self.report(inner);
@@ -647,7 +655,14 @@ impl App {
     }
 
     fn status(&self) -> Status {
-        view(&self.lock())
+        self.stamped(&self.lock())
+    }
+
+    /// The status as it stands, numbered as the last publish was.
+    fn stamped(&self, inner: &Inner) -> Status {
+        let mut status = view(inner);
+        status.seq = self.seq.load(Ordering::Acquire);
+        status
     }
 
     /// Sets the volume, 0..1: the TV's own when it can be set, else Sonora's software gain.
@@ -660,7 +675,7 @@ impl App {
         let mut inner = self.lock();
         inner.status.volume = level;
         self.publish(&inner);
-        view(&inner)
+        self.stamped(&inner)
     }
 
     /// The TV's volume moved (the remote, another app): show it here and on the account's devices.
@@ -1682,6 +1697,11 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         tv_volume,
         sent: Mutex::new(None),
         tx,
+        seq: AtomicU64::new(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as u64),
+        ),
         soloist: soloist::ready(),
     });
 
@@ -1803,6 +1823,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         .route("/api/jump", post(jump))
         .route("/api/queue/add", post(queue_add))
         .route("/api/track/{id}", get(track_info))
+        .route("/api/radio/{id}", get(radio_tracks))
         .route("/api/playlist/add", post(playlist_add))
         .route("/api/perf/run", post(perf_run))
         .route("/api/perf", post(perf_report))
@@ -2134,7 +2155,7 @@ async fn like(State(app): AppState, Query(query): Query<LikeQuery>) -> ApiResult
         inner.status.liked = query.saved;
         app.publish(&inner);
     }
-    Ok(Json(view(&inner)))
+    Ok(Json(app.stamped(&inner)))
 }
 
 #[derive(Deserialize)]
@@ -2171,6 +2192,12 @@ struct TrackInfoDto {
     album_id: Option<String>,
     album: String,
     cover: Option<String>,
+}
+
+/// A song's radio as a list to look at first, kept so `play?kind=radio` plays what was shown.
+async fn radio_tracks(State(app): AppState, Path(id): Path<String>) -> ApiResult<Vec<TrackDto>> {
+    let list = app.list("radio", &id).await?;
+    Ok(Json(list.iter().map(dto).collect()))
 }
 
 async fn track_info(State(app): AppState, Path(id): Path<String>) -> ApiResult<TrackInfoDto> {

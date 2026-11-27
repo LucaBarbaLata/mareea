@@ -344,6 +344,7 @@
   var status = null;
   var featured = null;   // { item, section } shown while nothing plays
   var clockBase = { pos: 0, at: 0 };
+  var seeking = null;    // { id, to, at, until }: a seek asked for and not yet seen in a status
   var shownTrack = null;
   var nowKey = null;     // track id + playing, to mark the playing row only when it changes
 
@@ -361,9 +362,18 @@
 
   function render(s) {
     if (!s) return;
+    // an answer to a POST can come in after the socket's news of what it did: older than what is
+    // drawn, it is dropped (pausing drew "playing" again, and the lyrics ran on through the pause)
+    if (status && typeof s.seq === 'number' && typeof status.seq === 'number' && s.seq < status.seq) return;
     var prevIndex = status ? status.index : -1;
     status = s;
     clockBase = { pos: s.position_ms || 0, at: Date.now() };
+    // a seek just asked for: what comes in before it lands does not pull the clock back
+    if (seeking && s.track && seeking.id === s.track.id && Date.now() < seeking.until) {
+      var expect = seeking.to + (s.state === 'playing' ? Date.now() - seeking.at : 0);
+      if (Math.abs(clockBase.pos - expect) > 2500) clockBase = { pos: expect, at: Date.now() };
+      else seeking = null;
+    } else seeking = null;
     var id = currentId();
     var changed = id !== shownTrack;
     shownTrack = id;
@@ -839,7 +849,7 @@
 
   // ---------- detail pages ----------
   var detail = { item: null, tracks: [], count: 0 };
-  var KIND = { playlist: 'Playlist', album: 'Album', artist: 'Artist', liked: 'Playlist' };
+  var KIND = { playlist: 'Playlist', album: 'Album', artist: 'Artist', liked: 'Playlist', radio: 'Song radio' };
 
   // `opts.back` is the Back stack entry a page is drawn again for: its scroll and focus come back.
   function openItem(item, opts) {
@@ -1672,34 +1682,70 @@
   }
 
   // sliders: D-pad left/right steps, pointer click jumps
-  var seekDrag = { active: false, target: 0, timer: null };
-  function nudge(slider, dir) {
+  var seekDrag = { active: false, target: 0, timer: null, held: 0, pointer: false };
+  // The seek bar: 5 s a press, 15 s once a key has been held a while; it shows where it goes at once
+  // and asks for it when the presses stop (or the pointer lets go).
+  var SEEK_STEP = 5000, SEEK_FAST = 15000, SEEK_FAST_AFTER = 6, SEEK_SETTLE = 450;
+  function showSeek(to) {
+    var ratio = to / status.duration_ms;
+    bar($('p-seek-fill'), ratio);
+    $('p-seek-knob').style.left = (ratio * 100).toFixed(2) + '%';
+    setText($('p-pos'), clock(to));
+  }
+
+  function seekTo(to) {
+    if (!status || !status.duration_ms) return;
+    to = Math.max(0, Math.min(status.duration_ms - 1000, Math.round(to)));
+    seeking = { id: currentId(), to: to, at: Date.now(), until: Date.now() + 3000 };
+    clockBase = { pos: to, at: Date.now() };
+    seekDrag.active = false;
+    lyr.cur = -2;
+    post('seek?ms=' + to);
+  }
+
+  function nudge(slider, dir, held) {
     if (slider.id === 'p-seek') {
       if (!status || !status.duration_ms) return;
       var base = seekDrag.active ? seekDrag.target : position();
+      seekDrag.held = held ? seekDrag.held + 1 : 0;
       seekDrag.active = true;
-      seekDrag.target = Math.max(0, Math.min(status.duration_ms - 1000, base + dir * 10000));
-      var ratio = seekDrag.target / status.duration_ms;
-      bar($('p-seek-fill'), ratio);
-      $('p-seek-knob').style.left = (ratio * 100) + '%';
-      $('p-pos').textContent = clock(seekDrag.target);
+      seekDrag.target = Math.max(0, Math.min(status.duration_ms - 1000, base + dir * (seekDrag.held >= SEEK_FAST_AFTER ? SEEK_FAST : SEEK_STEP)));
+      showSeek(seekDrag.target);
       clearTimeout(seekDrag.timer);
-      seekDrag.timer = setTimeout(function () {
-        post('seek?ms=' + Math.round(seekDrag.target)).then(function () { seekDrag.active = false; });
-      }, 450);
+      seekDrag.timer = setTimeout(function () { seekTo(seekDrag.target); }, SEEK_SETTLE);
     } else {
       var v = status && typeof status.volume === 'number' ? status.volume : 1;
       var step = status && status.volume_step ? status.volume_step : 0.1;
       post('volume?v=' + Math.max(0, Math.min(1, Math.round((v + dir * step) / step) * step)).toFixed(3));
     }
   }
-  ['p-seek', 'p-vol'].forEach(function (id) {
-    $(id).addEventListener('click', function (e) {
-      var r = this.getBoundingClientRect();
-      var ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-      if (id === 'p-seek') { if (status && status.duration_ms) post('seek?ms=' + Math.round(ratio * status.duration_ms)); }
-      else post('volume?v=' + ratio.toFixed(2));
-    });
+  $('p-vol').addEventListener('click', function (e) {
+    var r = this.getBoundingClientRect();
+    post('volume?v=' + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)).toFixed(2));
+  });
+  // the pointer drags the seek bar: the time follows it, and the seek goes out when it lets go
+  function seekRatio(e) {
+    var r = $('p-seek').querySelector('.track').getBoundingClientRect();
+    return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  }
+  $('p-seek').addEventListener('mousedown', function (e) {
+    if (e.button !== 0 || !status || !status.duration_ms) return;
+    e.preventDefault();
+    clearTimeout(seekDrag.timer);
+    seekDrag.pointer = true;
+    seekDrag.active = true;
+    seekDrag.target = seekRatio(e) * status.duration_ms;
+    showSeek(seekDrag.target);
+  });
+  document.addEventListener('mousemove', function (e) {
+    if (!seekDrag.pointer || !status || !status.duration_ms) return;
+    seekDrag.target = seekRatio(e) * status.duration_ms;
+    showSeek(seekDrag.target);
+  });
+  document.addEventListener('mouseup', function () {
+    if (!seekDrag.pointer) return;
+    seekDrag.pointer = false;
+    seekTo(seekDrag.target);
   });
 
   // ---------- lyrics ----------
@@ -1977,7 +2023,7 @@
         return;
       }
       if ((k === KEY.LEFT || k === KEY.RIGHT) && active && active.classList.contains('slider')) {
-        e.preventDefault(); nudge(active, k === KEY.RIGHT ? 1 : -1); return;
+        e.preventDefault(); nudge(active, k === KEY.RIGHT ? 1 : -1, e.repeat); return;
       }
     }
 
@@ -2202,13 +2248,9 @@
     });
   }
 
+  // The song's radio opens as a list, like a playlist: Play (or a song in it) starts it.
   function songRadio(t) {
-    var from = menu.from && menu.from.querySelector ? menu.from.querySelector('.thumb') : null;
-    closeMenu();
-    toast('Starting the radio of ' + t.name);
-    post('play?kind=radio&id=' + encodeURIComponent(t.id)).then(function (s) {
-      if (s && !player.open) openPlayer(from && usable(from) ? from : $('hero-art'));
-    });
+    goTo({ kind: 'radio', id: t.id, name: t.name + ' Radio', by: 'With ' + t.artists + ' and more', cover: t.cover });
   }
 
   // An album or an artist page, from wherever the menu was opened (the player closes first).
