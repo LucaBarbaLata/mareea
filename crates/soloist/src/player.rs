@@ -1341,7 +1341,12 @@ impl Brain {
             self.muted
         );
         if !self.muted && volume != self.volume && crate::tell_volume(volume) {
-            self.volume = volume;
+            // the host takes an app's 0 elsewhere (sonorad: the TV's volume); the daemon's own 0
+            // is the skip mute, so it keeps the least it has and its stream goes on
+            self.volume = volume.max(1);
+            if volume == 0 {
+                self.send("set_volume", json!({ "volume": 1 }));
+            }
             return;
         }
         let wanted = match self.muted {
