@@ -1434,7 +1434,10 @@
   var JAM_TINTS = ['#5e5ce6', '#ff9f0a', '#30d158', '#ff375f', '#64d2ff', '#bf5af2'];
   var jamKey = null;
   var jamFaces = 0;     // how many faces were shown, so only new ones animate
+  // A Jam shows only with someone in it besides the listener: Spotify keeps a session with just the
+  // host open by itself (its Wi-Fi Jam broadcast, `WIFI_BROADCAST_CHANGED`) when nobody started one.
   function renderJam(members) {
+    if (members && !members.some(function (m) { return !m.you; })) members = null;
     var key = members ? members.map(function (m) { return m.name + '|' + (m.image || ''); }).join(',') : '';
     if (key === jamKey) return;
     jamKey = key;
