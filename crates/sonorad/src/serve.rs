@@ -38,7 +38,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use music::connect::{
     Collection, Command, Connect, Event, Jam, Naming, QueuedTrack, Repeat as RemoteRepeat, Request,
-    Snapshot, Start,
+    Roster, Snapshot, Start,
 };
 use music::equalizer::{Curve, EqualizerWriter};
 use music::{
@@ -57,7 +57,11 @@ use crate::tv_volume::TvVolume;
 const LYRICS_PRIORITY: [&str; 4] = ["Spotify", "Apple Music", "Musixmatch", "LrcLib"];
 const LYRICS_TIMEOUT: Duration = Duration::from_secs(8);
 /// The name on the account's Spotify Connect device list, unless SONORAD_NAME says otherwise.
+/// Soloist goes by it too (`soloist/run.sh` renames it), as the device that plays.
 const DEVICE_NAME: &str = "LG webOS TV OLED55A13LA";
+/// How long after a track is loaded a volume Spotify Connect reports for Soloist is not followed:
+/// a transfer or a start can say anything, 100% included.
+const VOLUME_SETTLE: Duration = Duration::from_secs(3);
 /// How long a track list the UI was shown is kept: to play from it, and to answer the next look at
 /// it at once while it is read again.
 const LIST_KEEP: Duration = Duration::from_secs(60 * 60);
@@ -593,6 +597,10 @@ struct App {
     link: Option<Arc<Connect>>,
     /// The TV's own volume, which Spotify Connect and the UI move when it is there.
     tv_volume: Option<TvVolume>,
+    /// What this device and Soloist are called on the account's device list.
+    device_name: String,
+    /// When a track was last loaded, so a volume reported around it is not followed.
+    loaded_at: Mutex<Option<Instant>>,
     /// The last state told to Spotify Connect.
     sent: Mutex<Option<Arc<Snapshot>>>,
     tx: broadcast::Sender<String>,
@@ -669,13 +677,51 @@ impl App {
     fn set_volume(&self, level: f32) -> Status {
         let level = level.clamp(0.0, 1.0);
         match &self.tv_volume {
-            Some(tv) if tv.adjustable() => tv.set(level),
+            Some(tv) if tv.adjustable() => {
+                tv.set(level);
+                self.mirror_into_soloist(level);
+            }
             _ => self.player.set_gain(level),
         }
         let mut inner = self.lock();
         inner.status.volume = level;
         self.publish(&inner);
         self.stamped(&inner)
+    }
+
+    /// With Soloist and the TV's own volume, Soloist is told the TV's level, so the account's
+    /// devices show it; its stream stays at full level (its libpulse shim never applies it).
+    fn mirror_into_soloist(&self, level: f32) {
+        if self.soloist {
+            self.player.set_gain(level);
+        }
+    }
+
+    /// With Soloist, the account's apps move Soloist's volume (it is the device that plays, and
+    /// `soloist::follow_volume` lets it stand): the TV's own volume follows it. A report right
+    /// after a load, one of nothing, and a jump to full from below 90% are not followed: a
+    /// transfer says 100%, and the TV would blast.
+    fn on_roster(&self, roster: Roster) {
+        if !self.soloist || !self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
+            return;
+        }
+        let Some(elsewhere) = roster.elsewhere else {
+            return;
+        };
+        if elsewhere.device.name != self.device_name {
+            return;
+        }
+        let asked = elsewhere.device.volume.clamp(0.0, 1.0);
+        let now = self.lock().status.volume;
+        let settling = locked(&self.loaded_at).is_some_and(|at| at.elapsed() < VOLUME_SETTLE);
+        if (asked - now).abs() < 0.01 || asked < 0.01 || settling || (asked > 0.99 && now < 0.9) {
+            return;
+        }
+        log::info!(
+            "volume: Spotify Connect set Soloist to {:.0}%, the TV follows",
+            asked * 100.0
+        );
+        self.set_volume(asked);
     }
 
     /// The TV's volume moved (the remote, another app): show it here and on the account's devices.
@@ -686,6 +732,8 @@ impl App {
         }
         inner.status.volume = level;
         self.publish(&inner);
+        drop(inner);
+        self.mirror_into_soloist(level);
     }
 
     fn start(&self, list: Vec<Track>, index: usize, context: Option<Collection>) -> Result<()> {
@@ -713,6 +761,7 @@ impl App {
 
     /// Loads the queue's current track at `at`, playing or paused.
     fn load_at(&self, inner: &mut Inner, at: Duration, play: bool) -> Result<()> {
+        *locked(&self.loaded_at) = Some(Instant::now());
         let Some(track) = inner.queue.get(inner.index).map(dto) else {
             inner.status.state = "idle";
             inner.status.position_ms = 0;
@@ -1176,6 +1225,7 @@ impl App {
                     self.publish(&inner);
                 }
             }
+            Event::Roster(roster) => self.on_roster(roster),
             _ => {}
         }
     }
@@ -1695,6 +1745,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         ui_turn: AtomicU64::new(0),
         link: session.api.connect(),
         tv_volume,
+        device_name: std::env::var("SONORAD_NAME").unwrap_or_else(|_| DEVICE_NAME.to_owned()),
+        loaded_at: Mutex::new(None),
         sent: Mutex::new(None),
         tx,
         seq: AtomicU64::new(
@@ -1705,9 +1757,16 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         soloist: soloist::ready(),
     });
 
+    // With Soloist and the TV's own volume, the volume the phone sets on Soloist becomes the TV's
+    // (see `on_roster`), so the soloist crate lets it stand instead of putting it back.
+    if app.soloist && app.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
+        soloist::follow_volume(true);
+        log::info!("volume: Soloist's volume is the TV's (its stream stays at full level)");
+    }
+
     // Spotify Connect: show up on the account's device list and take its commands
     if let Some(link) = app.link.clone() {
-        let name = std::env::var("SONORAD_NAME").unwrap_or_else(|_| DEVICE_NAME.to_owned());
+        let name = app.device_name.clone();
         link.send(Request::Rename(Naming::Custom(name.clone())));
         link.send(Request::Enable(true));
         log::info!("connect: on the device list as {name}");

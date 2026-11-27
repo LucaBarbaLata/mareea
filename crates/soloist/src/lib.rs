@@ -25,7 +25,7 @@ mod prefs;
 mod wire;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use anyhow::{Context as _, Result};
 use music::{Encoding, Offer, Quality, credentials};
@@ -85,6 +85,22 @@ static SWITCH: AtomicU8 = AtomicU8::new(UNKNOWN);
 
 /// What [`wanted`] last found: `READY` for a denied account, `UNREADY` for any other.
 static DENIED: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+/// Whether a volume Spotify's apps set on the daemon stands (see [`follow_volume`]).
+static FOLLOW_VOLUME: AtomicBool = AtomicBool::new(false);
+
+/// Lets a volume one of Spotify's apps sets on the daemon stand instead of putting Sonora's back,
+/// for a host that follows the daemon's volume rather than leading it: sonorad on a TV sets the
+/// TV's own volume to it and keeps the daemon's stream at full level. A jump to full from well
+/// below is still put back, as that is what a transfer from a phone says, not a listener. Off by
+/// default: in Sonora the app's own volume is the one the listener sees.
+pub fn follow_volume(on: bool) {
+    FOLLOW_VOLUME.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn follows_volume() -> bool {
+    FOLLOW_VOLUME.load(Ordering::Relaxed)
+}
 
 /// Whether Spotify builds Soloist for this computer.
 pub fn supported() -> bool {
