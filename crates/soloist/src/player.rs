@@ -1045,10 +1045,12 @@ impl Brain {
             let followed = inside && (self.after.as_ref() == Some(&self.heard.uri) || natural);
             // one of Spotify's apps went back a track inside the collection
             let back = inside && listed && self.behind.as_ref() == Some(&self.heard.uri);
+            // a change at the end of the track is the daemon going on by itself, not a pick
+            let tail = track.in_tail();
             return match (queued || followed, back) {
                 (true, _) => self.hand_over(),
                 (false, true) => self.step_back(),
-                (false, false) if crate::follows_picks() => {
+                (false, false) if crate::follows_picks() && !tail => {
                     // one of Spotify's apps picked another track: the host follows it
                     self.track = None;
                     self.next = None;

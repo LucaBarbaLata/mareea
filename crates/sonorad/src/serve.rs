@@ -677,10 +677,7 @@ impl App {
     fn set_volume(&self, level: f32) -> Status {
         let level = level.clamp(0.0, 1.0);
         match &self.tv_volume {
-            Some(tv) if tv.adjustable() => {
-                tv.set(level);
-                self.mirror_into_soloist(level);
-            }
+            Some(tv) if tv.adjustable() => tv.set(level),
             _ => self.player.set_gain(level),
         }
         let mut inner = self.lock();
@@ -689,19 +686,12 @@ impl App {
         self.stamped(&inner)
     }
 
-    /// With Soloist and the TV's own volume, Soloist is told the TV's level, so the account's
-    /// devices show it; its stream stays at full level (its libpulse shim never applies it). One
-    /// way only: nothing Soloist reports ever sets the TV's volume (see `on_roster`).
-    fn mirror_into_soloist(&self, level: f32) {
-        if self.soloist {
-            self.player.set_gain(level);
-        }
-    }
-
     /// The account's other devices, kept for the debug endpoint (Soloist's id). Soloist's
     /// reported volume is never followed into the TV's: Soloist reports a volume change in steps
     /// as it ramps, and on 2026-11-27 following them (with the TV's level going back into Soloist)
-    /// took the TV to 100 while music played. The TV's remote is the volume; Soloist only shows it.
+    /// took the TV to 100 while music played. Nor does the TV's level go into Soloist: at 0 that
+    /// silenced the optical out too, which plays at a fixed level (Luca listens through an Onkyo
+    /// on it). Soloist stays at full level; the TV's remote or the Onkyo is the volume.
     fn on_roster(&self, roster: Roster) {
         *locked(&self.roster_devices) = roster.devices;
     }
@@ -714,8 +704,6 @@ impl App {
         }
         inner.status.volume = level;
         self.publish(&inner);
-        drop(inner);
-        self.mirror_into_soloist(level);
     }
 
     fn start(&self, list: Vec<Track>, index: usize, context: Option<Collection>) -> Result<()> {
@@ -762,7 +750,21 @@ impl App {
         inner.status.index = inner.index;
         inner.status.queue_len = inner.queue.len();
         self.publish(inner);
+        self.line_up(inner);
         Ok(())
+    }
+
+    /// Tells the engine which track comes next ("Up next"), so it goes on to it without a gap:
+    /// librespot fetches it ahead, Soloist gets it on its own queue near the end of this one, so it
+    /// never goes on to a track of its own choosing (Spotify's order, shuffle or autoplay). Asked
+    /// again whenever what comes next changes.
+    fn line_up(&self, inner: &Inner) {
+        self.player.unline();
+        if let Some(id) = upcoming(inner).and_then(|t| t.id.as_deref())
+            && let Err(error) = self.player.preload(id, true)
+        {
+            log::debug!("playback: cannot line up {id}: {error:#}");
+        }
     }
 
     /// Moves on after a track, as the repeat mode says.
@@ -830,6 +832,7 @@ impl App {
         }
         inner.status.shuffle = on;
         self.publish(&inner);
+        self.line_up(&inner);
     }
 
     /// Puts `track` in the queue the way Spotify does: `next` right after the current track,
@@ -855,6 +858,7 @@ impl App {
         inner.queued += 1;
         inner.status.queue_len = inner.queue.len();
         self.publish(&inner);
+        self.line_up(&inner);
     }
 
     /// The track `id` as the queue or a kept list holds it, else read from Spotify.
@@ -877,6 +881,7 @@ impl App {
         inner.repeat = repeat;
         inner.status.repeat = repeat.as_str();
         self.publish(&inner);
+        self.line_up(&inner);
     }
 
     fn on_event(&self, event: PlaybackEvent) {
@@ -1342,6 +1347,7 @@ impl App {
                 inner.queued = 0;
                 inner.status.queue_len = inner.queue.len();
                 self.publish(&inner);
+                self.line_up(&inner);
             }
             Command::Released => {
                 // another device took playback over: stop here and stop reporting; with Soloist

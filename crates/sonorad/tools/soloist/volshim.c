@@ -6,7 +6,7 @@
  * digital, at 16 bit, before the TV's. This library stands in front of the real libpulse (renamed
  * libpulse-real.so.0 and loaded as a dependency of this one, so every other call goes straight to
  * it) and changes three calls: a volume Soloist sets is remembered and the stream gets 100% instead,
- * or silence for (next to) 0 (sonorad's Soloist engine mutes it at 0 while it skips to a track); a stream it
+ * or silence for exactly 0 (the soloist crate mutes it so while it skips to a track); a stream it
  * opens with a volume opens at 100%; and the stream's details Soloist asks for carry the volume it
  * set, so it never sees a change it did not make.
  *
@@ -29,12 +29,12 @@ static void *real(const char *name) {
 static pa_cvolume wanted;
 static int known;
 
-/* Full level, or silence when what was asked is all but silent. */
+/* Full level, or silence when silence was asked for. */
 static const pa_cvolume *applied(const pa_cvolume *asked, pa_cvolume *out) {
     wanted = *asked;
     known = 1;
     pa_volume_t top = pa_cvolume_max(asked);
-    return pa_cvolume_set(out, asked->channels, top < PA_VOLUME_NORM / 200 ? PA_VOLUME_MUTED : PA_VOLUME_NORM);
+    return pa_cvolume_set(out, asked->channels, top == PA_VOLUME_MUTED ? PA_VOLUME_MUTED : PA_VOLUME_NORM);
 }
 
 pa_operation *pa_context_set_sink_input_volume(pa_context *c, uint32_t idx, const pa_cvolume *volume,
