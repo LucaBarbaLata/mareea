@@ -56,8 +56,16 @@ use crate::tv_volume::TvVolume;
 /// Sonora's default lyrics order for the sources sonorad asks.
 const LYRICS_PRIORITY: [&str; 4] = ["Spotify", "Apple Music", "Musixmatch", "LrcLib"];
 const LYRICS_TIMEOUT: Duration = Duration::from_secs(8);
-/// The most one Spotify Connect volume command raises the volume (the TV's own, 0..1).
-const VOLUME_LEAP: f32 = 0.2;
+/// The most one change from Spotify Connect raises the volume (the TV's own, 0..1).
+const VOLUME_LEAP: f32 = 0.1;
+/// The loudest Spotify Connect ever sets the TV; louder takes the TV's own remote.
+const CONNECT_MAX_VOLUME: f32 = 0.4;
+/// How long Soloist's volume on the device list has to stay put before the TV follows it: it is
+/// reported in steps while it ramps, and while a slider is dragged.
+const VOLUME_STILL: Duration = Duration::from_millis(1000);
+/// How long after a track is loaded (a start, a transfer, a pick) Soloist's volume is not
+/// followed: a start can carry any volume, 100% included.
+const VOLUME_SETTLE: Duration = Duration::from_secs(5);
 /// The name on the account's Spotify Connect device list, unless SONORAD_NAME says otherwise.
 /// Soloist goes by it too (`soloist/run.sh` renames it), as the device that plays.
 const DEVICE_NAME: &str = "LG webOS TV OLED55A13LA";
@@ -601,6 +609,10 @@ struct App {
     device_name: String,
     /// The account's other Spotify Connect devices as last listed (Soloist among them).
     roster_devices: Mutex<Vec<Device>>,
+    /// When a track was last loaded, so Soloist's volume around it is not followed.
+    loaded_at: Mutex<Option<Instant>>,
+    /// The last volume the device list gave for Soloist and when, waiting to stay put.
+    soloist_volume: Mutex<Option<(f32, Instant)>>,
     /// The last state told to Spotify Connect.
     sent: Mutex<Option<Arc<Snapshot>>>,
     tx: broadcast::Sender<String>,
@@ -686,14 +698,56 @@ impl App {
         self.stamped(&inner)
     }
 
-    /// The account's other devices, kept for the debug endpoint (Soloist's id). Soloist's
-    /// reported volume is never followed into the TV's: Soloist reports a volume change in steps
-    /// as it ramps, and on 2026-11-27 following them (with the TV's level going back into Soloist)
-    /// took the TV to 100 while music played. Nor does the TV's level go into Soloist: at 0 that
-    /// silenced the optical out too, which plays at a fixed level (Luca listens through an Onkyo
-    /// on it). Soloist stays at full level; the TV's remote or the Onkyo is the volume.
-    fn on_roster(&self, roster: Roster) {
+    /// The account's other devices (kept for the debug endpoint), and with Soloist the volume a
+    /// phone sets on it, which the TV's own volume follows within limits: only once it has stayed
+    /// put for `VOLUME_STILL` (Soloist reports a change in steps as it ramps), not within
+    /// `VOLUME_SETTLE` of a load, never 0, up by at most `VOLUME_LEAP` at a time and never above
+    /// `CONNECT_MAX_VOLUME` (`connect_volume`). Nothing goes back from the TV into Soloist. On
+    /// 2026-11-27 an earlier version, without these and with the TV's level fed back into Soloist,
+    /// took the TV to 100 while music played.
+    fn on_roster(self: &Arc<Self>, roster: Roster) {
         *locked(&self.roster_devices) = roster.devices;
+        if !self.soloist || !self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
+            return;
+        }
+        let Some(elsewhere) = roster.elsewhere else {
+            return;
+        };
+        if elsewhere.device.name != self.device_name {
+            return;
+        }
+        let asked = elsewhere.device.volume.clamp(0.0, 1.0);
+        let changed =
+            locked(&self.soloist_volume).is_none_or(|(before, _)| (before - asked).abs() >= 0.005);
+        if !changed {
+            return;
+        }
+        let at = Instant::now();
+        *locked(&self.soloist_volume) = Some((asked, at));
+        let app = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(VOLUME_STILL).await;
+            if locked(&app.soloist_volume).is_none_or(|(_, since)| since != at) {
+                return; // it moved again since
+            }
+            let settling =
+                locked(&app.loaded_at).is_some_and(|loaded| loaded.elapsed() < VOLUME_SETTLE);
+            if settling || asked < 0.005 {
+                return;
+            }
+            let now = app.lock().status.volume;
+            let to = connect_volume(now, asked);
+            if (to - now).abs() < 0.005 {
+                return;
+            }
+            log::info!(
+                "volume: the phone set Soloist to {:.0}%, the TV goes from {:.0}% to {:.0}%",
+                asked * 100.0,
+                now * 100.0,
+                to * 100.0
+            );
+            app.set_volume(to);
+        });
     }
 
     /// The TV's volume moved (the remote, another app): show it here and on the account's devices.
@@ -731,6 +785,7 @@ impl App {
 
     /// Loads the queue's current track at `at`, playing or paused.
     fn load_at(&self, inner: &mut Inner, at: Duration, play: bool) -> Result<()> {
+        *locked(&self.loaded_at) = Some(Instant::now());
         let Some(track) = inner.queue.get(inner.index).map(dto) else {
             inner.status.state = "idle";
             inner.status.position_ms = 0;
@@ -1305,11 +1360,9 @@ impl App {
                 .unwrap_or_else(|e| log::warn!("connect: previous: {e:#}")),
             Command::Seek(at) => self.player.seek(at),
             Command::Volume(level) => {
-                // one command never takes the volume up by more than `VOLUME_LEAP`: a slider
-                // dragged up sends many small steps, a blast comes as one
                 let now = self.lock().status.volume;
-                let capped = level.min(now + VOLUME_LEAP);
-                if capped < level {
+                let capped = connect_volume(now, level);
+                if (capped - level).abs() >= 0.005 {
                     log::warn!(
                         "volume: Spotify Connect asked {:.0}% from {:.0}%, going to {:.0}%",
                         level * 100.0,
@@ -1670,6 +1723,19 @@ fn view(inner: &Inner) -> Status {
     status
 }
 
+/// Where a volume Spotify Connect asks for takes the TV from `now`: down as asked, up by at most
+/// `VOLUME_LEAP`, and never above `CONNECT_MAX_VOLUME` (unless the TV is above it already, where
+/// it only goes down).
+fn connect_volume(now: f32, asked: f32) -> f32 {
+    let asked = asked.clamp(0.0, 1.0);
+    if asked <= now {
+        return asked;
+    }
+    asked
+        .min(now + VOLUME_LEAP)
+        .min(CONNECT_MAX_VOLUME.max(now))
+}
+
 /// The track that plays after the current one; none on repeat one or at the end of the queue.
 fn upcoming(inner: &Inner) -> Option<&Track> {
     if inner.repeat == Repeat::One {
@@ -1816,6 +1882,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         tv_volume,
         device_name: std::env::var("SONORAD_NAME").unwrap_or_else(|_| DEVICE_NAME.to_owned()),
         roster_devices: Mutex::new(Vec::new()),
+        loaded_at: Mutex::new(None),
+        soloist_volume: Mutex::new(None),
         sent: Mutex::new(None),
         tx,
         seq: AtomicU64::new(
@@ -1825,6 +1893,12 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         ),
         soloist: soloist::ready(),
     });
+
+    // With Soloist and the TV's own volume, a volume the phone sets on Soloist stands there (its
+    // stream stays at full level) and the TV follows it within limits (`on_roster`).
+    if app.soloist && app.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
+        soloist::follow_volume(true);
+    }
 
     // With Soloist, what a phone starts on it (it is the device that plays) is followed here
     // instead of being stopped by the soloist crate.
