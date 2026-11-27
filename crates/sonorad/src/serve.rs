@@ -37,8 +37,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use music::connect::{
-    Collection, Command, Connect, Event, Jam, Naming, QueuedTrack, Repeat as RemoteRepeat, Request,
-    Roster, Snapshot, Start,
+    Collection, Command, Connect, Device, Event, Jam, Naming, QueuedTrack, Repeat as RemoteRepeat,
+    Request, Roster, Snapshot, Start,
 };
 use music::equalizer::{Curve, EqualizerWriter};
 use music::{
@@ -56,12 +56,12 @@ use crate::tv_volume::TvVolume;
 /// Sonora's default lyrics order for the sources sonorad asks.
 const LYRICS_PRIORITY: [&str; 4] = ["Spotify", "Apple Music", "Musixmatch", "LrcLib"];
 const LYRICS_TIMEOUT: Duration = Duration::from_secs(8);
+/// The most one Spotify Connect volume command raises the volume (the TV's own, 0..1).
+const VOLUME_LEAP: f32 = 0.2;
 /// The name on the account's Spotify Connect device list, unless SONORAD_NAME says otherwise.
 /// Soloist goes by it too (`soloist/run.sh` renames it), as the device that plays.
 const DEVICE_NAME: &str = "LG webOS TV OLED55A13LA";
-/// How long after a track is loaded a volume Spotify Connect reports for Soloist is not followed:
-/// a transfer or a start can say anything, 100% included.
-const VOLUME_SETTLE: Duration = Duration::from_secs(3);
+
 /// How long a track list the UI was shown is kept: to play from it, and to answer the next look at
 /// it at once while it is read again.
 const LIST_KEEP: Duration = Duration::from_secs(60 * 60);
@@ -599,8 +599,8 @@ struct App {
     tv_volume: Option<TvVolume>,
     /// What this device and Soloist are called on the account's device list.
     device_name: String,
-    /// When a track was last loaded, so a volume reported around it is not followed.
-    loaded_at: Mutex<Option<Instant>>,
+    /// The account's other Spotify Connect devices as last listed (Soloist among them).
+    roster_devices: Mutex<Vec<Device>>,
     /// The last state told to Spotify Connect.
     sent: Mutex<Option<Arc<Snapshot>>>,
     tx: broadcast::Sender<String>,
@@ -690,38 +690,20 @@ impl App {
     }
 
     /// With Soloist and the TV's own volume, Soloist is told the TV's level, so the account's
-    /// devices show it; its stream stays at full level (its libpulse shim never applies it).
+    /// devices show it; its stream stays at full level (its libpulse shim never applies it). One
+    /// way only: nothing Soloist reports ever sets the TV's volume (see `on_roster`).
     fn mirror_into_soloist(&self, level: f32) {
         if self.soloist {
             self.player.set_gain(level);
         }
     }
 
-    /// With Soloist, the account's apps move Soloist's volume (it is the device that plays, and
-    /// `soloist::follow_volume` lets it stand): the TV's own volume follows it. A report right
-    /// after a load, one of nothing, and a jump to full from below 90% are not followed: a
-    /// transfer says 100%, and the TV would blast.
+    /// The account's other devices, kept for the debug endpoint (Soloist's id). Soloist's
+    /// reported volume is never followed into the TV's: Soloist reports a volume change in steps
+    /// as it ramps, and on 2026-11-27 following them (with the TV's level going back into Soloist)
+    /// took the TV to 100 while music played. The TV's remote is the volume; Soloist only shows it.
     fn on_roster(&self, roster: Roster) {
-        if !self.soloist || !self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
-            return;
-        }
-        let Some(elsewhere) = roster.elsewhere else {
-            return;
-        };
-        if elsewhere.device.name != self.device_name {
-            return;
-        }
-        let asked = elsewhere.device.volume.clamp(0.0, 1.0);
-        let now = self.lock().status.volume;
-        let settling = locked(&self.loaded_at).is_some_and(|at| at.elapsed() < VOLUME_SETTLE);
-        if (asked - now).abs() < 0.01 || asked < 0.01 || settling || (asked > 0.99 && now < 0.9) {
-            return;
-        }
-        log::info!(
-            "volume: Spotify Connect set Soloist to {:.0}%, the TV follows",
-            asked * 100.0
-        );
-        self.set_volume(asked);
+        *locked(&self.roster_devices) = roster.devices;
     }
 
     /// The TV's volume moved (the remote, another app): show it here and on the account's devices.
@@ -761,7 +743,6 @@ impl App {
 
     /// Loads the queue's current track at `at`, playing or paused.
     fn load_at(&self, inner: &mut Inner, at: Duration, play: bool) -> Result<()> {
-        *locked(&self.loaded_at) = Some(Instant::now());
         let Some(track) = inner.queue.get(inner.index).map(dto) else {
             inner.status.state = "idle";
             inner.status.position_ms = 0;
@@ -959,6 +940,76 @@ impl App {
             other => return Err(anyhow!("unknown kind `{other}`")),
         };
         Ok(self.keep(list_key(kind, id), list))
+    }
+
+    /// Soloist plays a track one of Spotify's apps started on it (a song picked on the phone, with
+    /// Soloist as the device that plays): sonorad follows it. The queue becomes the Liked Songs,
+    /// playlist, album or artist it plays in, from the lists kept here, and the load joins the
+    /// track already playing (`soloist::follow_picks`).
+    async fn follow_pick(self: &Arc<Self>, pick: soloist::Pick) {
+        let context = pick.context.as_deref().unwrap_or_default();
+        let (kind, id, collection) = if let Some(id) = context.strip_prefix("spotify:playlist:") {
+            (
+                "playlist",
+                id.to_owned(),
+                Some(Collection::Playlist(id.to_owned())),
+            )
+        } else if let Some(id) = context.strip_prefix("spotify:album:") {
+            (
+                "album",
+                id.to_owned(),
+                Some(Collection::Album(id.to_owned())),
+            )
+        } else if let Some(id) = context.strip_prefix("spotify:artist:") {
+            ("artist", id.to_owned(), None)
+        } else if context.ends_with(":collection") || context.contains(":collection:") {
+            ("liked", String::new(), Some(Collection::Saved))
+        } else {
+            ("track", pick.track.clone(), None)
+        };
+        let listed = match kind {
+            "track" => None,
+            _ => self.list(kind, &id).await.ok(),
+        };
+        let found = listed.as_ref().and_then(|list| {
+            list.iter()
+                .position(|t| t.id.as_deref() == Some(pick.track.as_str()))
+        });
+        let (list, index, collection) = match (listed, found) {
+            (Some(list), Some(index)) => (list.to_vec(), index, collection),
+            _ => {
+                let track = match self.find_track(&pick.track).await {
+                    Ok(track) => track,
+                    Err(error) => {
+                        return log::warn!("connect: cannot follow a pick on Soloist: {error:#}");
+                    }
+                };
+                // not in a list kept here (queued on the phone, or picked from a search): it
+                // goes in next and plays, and what was queued here goes on after it
+                if !self.lock().queue.is_empty() {
+                    log::info!(
+                        "connect: following a pick on Soloist: {} (queued)",
+                        track.name
+                    );
+                    self.enqueue(track, true);
+                    if let Err(error) = self.step(true) {
+                        log::warn!("connect: cannot follow a pick on Soloist: {error:#}");
+                    }
+                    return;
+                }
+                (vec![track], 0, None)
+            }
+        };
+        log::info!(
+            "connect: following a pick on Soloist: {} ({kind}, song {} of {})",
+            list[index].name,
+            index + 1,
+            list.len()
+        );
+        if let Err(error) = self.start(list, index, collection) {
+            return log::warn!("connect: cannot follow a pick on Soloist: {error:#}");
+        }
+        self.show_player();
     }
 
     /// A song's radio, the song first, as Spotify's "Go to song radio" plays it.
@@ -1249,7 +1300,19 @@ impl App {
                 .unwrap_or_else(|e| log::warn!("connect: previous: {e:#}")),
             Command::Seek(at) => self.player.seek(at),
             Command::Volume(level) => {
-                self.set_volume(level);
+                // one command never takes the volume up by more than `VOLUME_LEAP`: a slider
+                // dragged up sends many small steps, a blast comes as one
+                let now = self.lock().status.volume;
+                let capped = level.min(now + VOLUME_LEAP);
+                if capped < level {
+                    log::warn!(
+                        "volume: Spotify Connect asked {:.0}% from {:.0}%, going to {:.0}%",
+                        level * 100.0,
+                        now * 100.0,
+                        capped * 100.0
+                    );
+                }
+                self.set_volume(capped);
             }
             Command::Shuffle(on) => self.set_shuffle(on),
             Command::Repeat(mode) => self.set_repeat(Repeat::from_remote(mode)),
@@ -1746,7 +1809,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         link: session.api.connect(),
         tv_volume,
         device_name: std::env::var("SONORAD_NAME").unwrap_or_else(|_| DEVICE_NAME.to_owned()),
-        loaded_at: Mutex::new(None),
+        roster_devices: Mutex::new(Vec::new()),
         sent: Mutex::new(None),
         tx,
         seq: AtomicU64::new(
@@ -1757,11 +1820,18 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         soloist: soloist::ready(),
     });
 
-    // With Soloist and the TV's own volume, the volume the phone sets on Soloist becomes the TV's
-    // (see `on_roster`), so the soloist crate lets it stand instead of putting it back.
-    if app.soloist && app.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
-        soloist::follow_volume(true);
-        log::info!("volume: Soloist's volume is the TV's (its stream stays at full level)");
+    // With Soloist, what a phone starts on it (it is the device that plays) is followed here
+    // instead of being stopped by the soloist crate.
+    if app.soloist {
+        let follower = Arc::downgrade(&app);
+        soloist::follow_picks(move |pick| {
+            let Some(app) = follower.upgrade() else {
+                return;
+            };
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move { app.follow_pick(pick).await });
+            }
+        });
     }
 
     // Spotify Connect: show up on the account's device list and take its commands
@@ -1884,6 +1954,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         .route("/api/track/{id}", get(track_info))
         .route("/api/radio/{id}", get(radio_tracks))
         .route("/api/playlist/add", post(playlist_add))
+        .route("/api/debug/control", post(debug_control))
         .route("/api/perf/run", post(perf_run))
         .route("/api/perf", post(perf_report))
         .route("/api/ui", post(ui_seen))
@@ -2325,6 +2396,76 @@ async fn playlist_add(
     log::info!("serve: added {} to the playlist {name}", query.id);
     app.read_again("playlist", query.playlist, shown);
     Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+struct ControlQuery {
+    /// `self`, `soloist` or a device id.
+    to: String,
+    /// start | next | previous | pause | play (never a volume: see `on_roster`)
+    cmd: String,
+    /// For start: liked | playlist | album, with `id`, and the song's `index` in that list.
+    kind: Option<String>,
+    id: Option<String>,
+    index: Option<usize>,
+}
+
+/// Debug: sends a Spotify Connect command from this device to another one (or to itself) the way
+/// a phone does, to see what the TV does with a phone's pick, skip or volume without the phone.
+async fn debug_control(
+    State(app): AppState,
+    Query(query): Query<ControlQuery>,
+) -> ApiResult<serde_json::Value> {
+    let link = app
+        .link
+        .clone()
+        .ok_or_else(|| anyhow!("no Spotify Connect"))?;
+    let device = match query.to.as_str() {
+        "self" => link.device().to_owned(),
+        "soloist" => locked(&app.roster_devices)
+            .iter()
+            .find(|d| d.name == app.device_name)
+            .map(|d| d.id.clone())
+            .ok_or_else(|| anyhow!("Soloist is not on the device list"))?,
+        other => other.to_owned(),
+    };
+    let command = match query.cmd.as_str() {
+        "start" => {
+            let kind = query.kind.as_deref().unwrap_or("liked");
+            let id = query.id.clone().unwrap_or_default();
+            let list = app.list(kind, &id).await?;
+            let index = query.index.unwrap_or(0).min(list.len().saturating_sub(1));
+            let track = list
+                .get(index)
+                .and_then(|t| t.id.clone())
+                .ok_or_else(|| anyhow!("no track {index} in {kind}"))?;
+            let context = match kind {
+                "liked" => Some(Collection::Saved),
+                "playlist" => Some(Collection::Playlist(id)),
+                "album" => Some(Collection::Album(id)),
+                _ => None,
+            };
+            Command::Start(Start {
+                state: Arc::new(Snapshot {
+                    track: Some(QueuedTrack::new(track, false)),
+                    context,
+                    index: Some(index),
+                    playing: true,
+                    ..Snapshot::default()
+                }),
+                preserve_queue: false,
+                restart: true,
+            })
+        }
+        "next" => Command::Next,
+        "previous" => Command::Previous,
+        "pause" => Command::Pause,
+        "play" => Command::Play,
+        other => return Err(anyhow!("unknown command `{other}`").into()),
+    };
+    log::info!("debug: sending {} to {device}", query.cmd);
+    link.send(Request::Control(device.clone(), command));
+    Ok(Json(serde_json::json!({ "to": device })))
 }
 
 #[derive(Serialize)]

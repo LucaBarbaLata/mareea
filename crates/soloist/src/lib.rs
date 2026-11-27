@@ -25,7 +25,7 @@ mod prefs;
 mod wire;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use anyhow::{Context as _, Result};
 use music::{Encoding, Offer, Quality, credentials};
@@ -86,20 +86,52 @@ static SWITCH: AtomicU8 = AtomicU8::new(UNKNOWN);
 /// What [`wanted`] last found: `READY` for a denied account, `UNREADY` for any other.
 static DENIED: AtomicU8 = AtomicU8::new(UNKNOWN);
 
-/// Whether a volume Spotify's apps set on the daemon stands (see [`follow_volume`]).
-static FOLLOW_VOLUME: AtomicBool = AtomicBool::new(false);
-
-/// Lets a volume one of Spotify's apps sets on the daemon stand instead of putting Sonora's back,
-/// for a host that follows the daemon's volume rather than leading it: sonorad on a TV sets the
-/// TV's own volume to it and keeps the daemon's stream at full level. A jump to full from well
-/// below is still put back, as that is what a transfer from a phone says, not a listener. Off by
-/// default: in Sonora the app's own volume is the one the listener sees.
-pub fn follow_volume(on: bool) {
-    FOLLOW_VOLUME.store(on, Ordering::Relaxed);
+/// A track one of Spotify's apps started on the daemon, which the host did not ask for: a song
+/// picked on a phone while the daemon plays, or played on it from idle.
+#[derive(Clone, Debug)]
+pub struct Pick {
+    /// The Spotify track id.
+    pub track: String,
+    /// The URI of the album, playlist, artist or saved tracks it plays in, when the daemon says.
+    pub context: Option<String>,
 }
 
-pub(crate) fn follows_volume() -> bool {
-    FOLLOW_VOLUME.load(Ordering::Relaxed)
+type Follower = Box<dyn Fn(Pick) + Send + Sync>;
+
+/// Who follows picks (see [`follow_picks`]).
+static FOLLOWER: std::sync::Mutex<Option<Follower>> = std::sync::Mutex::new(None);
+
+/// Lets the daemon play what Spotify's apps start on it, and tells `follower`, which then loads
+/// that track the usual way; the load joins the track already playing. Without a follower such a
+/// track is stopped, as Sonora shows none of it. For a host driven from a phone (sonorad on a TV),
+/// where the daemon is the device the phone talks to. A track not asked for within
+/// `FOLLOW_PATIENCE` is stopped after all.
+pub fn follow_picks(follower: impl Fn(Pick) + Send + Sync + 'static) {
+    *FOLLOWER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(follower));
+}
+
+pub(crate) fn follows_picks() -> bool {
+    FOLLOWER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some()
+}
+
+/// Hands `pick` to the follower, if there is one. Says whether there was.
+pub(crate) fn tell_pick(pick: Pick) -> bool {
+    match FOLLOWER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        Some(follower) => {
+            follower(pick);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Whether Spotify builds Soloist for this computer.

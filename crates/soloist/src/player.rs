@@ -84,6 +84,9 @@ const FEED_LEAD: Duration = Duration::from_secs(8);
 /// How long a track the daemon went on to by itself may play before Sonora has to have asked
 /// for it. Past that it is stopped, as at the end of Sonora's queue.
 const ADOPT_PATIENCE: Duration = Duration::from_secs(2);
+/// How long a track one of Spotify's apps started plays before the host (`follow_picks`) has to
+/// have asked for it: the host reads the album or playlist it plays in first.
+const FOLLOW_PATIENCE: Duration = Duration::from_secs(8);
 /// How long the daemon gets to acknowledge the command that starts a track before its reports
 /// are trusted without one.
 const ACK_PATIENCE: Duration = Duration::from_secs(3);
@@ -734,8 +737,12 @@ impl Brain {
     /// clock ran past its length with no word from the daemon, and reports progress.
     fn tick(&mut self) {
         let now = Instant::now();
+        let patience = match crate::follows_picks() {
+            true => FOLLOW_PATIENCE,
+            false => ADOPT_PATIENCE,
+        };
         if let Some((_, since)) = &self.adopted
-            && now.duration_since(*since) > ADOPT_PATIENCE
+            && now.duration_since(*since) > patience
         {
             // Sonora had nothing to play after the track before it
             log::debug!("soloist: nothing asked for the queued track, stopping it");
@@ -964,9 +971,11 @@ impl Brain {
     fn observe(&mut self, announced: bool) {
         let Some(track) = self.track.as_mut() else {
             // Something was started on the daemon from one of Spotify's apps. Sonora shows
-            // none of it, so it does not get to play. A track the daemon went on to from its
-            // queue is Sonora's own, and waits for the load that asks for it.
-            if self.adopted.is_none() && self.heard.status == Status::Playing {
+            // none of it, so it does not get to play, unless the host follows picks. A track
+            // the daemon went on to from its queue is Sonora's own, and waits for the load that
+            // asks for it.
+            if self.adopted.is_none() && self.heard.status == Status::Playing && !self.offer_pick()
+            {
                 self.send("pause", json!({}));
             }
             return;
@@ -1039,6 +1048,14 @@ impl Brain {
             return match (queued || followed, back) {
                 (true, _) => self.hand_over(),
                 (false, true) => self.step_back(),
+                (false, false) if crate::follows_picks() => {
+                    // one of Spotify's apps picked another track: the host follows it
+                    self.track = None;
+                    self.next = None;
+                    self.after = None;
+                    self.unmute();
+                    self.offer_pick();
+                }
                 (false, false) => {
                     // past the one track it was given the daemon went on by itself
                     log::debug!("soloist: the daemon moved on to another track");
@@ -1143,6 +1160,27 @@ impl Brain {
         self.after = None;
         self.adopted = Some((self.heard.uri.clone(), Instant::now()));
         self.report(PlaybackEvent::SteppedBack { id: Some(track.id) });
+    }
+
+    /// Offers the track the daemon plays to the host that follows picks, and keeps it playing
+    /// for the load that asks for it. Says whether a host took the offer.
+    fn offer_pick(&mut self) -> bool {
+        let Some(id) = self.heard.uri.strip_prefix(TRACK_PREFIX) else {
+            return false;
+        };
+        let pick = crate::Pick {
+            track: id.to_owned(),
+            context: Some(self.heard.context.clone()).filter(|context| !context.is_empty()),
+        };
+        if !crate::tell_pick(pick) {
+            return false;
+        }
+        log::debug!(
+            "soloist: one of Spotify's apps started {}, offered to the host",
+            self.heard.uri
+        );
+        self.adopted = Some((self.heard.uri.clone(), Instant::now()));
+        true
     }
 
     /// Ends the wanted track and stops whatever the daemon went on to.
@@ -1282,13 +1320,8 @@ impl Brain {
     }
 
     /// Puts the daemon's volume back when one of Spotify's apps moved it. Sonora's own volume
-    /// is the one the listener sees, unless the host follows the daemon's (`follow_volume`).
+    /// is the one the listener sees.
     fn hold_volume(&mut self, volume: u8) {
-        let full_jump = volume == 100 && self.volume < 90;
-        if crate::follows_volume() && !self.muted && volume > 0 && !full_jump {
-            self.volume = volume;
-            return;
-        }
         let wanted = match self.muted {
             true => 0,
             false => self.volume,

@@ -23,7 +23,7 @@ nohup sh -c '
   while true; do
     [ -f "$L" ] && [ "$(wc -c <"$L")" -gt 1048576 ] && : >"$L"
     HOME="$D" SONORA_KEEP_STREAM=1 SONORAD_BIND=0.0.0.0:8960 SONORAD_NAME="LG webOS TV OLED55A13LA" \
-      RUST_LOG="info,symphonia_format_ogg=warn,symphonia_core=warn" \
+      RUST_LOG="info,symphonia_format_ogg=warn,symphonia_core=warn,soloist=debug,sonorad=debug" \
       ./sonorad serve >>"$L" 2>&1
     sleep 3
   done
