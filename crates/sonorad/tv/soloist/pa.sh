@@ -1,0 +1,38 @@
+#!/bin/sh
+# Starts the private PulseAudio Soloist plays into, unless it runs already. webOS's PulseAudio 9 (an
+# LG fork) drops every client that is not LG's own libpulse when it creates a stream, and Soloist's
+# libpulse 16 is not LG's, so Soloist gets a stock PulseAudio 16.1 (Ubuntu 24.04 armhf, through the
+# Soloist runtime in rt/) whose only sink writes into a FIFO; LG's pacat (`sonorad pacat`) reads that
+# into webOS's PulseAudio, the same way sonorad's own output gets there. Log: /tmp/sonorad-pa.log
+D=/media/developer/sonorad/soloist
+R=/tmp/sonorad-pa
+L=/tmp/sonorad-pa.log
+SONORAD=/media/developer/sonorad/sonorad
+
+mkdir -p "$R" && chmod 700 "$R"
+if [ -f "$R/pa.pid" ] && kill -0 "$(cat "$R/pa.pid")" 2>/dev/null && [ -S "$R/native" ]; then
+  exit 0
+fi
+[ -f "$L" ] && [ "$(wc -c <"$L")" -gt 262144 ] && : >"$L"
+rm -f "$R/native" "$R/out"
+mkfifo "$R/out"
+
+# LD_BIND_NOW: otherwise pulseaudio execs /proc/self/exe again, which is the loader here
+env -u PULSE_SERVER -u PULSE_COOKIE -u XDG_RUNTIME_DIR \
+  LD_BIND_NOW=1 HOME="$R" PULSE_RUNTIME_PATH="$R" PULSE_STATE_PATH="$R/state" PULSE_CONFIG="$D/pa/daemon.conf" \
+  nohup "$D/rt/ld-linux-armhf.so.3" --library-path "$D/rt:$D/pa/modules" "$D/pa/pulseaudio" \
+    -n -F "$D/pa/default.pa" --dl-search-path="$D/pa/modules" </dev/null >>"$L" 2>&1 &
+PA=$!
+echo "$PA" >"$R/pa.pid"
+
+i=0
+while [ ! -S "$R/native" ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
+[ -S "$R/native" ] || { echo "pa.sh: the private PulseAudio did not start, see $L" >&2; exit 1; }
+
+# the FIFO into webOS's PulseAudio, for as long as the private one runs (pacat again if it ends)
+nohup sh -c "while kill -0 $PA 2>/dev/null; do
+  $SONORAD pacat --raw --format=s16le --rate=44100 --channels=2 --latency-msec=150 --client-name=Soloist <$R/out
+  sleep 1
+done" </dev/null >>"$L" 2>&1 &
+echo "$!" >"$R/reader.pid"
+exit 0
