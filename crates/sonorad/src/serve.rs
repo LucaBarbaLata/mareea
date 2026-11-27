@@ -3,6 +3,8 @@
 //! GET  /api/me | /api/home | /api/playlists | /api/liked | /api/state
 //! GET  /api/playlist/{id} | /api/album/{id} | /api/search?q=
 //! GET  /api/artist/{id}      top 5 songs, own albums most popular first, how many songs it plays
+//! GET  /api/genres            Spotify's browse categories, for Search while its box is empty
+//! GET  /api/genre/{id}        one category's page: rows of playlists, albums and artists, like Home
 //! GET  /api/lyrics[?id=]      lyrics of the current (or a queued) track, best source first
 //! GET  /api/queue[?limit=]    the queue from the current track on; POST /api/jump?index=
 //! POST /api/play?kind=playlist|album|artist|liked|search|track&id=&q=&index=
@@ -36,9 +38,9 @@ use music::connect::{
 };
 use music::equalizer::{Curve, EqualizerWriter};
 use music::{
-    Album, Analyzer, GenreItem, Lyrics, LyricsHit, LyricsLine, LyricsProvider, LyricsQuery,
-    LyricsWord, Meter, MusicApi, PlaybackConfig, PlaybackEvent, Player, Playlist, ProviderSession,
-    Quality, ReleaseType, SavedArtist, Track, TrackKey, Transcode,
+    Album, Analyzer, GenreItem, GenreSection, Lyrics, LyricsHit, LyricsLine, LyricsProvider,
+    LyricsQuery, LyricsWord, Meter, MusicApi, PlaybackConfig, PlaybackEvent, Player, Playlist,
+    ProviderSession, Quality, ReleaseType, SavedArtist, Track, TrackKey, Transcode,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -65,6 +67,12 @@ const WARM_PLAYLISTS: usize = 6;
 const MOSAIC: usize = 4;
 /// How old the kept home feed may be before a look at it reads it again in the background.
 const HOME_FRESH: Duration = Duration::from_secs(10 * 60);
+/// How old the kept genre list may be before a look at it reads it again in the background.
+const GENRES_FRESH: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long a genre's page is answered from what was read.
+const GENRE_FRESH: Duration = Duration::from_secs(10 * 60);
+/// How many genre pages are kept; the oldest read goes first.
+const GENRES_KEPT: usize = 12;
 /// How many lyrics sheets are kept; the oldest goes first.
 const LYRICS_KEPT: usize = 50;
 /// The TV's Music app.
@@ -231,6 +239,24 @@ fn item(entry: &GenreItem) -> Option<ItemDto> {
 struct SectionDto {
     title: String,
     items: Vec<ItemDto>,
+}
+
+/// A genre's page: its name and its rows, drawn like Home's.
+#[derive(Serialize)]
+struct GenreDto {
+    name: String,
+    sections: Vec<SectionDto>,
+}
+
+/// Browse rows as the UI draws them, without the empty ones and the cards it cannot open.
+fn sections(list: &[GenreSection]) -> Vec<SectionDto> {
+    list.iter()
+        .map(|section| SectionDto {
+            title: section.title.clone(),
+            items: section.items.iter().filter_map(item).collect(),
+        })
+        .filter(|section| !section.items.is_empty())
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -521,6 +547,10 @@ type Kept = (Instant, Arc<Vec<Track>>);
 type Shelf = (Instant, Arc<Vec<PlaylistDto>>);
 /// The home feed and when it was last read, or a read of it started.
 type Feed = (Instant, Arc<Vec<SectionDto>>);
+/// The genre list and when it was last read, or a read of it started.
+type Genres = (Instant, Arc<Vec<ItemDto>>);
+/// A genre's page and when it was read.
+type GenrePage = (Instant, Arc<GenreDto>);
 /// A lyrics sheet and when it was found.
 type Sheet = (Instant, Arc<LyricsDto>);
 
@@ -541,6 +571,10 @@ struct App {
     mosaics: AtomicBool,
     /// The home feed, answered at once and read again in the background now and then.
     home: Mutex<Option<Feed>>,
+    /// Spotify's browse categories, kept like the home feed.
+    genres: Mutex<Option<Genres>>,
+    /// Genre pages lately opened, by genre id.
+    genre_pages: Mutex<HashMap<String, GenrePage>>,
     /// Counts the Music app's comings and goings, so a close waits for the latest one.
     ui_turn: AtomicU64,
     link: Option<Arc<Connect>>,
@@ -1319,18 +1353,82 @@ impl App {
     /// Reads the home feed and keeps it.
     async fn read_home(&self) -> Result<Arc<Vec<SectionDto>>> {
         let feed = self.api.home().await?;
-        let sections: Vec<SectionDto> = feed
-            .sections
-            .iter()
-            .map(|section| SectionDto {
-                title: section.title.clone(),
-                items: section.items.iter().filter_map(item).collect(),
-            })
-            .filter(|section| !section.items.is_empty())
-            .collect();
-        let sections = Arc::new(sections);
+        let sections = Arc::new(sections(&feed.sections));
         *locked(&self.home) = Some((Instant::now(), sections.clone()));
         Ok(sections)
+    }
+
+    /// Spotify's browse categories, at once when they are kept (read again in the background
+    /// once they are `GENRES_FRESH` old), else a fresh read.
+    async fn genres(self: &Arc<Self>) -> Result<Arc<Vec<ItemDto>>> {
+        let (kept, again) = {
+            let mut genres = locked(&self.genres);
+            match genres.as_mut() {
+                None => (None, false),
+                Some((at, list)) => {
+                    let again = at.elapsed() >= GENRES_FRESH;
+                    if again {
+                        *at = Instant::now();
+                    }
+                    (Some(list.clone()), again)
+                }
+            }
+        };
+        let Some(kept) = kept else {
+            return self.read_genres().await;
+        };
+        if again {
+            let app = self.clone();
+            tokio::spawn(async move {
+                if let Err(error) = app.read_genres().await {
+                    log::debug!("serve: cannot read the genres again: {error:#}");
+                }
+            });
+        }
+        Ok(kept)
+    }
+
+    /// Reads the browse categories and keeps them. An empty answer is not kept, so the next
+    /// look asks again.
+    async fn read_genres(&self) -> Result<Arc<Vec<ItemDto>>> {
+        let list: Vec<ItemDto> = self
+            .api
+            .genres()
+            .await?
+            .into_iter()
+            .filter_map(|genre| item(&GenreItem::Genre(genre)))
+            .collect();
+        let list = Arc::new(list);
+        if !list.is_empty() {
+            *locked(&self.genres) = Some((Instant::now(), list.clone()));
+        }
+        Ok(list)
+    }
+
+    /// A genre's page, from what was read in the last `GENRE_FRESH`, else read now.
+    async fn genre(&self, id: &str) -> Result<Arc<GenreDto>> {
+        if let Some((at, page)) = locked(&self.genre_pages).get(id)
+            && at.elapsed() < GENRE_FRESH
+        {
+            return Ok(page.clone());
+        }
+        let detail = self.api.genre(id).await?;
+        let page = Arc::new(GenreDto {
+            name: detail.name,
+            sections: sections(&detail.sections),
+        });
+        let mut kept = locked(&self.genre_pages);
+        if kept.len() >= GENRES_KEPT
+            && !kept.contains_key(id)
+            && let Some(oldest) = kept
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(id, _)| id.clone())
+        {
+            kept.remove(&oldest);
+        }
+        kept.insert(id.to_owned(), (Instant::now(), page.clone()));
+        Ok(page)
     }
 
     /// The Music app came on screen or left it. Left for `CLOSE_AWAY_AFTER`, it is closed so
@@ -1510,6 +1608,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         library: Mutex::new(None),
         mosaics: AtomicBool::new(false),
         home: Mutex::new(None),
+        genres: Mutex::new(None),
+        genre_pages: Mutex::new(HashMap::new()),
         ui_turn: AtomicU64::new(0),
         link: session.api.connect(),
         tv_volume,
@@ -1601,6 +1701,10 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         }
         log::info!("serve: read ahead Liked Songs and {read} playlists");
         liked.fill_mosaics();
+        match liked.read_genres().await {
+            Ok(genres) => log::info!("serve: read ahead {} genres", genres.len()),
+            Err(error) => log::warn!("serve: cannot read the genres ahead: {error:#}"),
+        }
     });
 
     let ui = std::env::var("SONORAD_UI").unwrap_or_else(|_| "ui".to_owned());
@@ -1615,6 +1719,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         .route("/api/album/{id}", get(album_tracks))
         .route("/api/artist/{id}", get(artist_page))
         .route("/api/search", get(search))
+        .route("/api/genres", get(genres))
+        .route("/api/genre/{id}", get(genre_page))
         .route("/api/play", post(play))
         .route("/api/pause", post(pause))
         .route("/api/resume", post(resume))
@@ -1680,6 +1786,14 @@ async fn me(State(app): AppState) -> ApiResult<MeDto> {
 
 async fn home(State(app): AppState) -> ApiResult<Vec<SectionDto>> {
     Ok(Json((*app.home().await?).clone()))
+}
+
+async fn genres(State(app): AppState) -> ApiResult<Arc<Vec<ItemDto>>> {
+    Ok(Json(app.genres().await?))
+}
+
+async fn genre_page(State(app): AppState, Path(id): Path<String>) -> ApiResult<Arc<GenreDto>> {
+    Ok(Json(app.genre(&id).await?))
 }
 
 #[derive(Deserialize)]

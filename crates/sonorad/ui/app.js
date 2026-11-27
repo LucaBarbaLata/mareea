@@ -145,6 +145,7 @@
     if (el && el.classList && el.classList.contains('card') && el.__item && el.__item.cover) cover = el.__item.cover;
     else if (el && el.classList && el.classList.contains('trk') && el.__track) cover = el.__track.cover;
     else if (view === 'detail' && detail.item && detail.item.cover) cover = detail.item.cover;
+    else if (view === 'genre' && genre.item && genre.item.cover) cover = genre.item.cover;
     else if (playing()) cover = status.track.cover;
     else if (featured) cover = featured.item.cover;
     if (cover) ambient(cover);
@@ -252,6 +253,7 @@
 
   // ---------- views and the Back stack ----------
   var view = 'home';
+  function activeTab() { return document.querySelector('.tab.active'); }
   var stack = [];   // views to go back to: { view, scroll, focus }
 
   function show(name, push) {
@@ -264,18 +266,23 @@
     each(document.querySelectorAll('.view'), function (v) {
       v.classList.toggle('hidden', v.id !== 'view-' + name);
     });
-    var tab = name === 'detail' && stack.length ? rootOf() : name;
-    each(document.querySelectorAll('.tab'), function (b) {
-      b.classList.toggle('active', b.getAttribute('data-view') === tab);
+    var tab = name === 'detail' || name === 'genre' ? rootOf() : name;
+    var at = -1;
+    each(document.querySelectorAll('.tab'), function (b, i) {
+      var on = b.getAttribute('data-view') === tab;
+      b.classList.toggle('active', on);
+      if (on) at = i;
     });
+    $('tabs').setAttribute('data-at', at);
     $('main').scrollTop = 0;
     updateDock();
     if (name === 'library') loadLibrary();
+    if (name === 'search') loadGenres();
     // coming back home, the rows rise in again: by themselves, as the view was display: none
   }
 
   function rootOf() {
-    for (var i = stack.length - 1; i >= 0; i--) if (stack[i].view !== 'detail') return stack[i].view;
+    for (var i = stack.length - 1; i >= 0; i--) if (stack[i].view !== 'detail' && stack[i].view !== 'genre') return stack[i].view;
     return 'home';
   }
 
@@ -283,6 +290,7 @@
     var prev = stack.pop();
     if (!prev) return false;
     if (prev.view === 'detail' && prev.item && view === 'detail') { openItem(prev.item, { back: prev }); return true; }
+    if (prev.view === 'genre' && prev.genre && view === 'genre') { openGenre(prev.genre, { back: prev }); return true; }
     var keep = stack;
     show(prev.view, false);
     stack = keep;
@@ -297,9 +305,10 @@
       home: $('hero-play'),
       search: $('search-input'),
       library: document.querySelector('#library-grid .card'),
-      detail: $('d-play')
+      detail: $('d-play'),
+      genre: document.querySelector('#g-sections .card')
     }[view];
-    focus(first || document.querySelector('.tab.active'));
+    focus(first || activeTab());
   }
 
   each(document.querySelectorAll('.tab'), function (b) {
@@ -343,7 +352,7 @@
     if (now !== nowKey) { nowKey = now; markNow(); }
     if (changed && id) loadLyrics(id);
     if (changed) hideUpNext();
-    if (changed && id) tintFor(sized(s.track.cover, 'small'), function (rgb) { if (currentId() === id) applyTint(rgb); });
+    if (changed && id) tintFor(sized(s.track.cover, 'small'), function (t) { if (currentId() === id) applyTint(t); });
     if ((changed || prevIndex !== s.index) && player.queueOn) loadQueue();
     if (!playing() && player.open) closePlayer();
     renderJam(s.jam);
@@ -352,25 +361,25 @@
     tick();
   }
 
-  // ---------- the playing cover's colour: a dark, readable tone of its hue for the dock and the Jam pill ----------
+  // ---------- the playing cover's colour: a dark tone of its hue for the dock and the Jam pill, a bright one for the bars ----------
   var tints = {};
-  var GREY = '44,44,48';
+  var GREY = { bg: '44,44,48', fill: '245,245,247', tile: '58,58,64' };
   function tintFor(url, done) {
     if (!url) { done(GREY); return; }
     if (tints[url]) { done(tints[url]); return; }
     var img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = function () {
-      var rgb = GREY;
+      var t = GREY;
       try {
         var c = document.createElement('canvas');
         c.width = 10; c.height = 10;
         var g = c.getContext('2d');
         g.drawImage(img, 0, 0, 10, 10);
-        rgb = dominant(g.getImageData(0, 0, 10, 10).data);
+        t = dominant(g.getImageData(0, 0, 10, 10).data);
       } catch (e) { /* a tainted canvas: grey */ }
-      tints[url] = rgb;
-      done(rgb);
+      tints[url] = t;
+      done(t);
     };
     img.onerror = function () { done(GREY); };
     img.src = url;
@@ -386,11 +395,41 @@
       var weight = 0.05 + s * Math.max(0, 1 - Math.abs(l - 0.5) * 1.4);
       r += R * weight; g += G * weight; b += B * weight; w += weight;
     }
-    return tone(r / w, g / w, b / w);
+    var hsl = toHsl(r / w, g / w, b / w);
+    return {
+      // 30% lightness, at most 72% saturation: white text stays readable on it
+      bg: fromHsl(hsl[0], Math.min(0.72, hsl[1] * 1.25), 0.3),
+      // 66% lightness, a little more saturated: a bar that reads on black and on the dark tone; a grey cover keeps white bars
+      fill: hsl[1] < 0.12 ? GREY.fill : fromHsl(hsl[0], Math.min(0.85, Math.max(0.45, hsl[1] * 1.4)), 0.66),
+      tile: tileTone(d)
+    };
   }
 
-  // The same hue at 30% lightness and at most 72% saturation: white text stays readable on it.
-  function tone(r, g, b) {
+  // A genre tile's colour: the strongest hue of the picture, not the average (which turns a face on a
+  // pink background brown). Pixels go into twelve hue buckets weighted by saturation away from black
+  // and white; the heaviest bucket's colour at 42% lightness, vivid like Spotify's tiles, still under
+  // white text. A picture with no real colour gets a quiet grey.
+  function tileTone(d) {
+    var buckets = [], total = 0, best = null, k;
+    for (k = 0; k < 12; k++) buckets.push({ r: 0, g: 0, b: 0, w: 0 });
+    for (var i = 0; i < d.length; i += 4) {
+      var R = d[i] / 255, G = d[i + 1] / 255, B = d[i + 2] / 255;
+      var hsl = toHsl(R, G, B);
+      var w = hsl[1] * Math.max(0, 1 - Math.abs(hsl[2] - 0.5) * 1.6);
+      if (w <= 0) continue;
+      // skin weighs less: most tiles are a face on a coloured ground, and the ground is the colour
+      if (hsl[0] >= 10 && hsl[0] <= 50 && hsl[1] < 0.75) w *= 0.3;
+      var bucket = buckets[Math.floor(hsl[0] / 30) % 12];
+      bucket.r += R * w; bucket.g += G * w; bucket.b += B * w; bucket.w += w;
+      total += w;
+    }
+    for (k = 0; k < 12; k++) if (!best || buckets[k].w > best.w) best = buckets[k];
+    if (total < 4) return GREY.tile;
+    var top = toHsl(best.r / best.w, best.g / best.w, best.b / best.w);
+    return fromHsl(top[0], Math.min(0.8, Math.max(0.5, top[1] * 1.2)), 0.42);
+  }
+
+  function toHsl(r, g, b) {
     var hi = Math.max(r, g, b), lo = Math.min(r, g, b), h = 0, s = 0, l = (hi + lo) / 2;
     if (hi !== lo) {
       var d = hi - lo;
@@ -399,18 +438,22 @@
       h *= 60;
       if (h < 0) h += 360;
     }
-    s = Math.min(0.72, s * 1.25);
-    l = 0.3;
+    return [h, s, l];
+  }
+
+  function fromHsl(h, s, l) {
     var c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
     var rgb = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
     return rgb.map(function (v) { return Math.round((v + m) * 255); }).join(',');
   }
 
   var tintShown = null;
-  function applyTint(rgb) {
-    tintShown = rgb;
-    $('dock').style.backgroundColor = 'rgba(' + rgb + ',' + (TV ? '.94' : '.72') + ')';
-    $('p-jam').style.backgroundColor = 'rgba(' + rgb + ',.55)';
+  function applyTint(t) {
+    tintShown = t.bg + ' / ' + t.fill;
+    $('dock').style.backgroundColor = 'rgba(' + t.bg + ',' + (TV ? '.94' : '.72') + ')';
+    $('p-jam').style.backgroundColor = 'rgba(' + t.bg + ',.55)';
+    // every Home bar (the hero's line, the dock's line, the hero's eq) reads it; CSS fades it between songs
+    $('app').style.setProperty('--tint-fill', 'rgb(' + t.fill + ')');
   }
 
   // ---------- a minute on Home with nothing pressed while music plays: the full-screen player opens ----------
@@ -757,7 +800,7 @@
 
   function prefetch(item) {
     clearTimeout(prefetchTimer);
-    if (!item || !/^(playlist|album|artist|liked)$/.test(item.kind)) return;
+    if (!item || !/^(playlist|album|artist|liked|genre)$/.test(item.kind)) return;
     prefetchTimer = setTimeout(function () { getList(listPath(item)).catch(function () {}); }, PREFETCH_AFTER);
   }
 
@@ -776,7 +819,7 @@
   function openItem(item, opts) {
     opts = opts || {};
     if (item.kind === 'track') { playItem(item); return; }
-    if (item.kind === 'genre') { toast('Genres open in a later version'); return; }
+    if (item.kind === 'genre') { openGenre(item); return; }
     // from one page to another (an artist's album): Back draws the first one again
     if (view === 'detail' && detail.item && !opts.back) {
       stack.push({ view: 'detail', item: detail.item, scroll: $('main').scrollTop, focusKey: focusKey(document.activeElement) });
@@ -965,7 +1008,7 @@
   }
 
   function playItem(item) {
-    if (item.kind === 'genre') { toast('Genres open in a later version'); return; }
+    if (item.kind === 'genre') { openGenre(item); return; }
     toast('Starting ' + item.name);
     post('play?kind=' + encodeURIComponent(item.kind) + '&id=' + encodeURIComponent(item.id || ''));
   }
@@ -1017,6 +1060,27 @@
     for (var s = 0; s < 2; s++) box.appendChild(ghostCards(7));
   }
 
+  // The rows on screen now, the ones below a few per frame once it is up. `still()`, when given,
+  // says whether the page is still the one they are for; `done` runs after the last row.
+  function drawRows(box, sections, still, done) {
+    var rest = sections.slice();
+    rest.splice(0, HOME_FIRST).forEach(function (section) { box.appendChild(row(section.title, section.items)); });
+    (function more() {
+      if (!rest.length) { if (done) done(); return; }
+      afterFrame(function () {
+        if (still && !still()) return;
+        rest.splice(0, HOME_STEP).forEach(function (section) { box.appendChild(row(section.title, section.items)); });
+        more();
+      });
+    })();
+  }
+
+  // Rows about to be dropped stop being watched, like cards (the observer would keep them alive).
+  function forgetRows(box) {
+    if (lazyRows) each(box.querySelectorAll('.section'), function (section) { lazyRows.unobserve(section); });
+    forgetCards(box);
+  }
+
   var homeAskedAt = -1;
   function loadHome() {
     if (homeAskedAt < 0 && window.performance && performance.timing) homeAskedAt = Date.now() - performance.timing.navigationStart;
@@ -1032,16 +1096,7 @@
       sections.forEach(function (section) {
         if (!featured && section.items.length) featured = { item: section.items[0], section: section.title };
       });
-      // the rows on screen now, the ones below it a few per frame once it is up
-      var rest = sections.slice();
-      rest.splice(0, HOME_FIRST).forEach(function (section) { box.appendChild(row(section.title, section.items)); });
-      (function more() {
-        if (!rest.length) { setTimeout(paintAllRows, HOME_PAINT_AFTER); return; }
-        afterFrame(function () {
-          rest.splice(0, HOME_STEP).forEach(function (section) { box.appendChild(row(section.title, section.items)); });
-          more();
-        });
-      })();
+      drawRows(box, sections, null, function () { setTimeout(paintAllRows, HOME_PAINT_AFTER); });
       var built = Date.now() - asked - data;
       renderHero(!playing());
       if (!homeShownOnce) {
@@ -1061,8 +1116,9 @@
             ', dom ready ' + (pt.domContentLoadedEventEnd - pt.navigationStart) + ', home asked ' + homeAskedAt + ' (data ' + data + ', rows ' + built + '), home drawn ' + drawn + ' ms, fonts ' + fonts + net);
         });
       }
-      // the library is read while Home is looked at, so its tab opens at once
+      // the library and the genres are read while Home is looked at, so their tabs open at once
       setTimeout(function () { loadLibrary(); }, 1500);
+      setTimeout(function () { loadGenres(); }, 2500);
       if (!document.activeElement || document.activeElement === document.body) focus($('hero-play'));
     }).catch(function (e) {
       $('sections').innerHTML = '';
@@ -1112,6 +1168,110 @@
     if (found) focus(found, true);
   }
 
+  // ---------- genres: Search's tiles while its box is empty, and a genre's own page ----------
+  // Read in the background after Home (sonorad keeps them, so it answers at once) or when Search
+  // opens first. A tile wears its cover's colour; the colours are remembered, so the next start
+  // draws them before the covers are in.
+  var genresLoaded = false, genresAsk = null;
+  var GENRE_GHOSTS = 10;
+  var tileTints = (function () { try { return JSON.parse(localStorage.getItem('music.tiles') || '{}') || {}; } catch (e) { return {}; } })();
+  var tileSave = null;
+  function loadGenres() {
+    if (genresLoaded || genresAsk) return;
+    var grid = $('genre-grid');
+    grid.innerHTML = '';
+    var ghosts = h('div', { class: 'genre-grid ghosts' });
+    for (var i = 0; i < GENRE_GHOSTS; i++) ghosts.appendChild(h('div', { class: 'genre' }));
+    grid.appendChild(ghosts);
+    genresAsk = api('genres').then(function (list) {
+      genresAsk = null;
+      genresLoaded = true;
+      forgetCards(grid);
+      grid.innerHTML = '';
+      list.forEach(function (item) { grid.appendChild(genreTile(item)); });
+      if (!list.length) grid.appendChild(h('div', { class: 'empty', text: 'No genres to browse right now.' }));
+    }, function (e) {
+      genresAsk = null;
+      grid.innerHTML = '';
+      if (view === 'search') toast('Genres did not load: ' + e.message);
+    });
+  }
+
+  // A Spotify-like tile: the name top left on the cover's colour, the cover tilted in the corner.
+  // It is a `.card` in a grid, so the D-pad, the prefetch and the ambient treat it like one.
+  function genreTile(item) {
+    var art = h('div', { class: 'g-art' });
+    var el = h('button', { class: 'card genre focusable' }, [h('div', { class: 'g-name', text: item.name }), art]);
+    el.__item = item;
+    var known = item.cover && tileTints[item.cover];
+    if (known) el.style.backgroundColor = 'rgb(' + known + ')';
+    el.__paint = function () {
+      if (!item.cover) return;
+      art.style.backgroundImage = cssUrl(item.cover);
+      if (known) return;
+      tintFor(item.cover, function (t) {
+        el.style.backgroundColor = 'rgb(' + t.tile + ')';
+        if (t === GREY) return;
+        tileTints[item.cover] = t.tile;
+        clearTimeout(tileSave);
+        tileSave = setTimeout(function () { try { localStorage.setItem('music.tiles', JSON.stringify(tileTints)); } catch (e) { /* not kept */ } }, 2000);
+      });
+    };
+    if (lazyCovers) lazyCovers.observe(el); else el.__paint();
+    el.addEventListener('click', function () {
+      replay(el, 'pressed');
+      setTimeout(function () { el.classList.remove('pressed'); }, 160);
+      openGenre(item);
+    });
+    return el;
+  }
+
+  var genre = { item: null };
+  // `opts.back` is the Back stack entry the page is drawn again for (from one genre to another).
+  function openGenre(item, opts) {
+    opts = opts || {};
+    if (view === 'genre' && genre.item && !opts.back) {
+      stack.push({ view: 'genre', genre: genre.item, scroll: $('main').scrollTop, focusKey: focusKey(document.activeElement) });
+    }
+    genre.item = item;
+    $('g-title').textContent = item.name;
+    var box = $('g-sections');
+    forgetRows(box);
+    box.innerHTML = '';
+    box.appendChild(ghostCards(7));
+    box.appendChild(ghostCards(7));
+    if (opts.back) $('main').scrollTop = 0; else show('genre', true);
+    // nothing on the page takes the focus until its rows are in: the tab it belongs to holds it
+    var holder = activeTab();
+    if (holder) focus(holder, true);
+    ambient(item.cover);
+    var still = function () { return genre.item === item && view === 'genre'; };
+    getList(listPath(item), opts.back ? Infinity : 0).then(function (page) {
+      if (genre.item !== item) return;
+      if (page.name) $('g-title').textContent = page.name;
+      forgetRows(box);
+      box.innerHTML = '';
+      if (!page.sections.length) { box.appendChild(h('div', { class: 'empty', text: 'Nothing to show here yet.' })); return; }
+      drawRows(box, page.sections, still);
+      if (opts.back) {
+        $('main').scrollTop = opts.back.scroll;
+        focus(genreKey(opts.back.focusKey) || box.querySelector('.card'), true);
+      } else if (!document.activeElement || document.activeElement === holder || document.activeElement === document.body) {
+        focus(box.querySelector('.card'), true);
+      }
+    }).catch(function (e) {
+      if (genre.item !== item) return;
+      box.innerHTML = '';
+      box.appendChild(h('div', { class: 'empty', text: 'Could not load this genre: ' + e.message }));
+    });
+  }
+
+  function genreKey(key) {
+    var found = null;
+    if (key) each(document.querySelectorAll('#g-sections .card'), function (el) { if (!found && focusKey(el) === key) found = el; });
+    return found;
+  }
+
   // ---------- search ----------
   var searchTimer = null;
   var lastQuery = '';
@@ -1125,8 +1285,10 @@
     if (q === lastQuery) return;
     lastQuery = q;
     var box = $('search-results');
+    forgetRows(box);
     box.innerHTML = '';
-    if (!q) return;
+    $('search-genres').classList.toggle('hidden', !!q);
+    if (!q) { loadGenres(); return; }
     box.appendChild(h('div', { class: 'ghosts' }, [ghostTitle(), ghostRows(6, { cls: 'tracklist' })]));
     box.appendChild(ghostCards(6, true));
     box.appendChild(ghostCards(6));
@@ -1762,7 +1924,7 @@
     if (typing) {
       if (k === KEY.LEFT || k === KEY.RIGHT) return;            // the caret moves
       if (k === KEY.ENTER) { e.preventDefault(); active.blur(); var r = document.querySelector('#search-results .focusable'); focus(r || $('search-input')); return; }
-      if (k === KEY.BACK || k === KEY.ESC) { e.preventDefault(); active.blur(); focus(document.querySelector('.tab.active')); return; }
+      if (k === KEY.BACK || k === KEY.ESC) { e.preventDefault(); active.blur(); focus(activeTab()); return; }
     }
 
     if (dirs[k]) { e.preventDefault(); move(dirs[k]); return; }
@@ -1868,6 +2030,27 @@
     }
     function wait(ms) { return function (done) { setTimeout(done, ms); }; }
     function act(fn) { return function (done) { fn(); done(); }; }
+    // Home → Search → Library → Home, each switch timed to the frame it is on screen; `cls` on the body meanwhile
+    function tabRound(cls) {
+      return function (done) {
+        var order = ['search', 'library', 'home'], times = [];
+        if (cls) document.body.classList.add(cls);
+        (function next() {
+          var name = order.shift();
+          if (!name) {
+            if (cls) document.body.classList.remove(cls);
+            out.push((cls || 'glide') + ' ' + times.join(' '));
+            focus($('hero-play'), true);
+            setTimeout(done, 300);
+            return;
+          }
+          var t0 = performance.now();
+          show(name, false);
+          afterFrame(function () { times.push(name + ' ' + Math.round(performance.now() - t0)); });
+          setTimeout(next, 900);
+        })();
+      };
+    }
     var steps = [
       ['', act(function () { if (player.open) closePlayer(); show('home', false); focus($('hero-play'), true); })],
       ['', wait(1200)],
@@ -1883,6 +2066,34 @@
       })],
       ['list-nav', presses(['down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'up', 'up', 'up', 'up'], 220)],
       ['', act(function () { back(); show('home', false); focus($('hero-play'), true); })],
+      ['', wait(800)],
+      // the tab pill sliding: Home → Search → Library → Home
+      ['tabs', tabRound('')],
+      // the same without the pill's slide and the tabs' colour fade, to see what they cost
+      ['tabs-still', tabRound('no-glide')],
+      // Search's genre tiles: moving over them, then one genre's page
+      ['', act(function () { show('search', false); loadGenres(); })],
+      ['', wait(2500)],
+      ['', act(function () {
+        var tiles = document.querySelectorAll('#genre-grid .genre');
+        var r = tiles[0] && tiles[0].getBoundingClientRect();
+        out.push('genres ' + tiles.length + ' tiles, first ' + (r ? Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' ' + tiles[0].style.backgroundColor : 'none'));
+        if (tiles[0]) focus(tiles[0], true);
+      })],
+      ['genre-nav', presses(['right', 'right', 'right', 'down', 'down', 'left', 'left', 'down', 'up', 'up', 'up'], 280)],
+      ['genre-open', function (done) {
+        var el = document.activeElement;
+        if (el && el.__item && el.__item.kind === 'genre') openGenre(el.__item);
+        setTimeout(done, 2500);
+      }],
+      ['', act(function () {
+        var el = document.activeElement;
+        out.push('genre-page "' + $('g-title').textContent + '" ' + document.querySelectorAll('#g-sections .section:not(.skeleton)').length + ' rows, focus ' + (el && el.__item ? el.__item.name : el ? el.className : 'none') + ', tab ' + $('tabs').getAttribute('data-at'));
+        if (view === 'genre') back();
+        out.push('back-to ' + view + ' focus ' + (document.activeElement && document.activeElement.__item ? document.activeElement.__item.name : 'none'));
+        show('home', false);
+        focus($('hero-play'), true);
+      })],
       ['', wait(800)]
     ];
     if (playing()) {
