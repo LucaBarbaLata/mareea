@@ -21,11 +21,15 @@
 //! playing. Queued any earlier, the daemon would crossfade into it whenever the account's own
 //! Spotify settings ask for a crossfade.
 //!
-//! Four things in here are learned from the daemon rather than its documentation. A bare `play`
+//! Five things in here are learned from the daemon rather than its documentation. A bare `play`
 //! starts sound without making the daemon the account's active device, so `activate` goes first.
 //! Becoming active, the daemon takes over whatever the account played last and reports that
 //! before the command that follows lands, so nothing it says counts for a track until it has
 //! acknowledged the command that starts it.
+//! While another device has playback, the daemon goes on reporting that playback as if it were
+//! its own: a song picked on a phone, its progress, its end. None of it is followed, ended,
+//! paused or queued onto until the daemon is the active device again, since the commands that
+//! would answer it reach the phone or take its playback away.
 //! A seek sent while a track is still loading is dropped, so every seek is sent again until a
 //! position report lands near it. And the end of a track arrives as whichever of three things
 //! the daemon feels like: another track, `idle`, or a pause nobody asked for.
@@ -106,6 +110,10 @@ const REFUSALS: u8 = 2;
 const REFUSED: &str = "login failed";
 /// What it prints while it has no sign-in to restore, and also while it is still restoring one.
 const UNPAIRED: &str = "waiting for login";
+/// What it prints when it takes playback and when another device takes it away. Its
+/// `device_changed` message says the same, and whichever comes first counts.
+const BECAME_ACTIVE: &str = "became active device";
+const LEFT_ACTIVE: &str = "no longer active device";
 
 /// Transport control of a Soloist daemon. Dropping it stops the daemon.
 pub struct Engine {
@@ -336,6 +344,9 @@ struct Brain {
     link: Option<Link>,
     /// Whether the daemon is signed in, before which it takes no command.
     signed_in: bool,
+    /// Whether the daemon is the account's active device. Until it is, what it reports is
+    /// another device's playback.
+    active: bool,
     /// Sonora's volume, from 0 to 100.
     volume: u8,
     /// Whether the daemon's volume is held at zero while an opening seek lands, so the start of
@@ -388,6 +399,7 @@ impl Brain {
             events,
             link: None,
             signed_in: false,
+            active: false,
             volume,
             muted: false,
             track: None,
@@ -469,10 +481,16 @@ impl Brain {
         }
         let uri = format!("{TRACK_PREFIX}{id}");
         let adopted = self.adopted.take().map(|(adopted, _)| adopted);
+        // Another device took playback between the daemon going on to this track (or one of
+        // Spotify's apps picking it) and the load that asks for it. Playing it here would take
+        // that playback back, so it waits paused for the listener's own `play`.
+        let left = !self.active && adopted.as_ref() == Some(&uri);
+        let play = play && !left;
         // the daemon went on to this very track from its queue and is playing it already
         let joined =
             play && at <= OPENING && adopted.as_ref() == Some(&uri) && self.heard.uri == uri;
-        let sounding = adopted.is_some() || self.track.as_ref().is_some_and(|track| track.started);
+        let sounding =
+            !left && (adopted.is_some() || self.track.as_ref().is_some_and(|track| track.started));
         let duration = self
             .heard
             .length
@@ -570,7 +588,7 @@ impl Brain {
         if opening || (stale.is_some() && !wanted) {
             self.mute();
         }
-        self.send("activate", json!({}));
+        self.claim();
         if stale.is_some() {
             self.skip(1);
         }
@@ -604,7 +622,7 @@ impl Brain {
         if opening || skips != Some(0) {
             self.mute();
         }
-        self.send("activate", json!({}));
+        self.claim();
         match skips {
             Some(at) => {
                 log::debug!("soloist: skipping {} ahead in the collection", at + 1);
@@ -659,12 +677,14 @@ impl Brain {
 
     /// Puts the track that comes next on the daemon's queue once the current one is in its
     /// last seconds. It waits while the account has queued tracks of its own, which would play
-    /// first, and while the current track's length is not known.
+    /// first, and while the current track's length is not known. Never while another device
+    /// plays, whose queue it would land on.
     fn feed(&mut self) {
         let Some(track) = self.track.as_ref() else {
             return;
         };
-        let due = track.started
+        let due = self.active
+            && track.started
             && track.seek.is_none()
             && track
                 .duration
@@ -752,10 +772,13 @@ impl Brain {
         if let Some((_, since)) = &self.adopted
             && now.duration_since(*since) > patience
         {
-            // Sonora had nothing to play after the track before it
+            // Sonora had nothing to play after the track before it. Once another device has
+            // playback, what plays is not the daemon's to stop.
             log::debug!("soloist: nothing asked for the queued track, stopping it");
             self.adopted = None;
-            self.send("pause", json!({}));
+            if self.active {
+                self.send("pause", json!({}));
+            }
         }
         let Some(track) = self.track.as_mut() else {
             return;
@@ -798,7 +821,10 @@ impl Brain {
             }
             return;
         }
-        let overran = track.playing
+        // The clock says nothing once another device has playback: on 2026-12-01 a phone's song
+        // ran 3 s behind it, and the end this inferred made the daemon take playback.
+        let overran = self.active
+            && track.playing
             && track
                 .duration
                 .is_some_and(|duration| track.live() > duration + OVERRUN);
@@ -876,17 +902,12 @@ impl Brain {
                     self.settle_options();
                 }
             }
-            Event::DeviceChanged { is_active } => {
-                if !is_active {
-                    // what the daemon plays from next is whatever the other device leaves
-                    self.heard.context.clear();
-                    self.upcoming.clear();
-                    self.taken();
-                }
-            }
+            Event::DeviceChanged { is_active } => self.set_active(is_active),
             Event::CommandResult { command } => {
-                if command == "skip_next" {
-                    self.skipping = self.skipping.saturating_sub(1);
+                match command.as_str() {
+                    "skip_next" => self.skipping = self.skipping.saturating_sub(1),
+                    "activate" => self.set_active(true),
+                    _ => {}
                 }
                 self.acknowledged(&command);
             }
@@ -982,7 +1003,12 @@ impl Brain {
             // Something was started on the daemon from one of Spotify's apps. Sonora shows
             // none of it, so it does not get to play, unless the host follows picks. A track
             // the daemon went on to from its queue is Sonora's own, and waits for the load that
-            // asks for it.
+            // asks for it. While another device has playback, what plays is that device's:
+            // neither followed nor stopped. A pick reported before the daemon says it took
+            // playback is looked at again once it does (`set_active`).
+            if !self.active {
+                return;
+            }
             if self.adopted.is_none() && self.heard.status == Status::Playing && !self.offer_pick()
             {
                 self.send("pause", json!({}));
@@ -1244,12 +1270,47 @@ impl Brain {
         } else if line.contains(UNPAIRED) && paired_account().is_none() {
             log::warn!("soloist: the daemon has no sign-in left and has to be paired again");
             self.refuse();
+        } else if line.contains(BECAME_ACTIVE) {
+            self.set_active(true);
+        } else if line.contains(LEFT_ACTIVE) {
+            self.set_active(false);
+        }
+    }
+
+    /// Notes whether the daemon is the account's active device, from its message, its printed
+    /// line or its answer to `activate`, whichever comes first. Taking playback, it gets its
+    /// options put right and what it already reports is looked at again, as a pick from one of
+    /// Spotify's apps can come in before it says it took playback. Losing it, the wanted track
+    /// is parked (`taken`).
+    fn set_active(&mut self, on: bool) {
+        if std::mem::replace(&mut self.active, on) == on {
+            return;
+        }
+        log::debug!(
+            "soloist: the daemon {} the active device",
+            match on {
+                true => "is now",
+                false => "is no longer",
+            }
+        );
+        match on {
+            true => {
+                self.settle_options();
+                self.observe(false);
+            }
+            false => {
+                // what the daemon plays from next is whatever the other device leaves
+                self.heard.context.clear();
+                self.upcoming.clear();
+                self.taken();
+            }
         }
     }
 
     fn gone(&mut self, end: End) {
         self.link = None;
         self.signed_in = false;
+        self.active = false;
         crate::set_signed_in(false);
         self.muted = false;
         self.next = None;
@@ -1325,11 +1386,25 @@ impl Brain {
     }
 
     /// The daemon restores the account's shuffle and repeat, either of which would have it play
-    /// something other than the one track it is given.
+    /// something other than the one track it is given. While another device plays, the options
+    /// it reports are that device's, so they are left alone until the daemon takes playback.
     fn settle_options(&mut self) {
+        if self.active {
+            self.send_options();
+        }
+    }
+
+    fn send_options(&self) {
         self.send("set_shuffle", json!({ "enabled": false }));
         self.send("set_repeat_track", json!({ "enabled": false }));
         self.send("set_repeat_context", json!({ "enabled": false }));
+    }
+
+    /// Makes the daemon the account's active device, with its options put right ahead of the
+    /// command that starts a track. A bare `play` starts sound without making it active.
+    fn claim(&mut self) {
+        self.send("activate", json!({}));
+        self.send_options();
     }
 
     /// Puts the daemon's volume back when one of Spotify's apps moved it. Sonora's own volume
