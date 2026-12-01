@@ -1015,7 +1015,17 @@ impl Brain {
             }
             return;
         };
-        if !track.sent || !track.accepted {
+        if !track.sent {
+            // Parked here (loaded paused, or kept when another device took playback), and the
+            // daemon, the active device, plays anyway: one of Spotify's apps resumed it or played
+            // on it. Nothing was reported of it, and the host showed paused while it played
+            // (sonorad's dock after a Play from the phone, 2026-11-27).
+            if self.active && self.heard.status == Status::Playing {
+                self.resumed();
+            }
+            return;
+        }
+        if !track.accepted {
             return;
         }
         let same = self.heard.uri == track.uri;
@@ -1197,6 +1207,43 @@ impl Brain {
         self.after = None;
         self.adopted = Some((self.heard.uri.clone(), Instant::now()));
         self.report(PlaybackEvent::SteppedBack { id: Some(track.id) });
+    }
+
+    /// Takes up what the daemon plays while the wanted track waits parked: the very track is
+    /// reported playing from where the daemon is, another one is a pick, followed or stopped as
+    /// any pick from idle.
+    fn resumed(&mut self) {
+        let Some(track) = self.track.as_mut() else {
+            return;
+        };
+        if self.heard.uri != track.uri {
+            log::debug!("soloist: one of Spotify's apps played another track on the parked one");
+            self.track = None;
+            self.next = None;
+            self.after = None;
+            self.unmute();
+            if !self.offer_pick() {
+                self.send("pause", json!({}));
+            }
+            return;
+        }
+        log::debug!("soloist: one of Spotify's apps resumed the parked track");
+        track.parked = false;
+        track.held = false;
+        track.sent = true;
+        track.accepted = true;
+        track.started = true;
+        track.playing = true;
+        track.entering = false;
+        track.seek = None;
+        track.place(self.heard.position);
+        let (id, at) = (Some(track.id.clone()), self.heard.position);
+        let unknown = track.duration.is_none();
+        self.report(PlaybackEvent::Playing { id, at });
+        if unknown {
+            // only the whole picture is sure to carry the track's length
+            self.send("get_state", json!({}));
+        }
     }
 
     /// Offers the track the daemon plays to the host that follows picks, and keeps it playing
