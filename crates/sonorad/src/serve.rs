@@ -121,6 +121,14 @@ const LOCAL_GRACE: Duration = Duration::from_secs(4);
 const REMOTE_READ: Duration = Duration::from_secs(3);
 /// How many of another device's upcoming songs the queue panel lists.
 const REMOTE_QUEUE: usize = 40;
+/// The waits before a Spotify Connect start that failed is tried again. Right after a restart or
+/// a wake from standby the network can be gone a while (2026-12-01: resets for ~40 s).
+const START_RETRIES: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
 
 fn ms(duration: Duration) -> u64 {
     duration.as_millis() as u64
@@ -682,6 +690,8 @@ struct App {
     genre_pages: Mutex<HashMap<String, GenrePage>>,
     /// Counts the Music app's comings and goings, so a close waits for the latest one.
     ui_turn: AtomicU64,
+    /// Counts Spotify Connect starts, so a start tried again gives way to a later one.
+    start_turn: AtomicU64,
     link: Option<Arc<Connect>>,
     /// The TV's own volume, which Spotify Connect and the UI move when it is there.
     tv_volume: Option<TvVolume>,
@@ -1632,7 +1642,7 @@ impl App {
         }
     }
 
-    async fn remote(&self, command: Command) {
+    async fn remote(self: &Arc<Self>, command: Command) {
         log::info!("connect: {}", command_name(&command));
         match command {
             Command::Play => {
@@ -1670,15 +1680,11 @@ impl App {
                 Err(error) => log::warn!("connect: cannot queue {id}: {error:#}"),
             },
             Command::Start(start) => {
+                let turn = self.start_turn.fetch_add(1, Ordering::AcqRel) + 1;
                 if let Err(error) = self.remote_start(start.clone()).await {
-                    // seen right after a restart: none of the tracks could be read; once more later
-                    log::warn!(
-                        "connect: cannot start what was asked ({error:#}), trying again in 2 s"
-                    );
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    if let Err(error) = self.remote_start(start).await {
-                        log::warn!("connect: cannot start what was asked: {error:#}");
-                    }
+                    // seen right after a restart: none of the tracks could be read
+                    log::warn!("connect: cannot start what was asked ({error:#}), trying again");
+                    tokio::spawn(self.clone().start_again(start, turn));
                 }
             }
             Command::SetQueue { upcoming } => {
@@ -1703,6 +1709,32 @@ impl App {
                 let mut inner = self.lock();
                 inner.claimed = false;
                 self.publish(&inner);
+            }
+        }
+    }
+
+    /// Tries a Spotify Connect start that failed again after each of `START_RETRIES`, off the
+    /// Connect loop, so the phone's other commands are not held up. It gives up once a later start
+    /// came, a play started here, or another device plays, which it would otherwise take over.
+    async fn start_again(self: Arc<Self>, start: Start, turn: u64) {
+        let asked = Instant::now();
+        for (attempt, wait) in START_RETRIES.iter().enumerate() {
+            tokio::time::sleep(*wait).await;
+            let superseded = self.start_turn.load(Ordering::Acquire) != turn || {
+                let inner = self.lock();
+                inner.remote.is_some() || inner.local_at.is_some_and(|at| at > asked)
+            };
+            if superseded {
+                return log::info!("connect: a start not tried again, something else plays now");
+            }
+            match self.remote_start(start.clone()).await {
+                Ok(()) => {
+                    return log::info!("connect: started what was asked on try {}", attempt + 2);
+                }
+                Err(error) => log::warn!(
+                    "connect: cannot start what was asked on try {}: {error:#}",
+                    attempt + 2
+                ),
             }
         }
     }
@@ -2186,6 +2218,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         genres: Mutex::new(None),
         genre_pages: Mutex::new(HashMap::new()),
         ui_turn: AtomicU64::new(0),
+        start_turn: AtomicU64::new(0),
         link: session.api.connect(),
         tv_volume,
         device_name: std::env::var("SONORAD_NAME").unwrap_or_else(|_| DEVICE_NAME.to_owned()),
