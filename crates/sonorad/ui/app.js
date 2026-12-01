@@ -351,6 +351,9 @@
   function playing() { return !!(status && status.track && status.state !== 'idle'); }
   function running() { return !!(status && (status.state === 'playing' || status.state === 'loading')); }
   function currentId() { return status && status.track ? status.track.id : null; }
+  // Another of the account's devices (a phone) plays: the status is its playback, and the server
+  // sends the controls there. `{ device, kind }`, or null while the TV shows its own playback.
+  function remote() { return status && status.remote ? status.remote : null; }
 
   function position() {
     if (!status) return 0;
@@ -380,6 +383,7 @@
     renderHero(changed);
     updateDock();
     renderPlayer(changed);
+    renderWhere();
     var now = id + ':' + playing();
     if (now !== nowKey) { nowKey = now; markNow(); }
     if (changed && id) loadLyrics(id);
@@ -580,7 +584,9 @@
     if (playing()) {
       var t = status.track;
       cls += ' playing' + (running() ? '' : ' paused');
-      setText($('hero-kicker'), running() ? 'Now playing' : 'Paused');
+      setText($('hero-kicker'), remote()
+        ? (running() ? 'Playing on ' : 'Paused on ') + remote().device
+        : running() ? 'Now playing' : 'Paused');
       setText($('hero-title'), t.name);
       setText($('hero-artist'), t.artists);
       setText($('hero-album'), t.album);
@@ -632,7 +638,7 @@
     if (!playing()) return;
     var t = status.track;
     setText($('dock-title'), t.name);
-    setText($('dock-artist'), t.artists);
+    setText($('dock-artist'), remote() ? t.artists + ' · on ' + remote().device : t.artists);
     var dockArt = $('dock-art');
     if (dockArt.__cover !== t.cover) { dockArt.__cover = t.cover; dockArt.style.backgroundImage = cssUrl(sized(t.cover, 'medium')); }
     setIcon($('dock-toggle-icon'), running() ? 'pause-solid' : 'play-solid');
@@ -1456,6 +1462,17 @@
 
   // ---------- Spotify Jam: the people listening along, shown in the player's corner ----------
   var JAM_FACES = 6;
+  // ---------- another device plays: its name in the player's top left corner and over the queue ----------
+  var DEVICE_ICONS = { phone: 'device-phone', tablet: 'device-phone', tv: 'device-tv', speaker: 'device-speaker' };
+  function renderWhere() {
+    var r = playing() ? remote() : null;
+    player.el.classList.toggle('remote', !!r);
+    setText($('q-head'), r ? 'Up next on ' + r.device : 'Up next');
+    if (!r) return;
+    setText($('p-where-name'), (running() ? 'Playing on ' : 'Paused on ') + r.device);
+    setIcon($('p-where-icon'), DEVICE_ICONS[r.kind] || 'device-other');
+  }
+
   var JAM_TINTS = ['#5e5ce6', '#ff9f0a', '#30d158', '#ff375f', '#64d2ff', '#bf5af2'];
   var jamKey = null;
   var jamFaces = 0;     // how many faces were shown, so only new ones animate
@@ -1837,7 +1854,8 @@
     var box = $('p-lines');
     var plain = box.classList.contains('plain');
     if (!lyr.lines.length && !plain) return;
-    var pos = position() - LAG;
+    // LAG is the TV's own way to its speakers; a song another device plays is heard there
+    var pos = position() - (remote() ? 0 : LAG);
     if (plain) {
       var over = box.scrollHeight - 700;
       if (over > 0 && status.duration_ms) box.style.transform = 'translateY(' + (180 - over * Math.min(1, pos / status.duration_ms)) + 'px)';
@@ -2227,7 +2245,8 @@
   function queueSong(t, next) {
     closeMenu();
     post('queue/add?id=' + encodeURIComponent(t.id) + (next ? '&next=true' : '')).then(function (s) {
-      if (s) toast(next ? 'Playing next: ' + t.name : 'Added to queue: ' + t.name);
+      if (s) toast(s.remote ? 'Added to the queue on ' + s.remote.device + ': ' + t.name
+        : next ? 'Playing next: ' + t.name : 'Added to queue: ' + t.name);
       if (s && player.queueOn) loadQueue();
     });
   }

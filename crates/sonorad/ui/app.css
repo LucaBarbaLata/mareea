@@ -645,6 +645,18 @@ body.no-glide .tab-glider, body.no-glide .tab { transition: none !important; }
 .p-jam-title { font-size: 21px; font-weight: 700; }
 .p-jam-sub { margin-top: 2px; max-width: 520px; font-size: 18px; color: rgba(245, 245, 247, .72); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+/* another device plays: its name in a quiet pill at the player's top left. Up all the time, so plain
+   translucent white rather than frosted (the TV keeps backdrop-filters for small things up for seconds) */
+.p-where {
+  position: absolute; left: 72px; top: 52px; display: flex; align-items: center; height: 56px; padding: 0 26px 0 20px;
+  border-radius: 999px; background: rgba(255, 255, 255, .1); border: 1px solid rgba(255, 255, 255, .16);
+  font-size: 21px; font-weight: 600; color: rgba(245, 245, 247, .85); white-space: nowrap; pointer-events: none;
+  opacity: 0; transform: translateY(-12px); transition: opacity .5s var(--ease), transform .6s var(--ease);
+}
+.p-where .icon { width: 24px; height: 24px; margin-right: 12px; }
+.player.remote .p-where { opacity: 1; transform: none; }
+.player.night .p-where { opacity: 0; }
+
 /* someone joined or left the Jam: a card at the top right, below "Up next" while that shows */
 .jamnote {
   position: absolute; top: 44px; right: 56px; z-index: 9; width: 520px; height: 104px; pointer-events: none;

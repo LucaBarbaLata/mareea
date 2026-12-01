@@ -21,7 +21,9 @@
 //! POST /api/ui?shown=true|false  the TV's Music app came on screen or left it (closed after 30 s away)
 //! GET  /ws  -> status JSON on connect and on every change, or {"perf":{..}} to start a bench
 //! Spotify Connect: the TV shows up on the account's device list as $SONORAD_NAME
-//! (default "LG webOS TV OLED55A13LA").
+//! (default "LG webOS TV OLED55A13LA"). While another of the account's devices plays (a phone),
+//! the status is that playback (`remote` names the device), and pause, resume, toggle, next,
+//! prev, seek, shuffle, repeat and queue/add steer that device instead of this one.
 //! Anything else is served from $SONORAD_UI (default ./ui).
 
 use std::collections::{HashMap, HashSet};
@@ -37,8 +39,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use music::connect::{
-    Collection, Command, Connect, Device, Event, Jam, Naming, QueuedTrack, Repeat as RemoteRepeat,
-    Request, Roster, Snapshot, Start,
+    Collection, Command, Connect, Device, DeviceKind, Event, Jam, Naming, QueuedTrack,
+    Repeat as RemoteRepeat, Request, Roster, Snapshot, Start,
 };
 use music::equalizer::{Curve, EqualizerWriter};
 use music::{
@@ -111,6 +113,14 @@ const ARTIST_TOP: usize = 5;
 /// How many songs the catalogue is told an artist page already ranks: as many as it ranks itself,
 /// so it reads no releases for more.
 const ARTIST_KNOWN: usize = 30;
+/// How long after a play started here the device list may still say another device plays:
+/// Spotify takes a moment to move playback, and a report from before would show the phone's song
+/// again.
+const LOCAL_GRACE: Duration = Duration::from_secs(4);
+/// How long the song another device plays may take to read. The Spotify Connect loop waits on it.
+const REMOTE_READ: Duration = Duration::from_secs(3);
+/// How many of another device's upcoming songs the queue panel lists.
+const REMOTE_QUEUE: usize = 40;
 
 fn ms(duration: Duration) -> u64 {
     duration.as_millis() as u64
@@ -524,6 +534,63 @@ struct Status {
     /// Which change this is: every publish counts one up, from the start time in ms, so a UI can
     /// drop a status older than one it drew (a POST's answer coming in after the socket's news).
     seq: u64,
+    /// Set while another of the account's devices (a phone) plays: the rest of the status is then
+    /// that device's playback, which the transport endpoints steer.
+    remote: Option<RemoteDto>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct RemoteDto {
+    /// The device's name on the account's device list.
+    device: String,
+    /// phone | computer | tablet | speaker | tv | console | car | other
+    kind: &'static str,
+}
+
+/// Playback on another of the account's devices, shown here as if it played here and steered from
+/// here (Luca, 2026-12-01: the TV shows what the phone plays, and its controls steer the phone).
+struct Remote {
+    device: Device,
+    state: Arc<Snapshot>,
+    /// The song playing there and the one after it, as read from Spotify.
+    track: Option<Track>,
+    next: Option<Track>,
+    liked: bool,
+}
+
+impl Remote {
+    fn track_id(&self) -> Option<&str> {
+        self.track.as_ref().and_then(|t| t.id.as_deref())
+    }
+
+    /// Writes this playback over `status`. A song that could not be read leaves the status as it
+    /// was, since there would be nothing to draw.
+    fn show(&self, status: &mut Status) {
+        let Some(track) = &self.track else {
+            return;
+        };
+        let state = &self.state;
+        status.state = match state.playing {
+            true => "playing",
+            false => "paused",
+        };
+        status.track = Some(dto(track));
+        status.position_ms = ms(state.live_position());
+        status.duration_ms = match state.duration.is_zero() {
+            true => ms(track.duration),
+            false => ms(state.duration),
+        };
+        status.index = state.index.unwrap_or(0);
+        status.queue_len = state.upcoming.len() + 1;
+        status.shuffle = state.shuffle.unwrap_or(false);
+        status.repeat = Repeat::from_remote(state.repeat.unwrap_or_default()).as_str();
+        status.liked = self.liked;
+        status.next = self.next.as_ref().map(dto);
+        status.remote = Some(RemoteDto {
+            device: self.device.name.clone(),
+            kind: kind_name(self.device.kind),
+        });
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -573,6 +640,10 @@ struct Inner {
     /// Whether this device holds playback on the account, so its state is reported.
     claimed: bool,
     status: Status,
+    /// Another device's playback, shown instead of this one's while it lasts.
+    remote: Option<Remote>,
+    /// When a play was last started here, so a device list from before it is not shown.
+    local_at: Option<Instant>,
 }
 
 /// A track list the UI was shown and when it was last read, or a read of it started.
@@ -712,9 +783,155 @@ impl App {
         self.stamped(&inner)
     }
 
-    /// The account's other devices, kept for the debug endpoint (Soloist's id).
-    fn on_roster(&self, roster: Roster) {
+    /// The account's other devices, kept for the debug endpoint (Soloist's id), and the playback
+    /// on one of them, which the UI shows while it lasts. Soloist is named like this device, and
+    /// its playback is the TV's own. A device starting to play, or playing another album or
+    /// playlist, opens the full-screen player on a UI that is on screen.
+    async fn on_roster(self: &Arc<Self>, roster: Roster) {
         *locked(&self.roster_devices) = roster.devices;
+        let elsewhere = roster
+            .elsewhere
+            .filter(|elsewhere| elsewhere.device.name != self.device_name);
+        let Some(elsewhere) = elsewhere else {
+            let mut inner = self.lock();
+            if let Some(gone) = inner.remote.take() {
+                log::info!("connect: {} no longer plays", gone.device.name);
+                self.publish(&inner);
+            }
+            return;
+        };
+        let recent = |inner: &Inner| inner.local_at.is_some_and(|at| at.elapsed() < LOCAL_GRACE);
+        let (track, next) = {
+            let inner = self.lock();
+            if recent(&inner) {
+                return log::debug!(
+                    "connect: {} plays, as reported before the play here",
+                    elsewhere.device.name
+                );
+            }
+            // the songs read for the last report, by id
+            let known = |id: Option<&str>| {
+                let remote = inner.remote.as_ref()?;
+                [remote.track.as_ref(), remote.next.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .find(|t| t.id.is_some() && t.id.as_deref() == id)
+                    .cloned()
+            };
+            let state = &elsewhere.state;
+            let track_id = state.track.as_ref().map(|t| t.id.clone());
+            let next_id = state.upcoming.first().map(|t| t.id.clone());
+            (
+                (track_id.clone(), known(track_id.as_deref())),
+                (next_id.clone(), known(next_id.as_deref())),
+            )
+        };
+        let track = match track {
+            (_, Some(known)) => Some(known),
+            (Some(id), None) => self.read_remote(&id).await,
+            (None, None) => None,
+        };
+        let next = match next {
+            (_, Some(known)) => Some(known),
+            (Some(id), None) => self.read_remote(&id).await,
+            (None, None) => None,
+        };
+        let mut inner = self.lock();
+        if recent(&inner) {
+            return; // a play here started while the songs were read
+        }
+        let before = inner.remote.take();
+        if before.as_ref().map(|b| &b.device.id) != Some(&elsewhere.device.id) {
+            log::info!("connect: {} plays, shown here", elsewhere.device.name);
+        }
+        let state = &elsewhere.state;
+        let opens = state.playing
+            && track.is_some()
+            && before.as_ref().is_none_or(|before| {
+                !before.state.playing || before.state.context != state.context
+            });
+        let liked = track
+            .as_ref()
+            .and_then(|t| t.id.as_ref())
+            .is_some_and(|id| locked(&self.saved).contains(id));
+        inner.remote = Some(Remote {
+            device: elsewhere.device,
+            state: elsewhere.state,
+            track,
+            next,
+            liked,
+        });
+        self.publish(&inner);
+        drop(inner);
+        if opens {
+            self.show_player();
+        }
+    }
+
+    /// A song another device plays, from the queue, a kept list or Spotify, or `None` when it
+    /// cannot be read in `REMOTE_READ`.
+    async fn read_remote(&self, id: &str) -> Option<Track> {
+        match tokio::time::timeout(REMOTE_READ, self.find_track(id)).await {
+            Ok(Ok(track)) => Some(track),
+            Ok(Err(error)) => {
+                log::warn!("connect: cannot read {id}, which plays elsewhere: {error:#}");
+                None
+            }
+            Err(_) => {
+                log::warn!("connect: reading {id}, which plays elsewhere, took too long");
+                None
+            }
+        }
+    }
+
+    /// Sends `command` to the device that plays elsewhere and shows what it asks at once, until
+    /// that device's next report. Says whether there was one to send it to; without one the
+    /// caller acts here.
+    fn steer(&self, command: Command) -> bool {
+        let Some(link) = &self.link else {
+            return false;
+        };
+        let mut inner = self.lock();
+        let Some(remote) = inner.remote.as_mut().filter(|r| r.track.is_some()) else {
+            return false;
+        };
+        log::info!(
+            "connect: asking {} to {}",
+            remote.device.name,
+            command_name(&command)
+        );
+        let held = Arc::make_mut(&mut remote.state);
+        match &command {
+            Command::Play | Command::Pause => {
+                held.position = held.live_position();
+                held.stamp = Some(SystemTime::now());
+                held.playing = matches!(command, Command::Play);
+            }
+            Command::Seek(at) => {
+                held.position = *at;
+                held.stamp = Some(SystemTime::now());
+            }
+            Command::Shuffle(on) => held.shuffle = Some(*on),
+            Command::Repeat(mode) => held.repeat = Some(*mode),
+            _ => {}
+        }
+        link.send(Request::Control(remote.device.id.clone(), command));
+        self.publish(&inner);
+        true
+    }
+
+    /// The name of the device that plays elsewhere, while one is shown.
+    fn remote_name(&self) -> Option<String> {
+        let inner = self.lock();
+        let remote = inner.remote.as_ref().filter(|r| r.track.is_some())?;
+        Some(remote.device.name.clone())
+    }
+
+    /// Marks a play started here: the playback shown from elsewhere goes, and reports of it from
+    /// before the play are not shown again (`LOCAL_GRACE`).
+    fn play_here(inner: &mut Inner) {
+        inner.remote = None;
+        inner.local_at = Some(Instant::now());
     }
 
     /// With Soloist, the volume a phone sets on it (`soloist::follow_volume`, in percent, ramp
@@ -833,6 +1050,7 @@ impl App {
         inner.queue = list;
         inner.context = context;
         inner.claimed = true;
+        Self::play_here(&mut inner);
         if inner.shuffle {
             let from = inner.index + 1;
             fastrand::shuffle(&mut inner.queue[from..]);
@@ -1392,12 +1610,24 @@ impl App {
                     }
                 }
                 let mut inner = self.lock();
-                if inner.status.track.as_ref().map(|t| t.id.as_str()) == Some(track.as_str()) {
+                let here =
+                    inner.status.track.as_ref().map(|t| t.id.as_str()) == Some(track.as_str());
+                if here {
                     inner.status.liked = liked;
+                }
+                let remote = inner
+                    .remote
+                    .as_mut()
+                    .filter(|r| r.track_id() == Some(track.as_str()));
+                let elsewhere = remote.is_some();
+                if let Some(remote) = remote {
+                    remote.liked = liked;
+                }
+                if here || elsewhere {
                     self.publish(&inner);
                 }
             }
-            Event::Roster(roster) => self.on_roster(roster),
+            Event::Roster(roster) => self.on_roster(roster).await,
             _ => {}
         }
     }
@@ -1547,6 +1777,7 @@ impl App {
         inner.queued = 0;
         inner.context = context;
         inner.claimed = true;
+        Self::play_here(&mut inner);
         if let Some(shuffle) = state.shuffle {
             inner.shuffle = shuffle;
             inner.status.shuffle = shuffle;
@@ -1781,6 +2012,9 @@ impl App {
 fn view(inner: &Inner) -> Status {
     let mut status = inner.status.clone();
     status.next = upcoming(inner).map(dto);
+    if let Some(remote) = &inner.remote {
+        remote.show(&mut status);
+    }
     status
 }
 
@@ -1846,6 +2080,20 @@ fn snapshot(inner: &Inner) -> Option<Snapshot> {
         repeat: Some(inner.repeat.remote()),
         stamp: Some(SystemTime::now()),
     })
+}
+
+/// What the UI calls a kind of device, to pick its icon.
+fn kind_name(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Computer => "computer",
+        DeviceKind::Phone => "phone",
+        DeviceKind::Tablet => "tablet",
+        DeviceKind::Speaker => "speaker",
+        DeviceKind::Tv => "tv",
+        DeviceKind::Console => "console",
+        DeviceKind::Car => "car",
+        DeviceKind::Other => "other",
+    }
 }
 
 fn command_name(command: &Command) -> &'static str {
@@ -1925,6 +2173,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
                 repeat: Repeat::Off.as_str(),
                 ..Status::default()
             },
+            remote: None,
+            local_at: None,
         }),
         saved: Mutex::new(HashSet::new()),
         lyric_sources: lyric_sources(),
@@ -2230,13 +2480,15 @@ async fn get_lyrics(
 ) -> ApiResult<LyricsDto> {
     let track = {
         let inner = app.lock();
+        let remote = inner.remote.as_ref().and_then(|r| r.track.as_ref());
         match params.id {
             Some(id) => inner
                 .queue
                 .iter()
+                .chain(remote)
                 .find(|t| t.id.as_deref() == Some(id.as_str()))
                 .cloned(),
-            None => inner.queue.get(inner.index).cloned(),
+            None => remote.or_else(|| inner.queue.get(inner.index)).cloned(),
         }
     };
     let Some(track) = track else {
@@ -2334,31 +2586,48 @@ async fn play(State(app): AppState, Query(query): Query<PlayQuery>) -> ApiResult
     Ok(Json(app.status()))
 }
 
+// The transport endpoints steer the device that plays elsewhere while one is shown (`App::steer`).
+
 async fn pause(State(app): AppState) -> ApiResult<Status> {
-    app.player.pause();
+    if !app.steer(Command::Pause) {
+        app.player.pause();
+    }
     Ok(Json(app.status()))
 }
 
 async fn resume(State(app): AppState) -> ApiResult<Status> {
-    app.player.play();
+    if !app.steer(Command::Play) {
+        app.player.play();
+    }
     Ok(Json(app.status()))
 }
 
 async fn toggle(State(app): AppState) -> ApiResult<Status> {
-    match app.status().state {
-        "playing" | "loading" => app.player.pause(),
-        _ => app.player.play(),
+    let playing = matches!(app.status().state, "playing" | "loading");
+    let command = match playing {
+        true => Command::Pause,
+        false => Command::Play,
+    };
+    if !app.steer(command) {
+        match playing {
+            true => app.player.pause(),
+            false => app.player.play(),
+        }
     }
     Ok(Json(app.status()))
 }
 
 async fn next(State(app): AppState) -> ApiResult<Status> {
-    app.step(true)?;
+    if !app.steer(Command::Next) {
+        app.step(true)?;
+    }
     Ok(Json(app.status()))
 }
 
 async fn prev(State(app): AppState) -> ApiResult<Status> {
-    app.step(false)?;
+    if !app.steer(Command::Previous) {
+        app.step(false)?;
+    }
     Ok(Json(app.status()))
 }
 
@@ -2368,7 +2637,10 @@ struct SeekQuery {
 }
 
 async fn seek(State(app): AppState, Query(query): Query<SeekQuery>) -> ApiResult<Status> {
-    app.player.seek(Duration::from_millis(query.ms));
+    let to = Duration::from_millis(query.ms);
+    if !app.steer(Command::Seek(to)) {
+        app.player.seek(to);
+    }
     Ok(Json(app.status()))
 }
 
@@ -2387,7 +2659,9 @@ struct ShuffleQuery {
 }
 
 async fn shuffle(State(app): AppState, Query(query): Query<ShuffleQuery>) -> ApiResult<Status> {
-    app.set_shuffle(query.on);
+    if !app.steer(Command::Shuffle(query.on)) {
+        app.set_shuffle(query.on);
+    }
     Ok(Json(app.status()))
 }
 
@@ -2403,7 +2677,9 @@ async fn repeat(State(app): AppState, Query(query): Query<RepeatQuery>) -> ApiRe
         "one" => Repeat::One,
         other => return Err(anyhow!("unknown repeat mode `{other}`").into()),
     };
-    app.set_repeat(mode);
+    if !app.steer(Command::Repeat(mode.remote())) {
+        app.set_repeat(mode);
+    }
     Ok(Json(app.status()))
 }
 
@@ -2434,8 +2710,19 @@ async fn like(State(app): AppState, Query(query): Query<LikeQuery>) -> ApiResult
         }
     }
     let mut inner = app.lock();
-    if inner.status.track.as_ref().map(|t| t.id.as_str()) == Some(id.as_str()) {
+    let here = inner.status.track.as_ref().map(|t| t.id.as_str()) == Some(id.as_str());
+    if here {
         inner.status.liked = query.saved;
+    }
+    let remote = inner
+        .remote
+        .as_mut()
+        .filter(|r| r.track_id() == Some(id.as_str()));
+    let elsewhere = remote.is_some();
+    if let Some(remote) = remote {
+        remote.liked = query.saved;
+    }
+    if here || elsewhere {
         app.publish(&inner);
     }
     Ok(Json(app.stamped(&inner)))
@@ -2448,8 +2735,16 @@ struct QueueAddQuery {
     next: Option<bool>,
 }
 
-/// A song into the queue; with nothing queued at all it simply plays.
+/// A song into the queue; with nothing queued at all it simply plays. While another device plays,
+/// it goes into that device's queue, where a song queued by hand plays next anyway.
 async fn queue_add(State(app): AppState, Query(query): Query<QueueAddQuery>) -> ApiResult<Status> {
+    let enqueue = Command::Enqueue {
+        id: query.id.clone(),
+        added_by: None,
+    };
+    if app.steer(enqueue) {
+        return Ok(Json(app.status()));
+    }
     let track = app.find_track(&query.id).await?;
     let empty = app.lock().queue.is_empty();
     match empty {
@@ -2635,6 +2930,33 @@ struct QueueParams {
 }
 
 async fn queue(State(app): AppState, Query(params): Query<QueueParams>) -> ApiResult<QueueDto> {
+    let limit = params.limit.unwrap_or(100);
+    let elsewhere = {
+        let inner = app.lock();
+        inner
+            .remote
+            .as_ref()
+            .filter(|r| r.track.is_some())
+            .map(|r| (r.track.clone(), r.state.upcoming.clone()))
+    };
+    if let Some((track, upcoming)) = elsewhere {
+        // the song that plays there, then what it plays next as far as the songs can be read
+        let ids = upcoming
+            .iter()
+            .take(limit.min(REMOTE_QUEUE).saturating_sub(1))
+            .map(|t| t.id.clone())
+            .collect();
+        let tracks: Vec<TrackDto> = track
+            .into_iter()
+            .chain(app.resolve(ids).await)
+            .map(|t| dto(&t))
+            .collect();
+        return Ok(Json(QueueDto {
+            offset: 0,
+            total: upcoming.len() + 1,
+            tracks,
+        }));
+    }
     let inner = app.lock();
     let offset = inner.index.min(inner.queue.len());
     let end = (offset + params.limit.unwrap_or(100)).min(inner.queue.len());
@@ -2651,6 +2973,9 @@ struct JumpQuery {
 }
 
 async fn jump(State(app): AppState, Query(query): Query<JumpQuery>) -> ApiResult<Status> {
+    if let Some(name) = app.remote_name() {
+        return Err(anyhow!("Pick songs from the queue on {name}").into());
+    }
     app.jump(query.index)?;
     Ok(Json(app.status()))
 }
