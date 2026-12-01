@@ -630,8 +630,8 @@ body.no-glide .tab-glider, body.no-glide .tab { transition: none !important; }
   -webkit-backdrop-filter: blur(30px) saturate(1.7); backdrop-filter: blur(30px) saturate(1.7);
 }
 .player.jam .p-jam { opacity: 1; transform: none; }
-.player.night .p-jam { bottom: 356px; }
-.player.night.jam .p-jam { opacity: .7; }
+/* no Jam pill in night mode (Luca, 2026-11-27: "pastila de jam nu trebuie sa fie in night mode") */
+.player.night.jam .p-jam { opacity: 0; }
 .p-jam-faces { display: flex; align-items: center; margin-right: 18px; }
 .p-face {
   position: relative; flex: none; width: 56px; height: 56px; border-radius: 50%; overflow: hidden;
@@ -669,7 +669,7 @@ body.upnext-on .jamnote { top: 200px; }
 .jn-face { width: 68px; height: 68px; margin-right: 20px; font-size: 28px; box-shadow: 0 8px 20px rgba(0, 0, 0, .35); }
 .jn-name { font-size: 27px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .jn-what { margin-top: 3px; font-size: 20px; color: rgba(245, 245, 247, .72); }
-body.player-night .jamnote.show { opacity: .55; }
+body.player-night .jamnote.show { opacity: 0; }
 
 /* "Up next": the next track at the top right in the last seconds of a track */
 .upnext {
@@ -683,7 +683,8 @@ body.player-night .jamnote.show { opacity: .55; }
 .un-kicker { font-size: 18px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: rgba(245, 245, 247, .7); }
 .un-title { margin-top: 6px; font-size: 31px; font-weight: 700; letter-spacing: -.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .un-artist { margin-top: 3px; font-size: 23px; color: rgba(245, 245, 247, .72); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-body.player-night .upnext.show { opacity: .55; }
+body.player-night .upnext.show { opacity: .12; }
+body.player-night.player-active .upnext.show { opacity: .55; }
 
 /* ---------- night mode (player): the screen dims to a small cover, the title and, on a key press, the controls ----------
    No lyrics. The cover (580 px at 230,196, scaled from its top centre) lands as 260 px at 72 from the left and bottom;
@@ -707,6 +708,12 @@ body.player-night #ambient { opacity: 0; }
 }
 .player.night .p-nmeta { opacity: 1; transition-delay: .3s, 0s; }
 .player.night.active .p-nmeta { transform: translateY(-146px); }
+/* Dim enough not to bother anyone asleep in the room (Luca, 2026-11-27: "sa fie destul de intunecat incat sa
+   nu te deranjeze noaptea cand dormi / si la o apasare de tasta sa revina la normal"): the whole player at 12%,
+   one opacity on its own layer (cheaper on the TV than a black layer over it). A key brings it to full at once
+   (`wake()`, `.active`), and it fades down again when the controls hide. */
+.player.shown.night { opacity: .12; transition: opacity 1.5s var(--ease), transform 3s linear; }
+.player.shown.night.active { opacity: 1; transition: opacity .15s var(--ease), transform 3s linear; }
 .p-ntitle { font-size: 64px; font-weight: 700; letter-spacing: -.03em; line-height: 1.1; color: rgba(245, 245, 247, .8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .p-nartist { margin-top: 6px; font-size: 32px; font-weight: 500; color: rgba(245, 245, 247, .45); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 

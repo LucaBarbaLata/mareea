@@ -1440,6 +1440,8 @@
     player.open = true;
     player.returnFocus = document.activeElement;
     setNight(storedNight(), false);
+    // night mode is dim until a key: opening is one, so it does not fade in dim and then brighten
+    if (player.night) wake();
     var el = player.el;
     el.classList.remove('parked', 'active');
     el.classList.toggle('lyrics-off', !player.lyricsOn);
@@ -1460,8 +1462,6 @@
     afterFrame(function () { report('ui: player opened: script ' + script + ' ms, first frame ' + (Date.now() - t0) + ' ms'); });
   }
 
-  // ---------- Spotify Jam: the people listening along, shown in the player's corner ----------
-  var JAM_FACES = 6;
   // ---------- another device plays: its name in the player's top left corner and over the queue ----------
   var DEVICE_ICONS = { phone: 'device-phone', tablet: 'device-phone', tv: 'device-tv', speaker: 'device-speaker' };
   function renderWhere() {
@@ -1473,6 +1473,8 @@
     setIcon($('p-where-icon'), DEVICE_ICONS[r.kind] || 'device-other');
   }
 
+  // ---------- Spotify Jam: the people listening along, shown in the player's corner ----------
+  var JAM_FACES = 6;
   var JAM_TINTS = ['#5e5ce6', '#ff9f0a', '#30d158', '#ff375f', '#64d2ff', '#bf5af2'];
   var jamKey = null;
   var jamFaces = 0;     // how many faces were shown, so only new ones animate
@@ -1565,7 +1567,7 @@
     var el = player.el;
     var to = heroVisible && view === 'home' ? $('hero-art') : $('dock-art');
     el.classList.remove('active');
-    document.body.classList.remove('player-open', 'player-night');
+    document.body.classList.remove('player-open', 'player-night', 'player-active');
     fly(to, true);
     el.classList.remove('shown');
     setTimeout(function () {
@@ -1576,13 +1578,18 @@
     ambientFocus();
   }
 
+  // A key or the pointer shows the controls, and in night mode brings the dimmed screen back to full
+  // brightness; IDLE_AFTER later they hide and the night dims again (body.player-active, for the cards
+  // outside the player).
   function wake() {
     if (!player.open) return;
     player.el.classList.add('active');
+    document.body.classList.add('player-active');
     clearTimeout(player.idleTimer);
     player.idleTimer = setTimeout(function () {
       if (seekDrag.active) { wake(); return; }
       player.el.classList.remove('active');
+      document.body.classList.remove('player-active');
     }, IDLE_AFTER);
   }
 
