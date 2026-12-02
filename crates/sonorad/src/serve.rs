@@ -996,8 +996,9 @@ impl App {
     }
 
     /// With Soloist, it is the TV on the account's device list (named like this device): once it
-    /// is signed in, this device leaves the list, so the phone shows one TV; when it has not been
-    /// signed in for `SOLOIST_GONE`, this device comes back, so the TV never drops off the list.
+    /// is signed in, this device leaves the list, so the phone shows one TV, and only watches what
+    /// plays elsewhere (`on_roster`); when Soloist has not been signed in for `SOLOIST_GONE`, this
+    /// device comes back, so the TV never drops off the list.
     async fn one_device(self: Arc<Self>, link: Arc<Connect>) {
         let mut listed = true;
         let mut down_since: Option<Instant> = None;
@@ -1010,9 +1011,9 @@ impl App {
             };
             if up && listed {
                 listed = false;
-                link.send(Request::Enable(false));
+                link.send(Request::Observe);
                 log::info!(
-                    "connect: Soloist is on the device list as the TV, this device leaves it"
+                    "connect: Soloist is on the device list as the TV, this device only watches"
                 );
             } else if !listed && down_since.is_some_and(|since| since.elapsed() >= SOLOIST_GONE) {
                 listed = true;
