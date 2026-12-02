@@ -180,6 +180,55 @@ pub(crate) fn tell_pick(pick: Pick) -> bool {
     }
 }
 
+/// How the daemon orders what it plays, as Spotify's apps show and set it (see [`follow_order`]).
+/// Tracks are given by id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Order {
+    Options {
+        shuffle: bool,
+        repeat: music::connect::Repeat,
+    },
+    /// What comes after `track`, which plays: first the tracks queued by hand, then the
+    /// collection's, as far as the daemon lists them.
+    Listing {
+        track: String,
+        queued: Vec<String>,
+        upcoming: Vec<String>,
+    },
+}
+
+type Orderly = Box<dyn Fn(Order) + Send + Sync>;
+
+/// Who follows the daemon's order (see [`follow_order`]).
+static ORDERLY: std::sync::Mutex<Option<Orderly>> = std::sync::Mutex::new(None);
+
+/// Leaves shuffle and repeat to the daemon, as whoever steers it sets them, and tells `follower`
+/// each change and what the daemon lists next, while it is the active device. The host keeps its
+/// queue to that. Without a follower (Sonora) both are held off, as Sonora's queue has its own.
+pub fn follow_order(follower: impl Fn(Order) + Send + Sync + 'static) {
+    *ORDERLY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(follower));
+}
+
+pub(crate) fn follows_order() -> bool {
+    ORDERLY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some()
+}
+
+/// Hands `order` to the follower, if there is one.
+pub(crate) fn tell_order(order: Order) {
+    if let Some(follower) = ORDERLY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        follower(order);
+    }
+}
+
 /// The listener's saved tracks, as a collection to start a track inside (see [`start_inside`]).
 pub const SAVED: &str = "spotify:collection";
 

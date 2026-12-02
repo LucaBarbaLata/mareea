@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use music::connect::Repeat;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -144,7 +145,7 @@ impl Position {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub(super) struct Options {
     #[serde(default)]
     pub shuffle: bool,
@@ -153,6 +154,15 @@ pub(super) struct Options {
 }
 
 impl Options {
+    /// The repeat mode. Any the program names that is neither of these loops the collection.
+    pub(super) fn repeat(&self) -> Repeat {
+        match self.repeat.as_str() {
+            "" | "off" | "none" => Repeat::Off,
+            "track" | "one" => Repeat::One,
+            _ => Repeat::All,
+        }
+    }
+
     /// Whether the program would reorder or loop what it is given.
     pub(super) fn meddles(&self) -> bool {
         self.shuffle || !(self.repeat.is_empty() || self.repeat == "off")

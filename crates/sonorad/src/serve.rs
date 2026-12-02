@@ -27,6 +27,7 @@
 //! Anything else is served from $SONORAD_UI (default ./ui).
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -122,6 +123,11 @@ const LOCAL_GRACE: Duration = Duration::from_secs(4);
 const REMOTE_READ: Duration = Duration::from_secs(3);
 /// How long after a start sent to Soloist the same start coming back is its refusal.
 const SENT_START: Duration = Duration::from_secs(10);
+/// How long after a play from the TV its shuffle and repeat hold against the ones Soloist last
+/// played with, which it reports as it starts.
+const ASSERT: Duration = Duration::from_secs(4);
+/// How many songs of the queue the UI lists.
+const QUEUE_SHOWN: usize = 60;
 /// With how many tracks left after the current one autoplay adds more (`top_up`). Late, so a
 /// queue shows its own songs until near its end; one ahead, so a skip does not outrun the read.
 const AUTOPLAY_AHEAD: usize = 1;
@@ -543,6 +549,8 @@ struct Status {
     liked: bool,
     /// What plays after this track as the repeat mode stands, for the UI's "Up next" card.
     next: Option<TrackDto>,
+    /// Stands for the songs that come next in their order: another number is a queue to read again.
+    order: u32,
     /// The Spotify Jam the account is in, host first, for the player's corner.
     jam: Option<Vec<JamMemberDto>>,
     /// Which change this is: every publish counts one up, from the start time in ms, so a UI can
@@ -651,6 +659,9 @@ struct Inner {
     radio: usize,
     /// The tracks queued by hand that the collection does not hold (`within`).
     extra: HashSet<String>,
+    /// The tracks on Soloist's own queue, as it last listed them (`follow_listing`): queued from
+    /// one of Spotify's apps, or put there near the end of the one before.
+    theirs: HashSet<String>,
     shuffle: bool,
     repeat: Repeat,
     /// The collection the queue was started from, as Spotify Connect names it.
@@ -704,6 +715,8 @@ struct App {
     start_turn: AtomicU64,
     /// The track last started on Soloist inside its collection, and when (`start_on_soloist`).
     sent_start: Mutex<Option<(String, Instant)>>,
+    /// When a play was last started from this device's own UI (`follow_order`).
+    started_at: Mutex<Option<Instant>>,
     /// Told whenever what comes next changes, for autoplay to look at what is left (`top_up`).
     moved: Notify,
     link: Option<Arc<Connect>>,
@@ -1012,12 +1025,12 @@ impl App {
     /// Starts `track` inside `context` on Soloist over Spotify Connect, as a phone does, for the
     /// soloist crate (`soloist::start_inside`). Says whether Soloist is there to be asked.
     fn start_on_soloist(&self, track: &str, context: &str) -> bool {
-        let device = locked(&self.roster_devices)
-            .iter()
-            .find(|d| d.name == self.device_name)
-            .map(|d| d.id.clone());
-        let (Some(link), Some(device)) = (&self.link, device) else {
+        let (Some(link), Some(device)) = (&self.link, self.soloist_device()) else {
             return false;
+        };
+        let (shuffle, repeat) = {
+            let inner = self.lock();
+            (inner.shuffle, inner.repeat)
         };
         let collection = if let Some(id) = context.strip_prefix("spotify:playlist:") {
             Collection::Playlist(id.to_owned())
@@ -1039,6 +1052,8 @@ impl App {
                     track: Some(QueuedTrack::new(id.to_owned(), false)),
                     context: Some(collection),
                     playing: true,
+                    shuffle: Some(shuffle),
+                    repeat: Some(repeat.remote()),
                     ..Snapshot::default()
                 }),
                 preserve_queue: false,
@@ -1112,12 +1127,14 @@ impl App {
         inner.queued = 0;
         inner.radio = 0;
         inner.extra.clear();
+        inner.theirs.clear();
         inner.original = list.clone();
         inner.queue = list;
         inner.context = context;
         inner.claimed = true;
         Self::play_here(&mut inner);
-        if inner.shuffle {
+        // Soloist shuffles a collection itself, and the queue follows it (`follow_listing`)
+        if inner.shuffle && !self.ordered(&inner) {
             let from = inner.index + 1;
             fastrand::shuffle(&mut inner.queue[from..]);
         }
@@ -1267,13 +1284,198 @@ impl App {
         self.load_current(&mut inner)
     }
 
+    /// Whether Soloist orders what comes next: it plays inside the queue's collection.
+    fn ordered(&self, inner: &Inner) -> bool {
+        let own = inner.index < inner.queue.len().saturating_sub(inner.radio);
+        self.soloist && own && inner.context.is_some()
+    }
+
+    /// Sends Soloist a command over Spotify Connect, as a phone does, when it plays what is shown
+    /// here, so it and every app of the account have the change too.
+    fn tell_soloist(&self, inner: &Inner, command: Command) {
+        if !self.soloist || inner.remote.is_some() || inner.status.state == "idle" {
+            return;
+        }
+        if let (Some(link), Some(device)) = (&self.link, self.soloist_device()) {
+            link.send(Request::Control(device, command));
+        }
+    }
+
+    fn soloist_device(&self) -> Option<String> {
+        locked(&self.roster_devices)
+            .iter()
+            .find(|d| d.name == self.device_name)
+            .map(|d| d.id.clone())
+    }
+
+    /// Soloist's shuffle or repeat changed, or what it lists next (`soloist::follow_order`).
+    async fn follow_order(self: &Arc<Self>, order: soloist::Order) {
+        match order {
+            soloist::Order::Options { shuffle, repeat } => {
+                let mut inner = self.lock();
+                let (wanted, repeating) = (inner.shuffle, inner.repeat);
+                let repeat = Repeat::from_remote(repeat);
+                if (shuffle, repeat) == (wanted, repeating) {
+                    return;
+                }
+                // just started from the TV, which shows how it plays: not as it last played
+                let started = locked(&self.started_at).is_some_and(|at| at.elapsed() < ASSERT);
+                if started {
+                    if shuffle != wanted {
+                        self.tell_soloist(&inner, Command::Shuffle(wanted));
+                    }
+                    if repeat != repeating {
+                        self.tell_soloist(&inner, Command::Repeat(repeating.remote()));
+                    }
+                    return;
+                }
+                log::info!(
+                    "order: Soloist is on shuffle {shuffle}, repeat {}",
+                    repeat.as_str()
+                );
+                self.apply_shuffle(&mut inner, shuffle);
+                self.apply_repeat(&mut inner, repeat);
+            }
+            soloist::Order::Listing {
+                track,
+                queued,
+                upcoming,
+            } => self.follow_listing(&track, queued, upcoming).await,
+        }
+    }
+
+    /// Puts the queue in the order Soloist plays its collection in, with what was queued from
+    /// Spotify's apps: after the current track come the songs queued here, the ones queued there,
+    /// the collection's as listed, the rest of it, and autoplay's.
+    async fn follow_listing(
+        self: &Arc<Self>,
+        track: &str,
+        queued: Vec<String>,
+        upcoming: Vec<String>,
+    ) {
+        let current = |inner: &Inner| {
+            self.ordered(inner)
+                && inner.queue.get(inner.index).and_then(|t| t.id.as_deref()) == Some(track)
+        };
+        if !current(&self.lock()) {
+            return;
+        }
+        let mut added = Vec::new();
+        for id in &queued {
+            match self.find_track(id).await {
+                Ok(track) => added.push(track),
+                Err(error) => log::warn!("order: cannot read the queued {id}: {error:#}"),
+            }
+        }
+        let mut inner = self.lock();
+        if !current(&inner) {
+            return;
+        }
+        let own = inner.original.len().saturating_sub(inner.radio);
+        let collection: HashMap<&str, &Track> = inner.original[..own]
+            .iter()
+            .filter_map(|t| Some((t.id.as_deref()?, t)))
+            .filter(|(id, _)| !inner.extra.contains(*id))
+            .collect();
+        let before: HashSet<&str> = inner.queue[..inner.index]
+            .iter()
+            .filter_map(|t| t.id.as_deref())
+            .collect();
+        // Past the collection's end Soloist lists songs of its own, and on repeat the collection
+        // over again.
+        let mut seen: HashSet<&str> = HashSet::from([track]);
+        let mut listed = Vec::new();
+        for id in &upcoming {
+            let again = !inner.shuffle && inner.repeat != Repeat::Off && before.contains(&**id);
+            let Some(track) = collection.get(&**id).filter(|_| !again) else {
+                break;
+            };
+            if !seen.insert(id) {
+                break;
+            }
+            listed.push((*track).clone());
+        }
+        if listed.is_empty() && added.is_empty() && inner.theirs.is_empty() {
+            return;
+        }
+        let there: HashSet<String> = queued.into_iter().collect();
+        let id = |t: &Track| t.id.clone().unwrap_or_default();
+        let from = inner.index + 1;
+        let hand = (from + inner.queued).min(inner.queue.len());
+        let tail = inner.queue.len().saturating_sub(inner.radio).max(hand);
+        let mut queue: Vec<Track> = inner.queue[..inner.index]
+            .iter()
+            .filter(|t| !seen.contains(id(t).as_str()))
+            .cloned()
+            .collect();
+        let index = queue.len();
+        queue.push(inner.queue[inner.index].clone());
+        queue.extend(
+            inner.queue[from..hand]
+                .iter()
+                .filter(|t| !there.contains(&id(t)) && !inner.theirs.contains(&id(t)))
+                .cloned(),
+        );
+        queue.extend(added.iter().cloned());
+        let by_hand = queue.len() - index - 1;
+        let rest = inner.queue[hand..tail]
+            .iter()
+            .filter(|t| !seen.contains(id(t).as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        queue.extend(listed);
+        queue.extend(rest);
+        let radio = inner.queue[tail..]
+            .iter()
+            .filter(|t| !there.contains(&id(t)))
+            .cloned()
+            .collect::<Vec<_>>();
+        let radio_len = radio.len();
+        queue.extend(radio);
+        let foreign: Vec<String> = there
+            .iter()
+            .filter(|id| !collection.contains_key(id.as_str()))
+            .cloned()
+            .collect();
+        let same = queue.len() == inner.queue.len()
+            && queue.iter().zip(&inner.queue).all(|(a, b)| a.id == b.id);
+        inner.extra.extend(foreign);
+        inner.theirs = there;
+        inner.queued = by_hand;
+        inner.radio = radio_len;
+        if same {
+            return;
+        }
+        log::info!(
+            "order: the queue follows Soloist's, {} queued, {} in all",
+            inner.theirs.len(),
+            queue.len()
+        );
+        inner.queue = queue;
+        inner.index = index;
+        inner.status.index = index;
+        inner.status.queue_len = inner.queue.len();
+        self.publish(&inner);
+        self.line_up(&inner);
+    }
+
     fn set_shuffle(&self, on: bool) {
         let mut inner = self.lock();
         if inner.shuffle == on {
             return;
         }
+        self.tell_soloist(&inner, Command::Shuffle(on));
+        self.apply_shuffle(&mut inner, on);
+    }
+
+    fn apply_shuffle(&self, inner: &mut Inner, on: bool) {
+        if inner.shuffle == on {
+            return;
+        }
         inner.shuffle = on;
-        if on {
+        if on && self.ordered(inner) {
+            // Soloist's order follows (`follow_listing`)
+        } else if on {
             // the songs queued by hand stay next, the ones autoplay added stay last
             let from = (inner.index + 1 + inner.queued).min(inner.queue.len());
             let to = inner.queue.len().saturating_sub(inner.radio).max(from);
@@ -1291,8 +1493,8 @@ impl App {
             inner.queue = inner.original.clone();
         }
         inner.status.shuffle = on;
-        self.publish(&inner);
-        self.line_up(&inner);
+        self.publish(inner);
+        self.line_up(inner);
     }
 
     /// Puts `track` in the queue the way Spotify does: `next` right after the current track,
@@ -1326,6 +1528,20 @@ impl App {
         self.line_up(&inner);
     }
 
+    /// Queues a track from this device's UI, on Soloist's queue too where its order is followed, so
+    /// the account's apps show it. That queue only grows at its end, so a track to play next goes
+    /// there only when nothing else waits.
+    fn queue_up(&self, track: Track, next: bool) {
+        let id = track.id.clone();
+        let first = self.lock().queued == 0;
+        self.enqueue(track, next);
+        let inner = self.lock();
+        if let Some(id) = id.filter(|_| self.ordered(&inner) && (first || !next)) {
+            let added_by = None;
+            self.tell_soloist(&inner, Command::Enqueue { id, added_by });
+        }
+    }
+
     /// The track `id` as the queue or a kept list holds it, else read from Spotify.
     async fn find_track(&self, id: &str) -> Result<Track> {
         let is = |t: &&Track| t.id.as_deref() == Some(id);
@@ -1343,6 +1559,13 @@ impl App {
 
     fn set_repeat(&self, repeat: Repeat) {
         let mut inner = self.lock();
+        if inner.repeat != repeat {
+            self.tell_soloist(&inner, Command::Repeat(repeat.remote()));
+        }
+        self.apply_repeat(&mut inner, repeat);
+    }
+
+    fn apply_repeat(&self, inner: &mut Inner, repeat: Repeat) {
         inner.repeat = repeat;
         inner.status.repeat = repeat.as_str();
         // repeating the collection goes back to its start, not on into autoplay's songs
@@ -1354,8 +1577,8 @@ impl App {
             inner.radio = 0;
             inner.status.queue_len = own;
         }
-        self.publish(&inner);
-        self.line_up(&inner);
+        self.publish(inner);
+        self.line_up(inner);
     }
 
     fn on_event(&self, event: PlaybackEvent) {
@@ -1383,7 +1606,8 @@ impl App {
                 inner.status.duration_ms = ms(duration);
             }
             PlaybackEvent::Ended { .. } => {
-                if let Err(error) = self.advance(&mut inner, true) {
+                // Soloist repeats a track itself, so one that ends was skipped
+                if let Err(error) = self.advance(&mut inner, !self.soloist) {
                     log::warn!("serve: cannot load the next track: {error:#}");
                 }
                 return;
@@ -1961,6 +2185,7 @@ impl App {
         inner.queued = 0;
         inner.radio = 0;
         inner.extra.clear();
+        inner.theirs.clear();
         inner.context = context;
         inner.claimed = true;
         Self::play_here(&mut inner);
@@ -2198,9 +2423,19 @@ impl App {
 fn view(inner: &Inner) -> Status {
     let mut status = inner.status.clone();
     status.next = upcoming(inner).map(dto);
+    let mut hasher = DefaultHasher::new();
     if let Some(remote) = &inner.remote {
         remote.show(&mut status);
+        remote
+            .state
+            .upcoming
+            .iter()
+            .for_each(|t| t.id.hash(&mut hasher));
+    } else {
+        let next = inner.queue.iter().skip(inner.index + 1);
+        next.take(QUEUE_SHOWN).for_each(|t| t.id.hash(&mut hasher));
     }
+    status.order = hasher.finish() as u32;
     status
 }
 
@@ -2215,12 +2450,12 @@ fn connect_volume(now: f32, asked: f32) -> f32 {
 }
 
 /// The collection the current track plays in, in its own order, so Soloist starts it inside and
-/// the account's other apps show what comes next. None while the queue shuffles or repeats one
-/// track, and for a track queued by hand or added by autoplay.
+/// the account's other apps show what comes next. None for a track queued by hand or added by
+/// autoplay. Soloist shuffles and repeats it by itself.
 fn within(inner: &Inner) -> Option<&Collection> {
     let id = inner.queue.get(inner.index)?.id.as_ref()?;
     let own = inner.index < inner.queue.len().saturating_sub(inner.radio);
-    let follows = own && !inner.shuffle && inner.repeat != Repeat::One && !inner.extra.contains(id);
+    let follows = own && !inner.extra.contains(id);
     inner.context.as_ref().filter(|_| follows)
 }
 
@@ -2360,6 +2595,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             queued: 0,
             radio: 0,
             extra: HashSet::new(),
+            theirs: HashSet::new(),
             shuffle: false,
             repeat: Repeat::Off,
             context: None,
@@ -2386,6 +2622,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         ui_turn: AtomicU64::new(0),
         start_turn: AtomicU64::new(0),
         sent_start: Mutex::new(None),
+        started_at: Mutex::new(None),
         moved: Notify::new(),
         link: session.api.connect(),
         tv_volume,
@@ -2439,6 +2676,21 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             starter
                 .upgrade()
                 .is_some_and(|app| app.start_on_soloist(track, context))
+        });
+    }
+
+    // Shuffle, repeat and the order of a collection are Soloist's, so the TV and the account's
+    // apps have the same, whoever changes them. One at a time, in the order they came.
+    if app.soloist {
+        let (orders, mut ordered) = tokio::sync::mpsc::unbounded_channel();
+        soloist::follow_order(move |order| {
+            orders.send(order).ok();
+        });
+        let follower = app.clone();
+        tokio::spawn(async move {
+            while let Some(order) = ordered.recv().await {
+                follower.follow_order(order).await;
+            }
         });
     }
 
@@ -2801,6 +3053,7 @@ async fn play(State(app): AppState, Query(query): Query<PlayQuery>) -> ApiResult
         _ => id,
     };
     let list = app.list(&query.kind, &id).await?;
+    *locked(&app.started_at) = Some(Instant::now());
     app.start(list.to_vec(), query.index.unwrap_or(0), context)?;
     Ok(Json(app.status()))
 }
@@ -2967,8 +3220,11 @@ async fn queue_add(State(app): AppState, Query(query): Query<QueueAddQuery>) -> 
     let track = app.find_track(&query.id).await?;
     let empty = app.lock().queue.is_empty();
     match empty {
-        true => app.start(vec![track], 0, None)?,
-        false => app.enqueue(track, query.next.unwrap_or(false)),
+        true => {
+            *locked(&app.started_at) = Some(Instant::now());
+            app.start(vec![track], 0, None)?
+        }
+        false => app.queue_up(track, query.next.unwrap_or(false)),
     }
     Ok(Json(app.status()))
 }
@@ -3069,9 +3325,11 @@ async fn playlist_add(
 struct ControlQuery {
     /// `self`, `soloist` or a device id.
     to: String,
-    /// start | next | previous | pause | play (never a volume: see `on_roster`)
+    /// start | next | previous | pause | play | shuffle | repeat | queue (never a volume: see
+    /// `on_roster`)
     cmd: String,
-    /// For start: liked | playlist | album, with `id`, and the song's `index` in that list.
+    /// For start: liked | playlist | album, with `id`, and the song's `index` in that list. For
+    /// shuffle: `index` 1 is on. For repeat: off | all | one. For queue: the song's `id`.
     kind: Option<String>,
     id: Option<String>,
     index: Option<usize>,
@@ -3128,6 +3386,16 @@ async fn debug_control(
         "previous" => Command::Previous,
         "pause" => Command::Pause,
         "play" => Command::Play,
+        "shuffle" => Command::Shuffle(query.index == Some(1)),
+        "repeat" => Command::Repeat(match query.kind.as_deref() {
+            Some("all") => RemoteRepeat::All,
+            Some("one") => RemoteRepeat::One,
+            _ => RemoteRepeat::Off,
+        }),
+        "queue" => Command::Enqueue {
+            id: query.id.clone().unwrap_or_default(),
+            added_by: None,
+        },
         other => return Err(anyhow!("unknown command `{other}`").into()),
     };
     log::info!("debug: sending {} to {device}", query.cmd);

@@ -412,6 +412,9 @@ struct Brain {
     adopted: Option<(String, Instant)>,
     /// When a track one of Spotify's apps started was noticed, until it is offered (`offer_pick`).
     picked: Option<Instant>,
+    /// The options the daemon last reported, and the ones the host that follows its order was told.
+    options: wire::Options,
+    told: Option<wire::Options>,
     /// When progress was last reported.
     reported: Instant,
     /// Sign-ins Spotify turned down since the last one it took.
@@ -446,6 +449,8 @@ impl Brain {
             queue: Vec::new(),
             adopted: None,
             picked: None,
+            options: wire::Options::default(),
+            told: None,
             reported: Instant::now(),
             refusals: 0,
             refreshed: false,
@@ -585,6 +590,7 @@ impl Brain {
         if joined {
             // where it is and how long, as a transfer joins it halfway through
             self.send("get_state", json!({}));
+            self.ask_listing();
             return self.report(PlaybackEvent::Playing {
                 id: Some(id),
                 at: position,
@@ -622,6 +628,11 @@ impl Brain {
         // A track Sonora queued and no longer wants next is still on the daemon's queue, where
         // it would play after this one. Moving on to it is the only way to take it off.
         let stale = self.fed.take().filter(|fed| self.queue.contains(fed));
+        if crate::follows_order()
+            && let Some(at) = self.on_the_way(&uri)
+        {
+            return self.skip_onto(at, opening);
+        }
         if let Some(context) = self.track.as_ref().and_then(|track| track.context.clone()) {
             match self.enter_through_host(&context, opening, stale.is_some()) {
                 Some(true) => return,
@@ -654,26 +665,37 @@ impl Brain {
         }
     }
 
-    /// Has the host start the wanted track inside its collection (`crate::start_inside`), or skips
-    /// to it when the daemon has it next anyway. Says whether it is on its way, or `None` without
-    /// such a host. No command of ours starts it, so there is none to wait for: the daemon's
-    /// reports of the track count at once.
-    fn enter_through_host(&mut self, context: &str, opening: bool, stale: bool) -> Option<bool> {
-        let next = self.active && self.skipping == 0 && self.listed == self.heard.uri;
-        let track = self.track.as_mut()?;
-        if !crate::starts_inside() {
-            return None;
+    /// How many tracks the daemon has ahead of `uri`, when it has it next or on its queue. Such a
+    /// track is skipped to: started another way, it would stay there and play again.
+    fn on_the_way(&self, uri: &str) -> Option<usize> {
+        let current = self.active && self.skipping == 0 && self.listed == self.heard.uri;
+        self.upcoming
+            .iter()
+            .take(self.queue.len().max(1))
+            .position(|next| next == uri)
+            .filter(|_| current)
+    }
+
+    /// Skips to the wanted track, past `at` others.
+    fn skip_onto(&mut self, at: usize, opening: bool) {
+        if let Some(track) = self.track.as_mut() {
+            track.asked = Instant::now();
+            track.entering = false;
+            track.starter = "skip_next";
         }
+        if opening || at > 0 {
+            self.mute();
+        }
+        self.skip(at + 1);
+    }
+
+    /// Has the host start the wanted track inside its collection (`crate::start_inside`). Says
+    /// whether it is on its way, or `None` without such a host. No command of ours starts it, so
+    /// there is none to wait for: the daemon's reports of the track count at once.
+    fn enter_through_host(&mut self, context: &str, opening: bool, stale: bool) -> Option<bool> {
+        let track = self.track.as_mut()?;
         track.asked = Instant::now();
         track.entering = false;
-        if next && self.upcoming.first() == Some(&track.uri) {
-            track.starter = "skip_next";
-            if opening {
-                self.mute();
-            }
-            self.skip(1);
-            return Some(true);
-        }
         if !crate::ask_start(&track.uri, context)? {
             return Some(false);
         }
@@ -787,7 +809,9 @@ impl Brain {
             && track
                 .duration
                 .is_some_and(|duration| track.live() + FEED_LEAD >= duration);
-        if !due || self.fed.is_some() || !self.queue.is_empty() {
+        // what an app queued comes first, unless the host that follows the daemon's order has it next
+        let theirs = !self.queue.is_empty() && self.queue.first() != self.next.as_ref();
+        if !due || self.fed.is_some() || theirs {
             return;
         }
         if self.next.is_none() {
@@ -1024,12 +1048,11 @@ impl Brain {
                     .find_map(|entry| entry.item.as_ref())
                     .map(|item| item.uri.clone());
                 self.arrive();
+                self.tell_listing();
             }
             Event::VolumeChanged { volume } => self.hold_volume(volume),
             Event::OptionsChanged { options } => {
-                if options.meddles() {
-                    self.settle_options();
-                }
+                self.hear_options(options);
             }
             Event::DeviceChanged { is_active } => self.set_active(is_active),
             Event::CommandResult { command } => {
@@ -1096,8 +1119,8 @@ impl Brain {
         if let Some(volume) = playback.volume {
             self.hold_volume(volume);
         }
-        if playback.options.is_some_and(|options| options.meddles()) {
-            self.settle_options();
+        if let Some(options) = playback.options {
+            self.hear_options(options);
         }
         let placed = playback.position.is_some();
         match (playback.position, &self.track) {
@@ -1172,6 +1195,10 @@ impl Brain {
                 return;
             }
             track.started = true;
+            self.ask_listing();
+            let Some(track) = self.track.as_mut() else {
+                return;
+            };
             let (start, held) = (track.start, track.held);
             if track.duration.is_none() {
                 // only the whole picture is sure to carry the track's length
@@ -1220,10 +1247,15 @@ impl Brain {
             // one of Spotify's apps skipped there. Sonora names its next track only near the end,
             // so the listing taken for the wanted track says it too. The load that answers the
             // end joins the track when it is Sonora's next as well.
-            let inside = track.context.as_deref() == Some(self.heard.context.as_str());
+            let inside = track
+                .context
+                .as_deref()
+                .is_some_and(|context| same_context(context, &self.heard.context));
             let listed = self.listed == track.uri;
             let natural = listed && self.upcoming.first() == Some(&self.heard.uri);
-            let followed = inside && (self.after.as_ref() == Some(&self.heard.uri) || natural);
+            let after = self.after.as_ref() == Some(&self.heard.uri);
+            // a song an app queued plays outside the collection, and so is what follows it
+            let followed = (inside && (after || natural)) || (after && crate::follows_order());
             // one of Spotify's apps went back a track inside the collection
             let back = inside && listed && self.behind.as_ref() == Some(&self.heard.uri);
             // a change at the end of the track is the daemon going on by itself, not a pick
@@ -1513,6 +1545,7 @@ impl Brain {
                 self.heard.context.clear();
                 self.upcoming.clear();
                 self.picked = None;
+                self.told = None;
                 self.taken();
             }
         }
@@ -1600,13 +1633,69 @@ impl Brain {
     /// The daemon restores the account's shuffle and repeat, either of which would have it play
     /// something other than the one track it is given. While another device plays, the options
     /// it reports are that device's, so they are left alone until the daemon takes playback.
+    ///
+    /// A host that follows the daemon's order is told them instead (`crate::follow_order`).
     fn settle_options(&mut self) {
-        if self.active {
-            self.send_options();
+        if !self.active {
+            return;
+        }
+        if !crate::follows_order() {
+            return self.send_options();
+        }
+        if self.told.as_ref() == Some(&self.options) {
+            return;
+        }
+        self.told = Some(self.options.clone());
+        log::debug!("soloist: the daemon is on {:?}", self.options);
+        crate::tell_order(crate::Order::Options {
+            shuffle: self.options.shuffle,
+            repeat: self.options.repeat(),
+        });
+        self.ask_listing();
+    }
+
+    fn hear_options(&mut self, options: wire::Options) {
+        let meddles = options.meddles();
+        self.options = options;
+        if meddles || crate::follows_order() {
+            self.settle_options();
         }
     }
 
+    /// Asks the daemon what it plays next, for a host that follows its order.
+    fn ask_listing(&self) {
+        if crate::follows_order() {
+            self.send("get_queue", json!({ "limit": QUEUE_LIMIT }));
+        }
+    }
+
+    /// Tells the host that follows the daemon's order what comes next. Not between skips, when
+    /// the listing is behind.
+    fn tell_listing(&self) {
+        if !self.active || self.skipping > 0 || !crate::follows_order() {
+            return;
+        }
+        let id = |uri: &String| uri.strip_prefix(TRACK_PREFIX).map(str::to_owned);
+        let Some(track) = id(&self.heard.uri) else {
+            return;
+        };
+        crate::tell_order(crate::Order::Listing {
+            track,
+            queued: self.queue.iter().filter_map(id).collect(),
+            // the queued ones come first in the whole listing
+            upcoming: self
+                .upcoming
+                .iter()
+                .skip(self.queue.len())
+                .filter_map(id)
+                .collect(),
+        });
+    }
+
     fn send_options(&self) {
+        if crate::follows_order() {
+            return;
+        }
         self.send("set_shuffle", json!({ "enabled": false }));
         self.send("set_repeat_track", json!({ "enabled": false }));
         self.send("set_repeat_context", json!({ "enabled": false }));
@@ -1685,6 +1774,12 @@ impl Brain {
     fn report(&self, event: PlaybackEvent) {
         self.events.send(event).ok();
     }
+}
+
+/// Whether `heard`, as the daemon names a collection, is the `wanted` one. The saved tracks go by
+/// the account there.
+fn same_context(wanted: &str, heard: &str) -> bool {
+    wanted == heard || (wanted == crate::SAVED && heard.ends_with(":collection"))
 }
 
 /// What a daemon sends the brain.
