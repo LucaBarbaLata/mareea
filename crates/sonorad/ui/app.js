@@ -2060,6 +2060,8 @@
 
     if (dirs[k]) { e.preventDefault(); move(dirs[k]); return; }
     if (k === KEY.ENTER) {
+      // a held OK is one press: its repeats would press whatever has the focus by then
+      if (e.repeat) { e.preventDefault(); return; }
       // on a song OK acts when it is let go: held, it opens the song's menu instead
       if (active && songOf(active)) { e.preventDefault(); if (hold.el !== active) holdStart(active, false); return; }
       if (active && active.classList.contains('focusable') && !active.classList.contains('slider')) { e.preventDefault(); active.click(); }
@@ -2067,6 +2069,7 @@
     }
     if (media) {
       e.preventDefault();
+      if (e.repeat) return;
       var fc = focusedCard();
       if ((k === KEY.PLAY) && fc && fc.__item && !player.open) { playItem(fc.__item); return; }
       if (k === KEY.FF) post('next');
