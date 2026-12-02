@@ -83,8 +83,13 @@ const OPENING: Duration = Duration::from_secs(1);
 const TAIL: Duration = Duration::from_secs(10);
 /// How far past its length a track's clock may run before it is taken to have ended unsaid.
 const OVERRUN: Duration = Duration::from_secs(3);
+/// How long the daemon gets to say where such a track is before it is ended: one that stopped to
+/// load is behind the clock, and has its last seconds still to play.
+const CHECK_PATIENCE: Duration = Duration::from_secs(1);
 /// How long before the end of a track the next one goes on the daemon's queue.
 const FEED_LEAD: Duration = Duration::from_secs(8);
+/// How long before the end it goes there even when the daemon has not listed what it plays next.
+const FEED_LAST: Duration = Duration::from_secs(5);
 /// How long a track the daemon went on to by itself may play before Sonora has to have asked
 /// for it. Past that it is stopped, as at the end of Sonora's queue.
 const ADOPT_PATIENCE: Duration = Duration::from_secs(2);
@@ -274,6 +279,12 @@ struct Track {
     /// Whether the daemon was told to start that collection and waits for its listing to be
     /// skipped forward to this track.
     entering: bool,
+    /// When the daemon was asked where it is, its clock having run past the end (`OVERRUN`).
+    checked: Option<Instant>,
+    /// What it answered the last time. The same again is a daemon that stands still.
+    answer: Option<Duration>,
+    /// Whether the daemon was asked what it plays after this track (`feed`).
+    listing: bool,
 }
 
 impl Track {
@@ -308,6 +319,9 @@ impl Track {
         self.playing = false;
         self.seek = None;
         self.entering = false;
+        self.checked = None;
+        self.answer = None;
+        self.listing = false;
     }
 }
 
@@ -335,6 +349,17 @@ struct Heard {
     position: Duration,
     /// The last track it gave a length for, and that length.
     length: Option<(String, Duration)>,
+}
+
+impl Heard {
+    /// Takes in the track the daemon names. The position heard before was the last track's: kept,
+    /// it put a track just begun near its end, and the next one on the daemon's queue at once.
+    fn move_to(&mut self, uri: String) {
+        if self.uri != uri {
+            self.position = Duration::ZERO;
+            self.uri = uri;
+        }
+    }
 }
 
 /// The engine's own loop: commands in, the daemon's reports in, events out.
@@ -481,6 +506,20 @@ impl Brain {
         }
         let uri = format!("{TRACK_PREFIX}{id}");
         let adopted = self.adopted.take().map(|(adopted, _)| adopted);
+        // One of Spotify's apps went on to another track before this one, offered or gone on to,
+        // was asked for. Playing this one would undo that and leave the app's collection.
+        let passed = play
+            && self.active
+            && adopted.as_ref() == Some(&uri)
+            && self.heard.uri != uri
+            && self.heard.status == Status::Playing;
+        if passed && self.offer_pick() {
+            log::debug!("soloist: {uri} was passed by meanwhile");
+            self.track = None;
+            self.next = None;
+            self.after = None;
+            return;
+        }
         // Another device took playback between the daemon going on to this track (or one of
         // Spotify's apps picking it) and the load that asks for it. Playing it here would take
         // that playback back, so it waits paused for the listener's own `play`.
@@ -532,11 +571,13 @@ impl Brain {
             duration,
             context,
             entering: false,
+            checked: None,
+            answer: None,
+            listing: false,
         });
         if joined {
-            if duration.is_none() {
-                self.send("get_state", json!({}));
-            }
+            // where it is and how long, as a transfer joins it halfway through
+            self.send("get_state", json!({}));
             return self.report(PlaybackEvent::Playing {
                 id: Some(id),
                 at: position,
@@ -679,8 +720,13 @@ impl Brain {
     /// last seconds. It waits while the account has queued tracks of its own, which would play
     /// first, and while the current track's length is not known. Never while another device
     /// plays, whose queue it would land on.
+    ///
+    /// A track the daemon goes on to by itself is not queued as well, or the account's apps would
+    /// show it twice and it would play twice. So what the daemon lists after this very track is
+    /// asked for first, whatever it plays from: an app's pick plays in a collection Sonora did
+    /// not start.
     fn feed(&mut self) {
-        let Some(track) = self.track.as_ref() else {
+        let Some(track) = self.track.as_mut() else {
             return;
         };
         let due = self.active
@@ -692,13 +738,24 @@ impl Brain {
         if !due || self.fed.is_some() || !self.queue.is_empty() {
             return;
         }
+        if self.next.is_none() {
+            return;
+        }
+        let listed = self.listed == track.uri;
+        let last = track
+            .duration
+            .is_some_and(|duration| track.live() + FEED_LAST >= duration);
+        if !listed && !last {
+            if !std::mem::replace(&mut track.listing, true) {
+                self.send("get_queue", json!({ "limit": QUEUE_LIMIT }));
+            }
+            return;
+        }
         let Some(next) = self.next.take() else {
             return;
         };
-        let flows = track.context.as_deref() == Some(self.heard.context.as_str())
-            && self.upcoming.first() == Some(&next);
-        if flows {
-            log::debug!("soloist: the collection goes on to the next track by itself");
+        if listed && self.upcoming.first() == Some(&next) {
+            log::debug!("soloist: the daemon goes on to the next track by itself");
             self.fed = Some(next);
             return;
         }
@@ -829,8 +886,18 @@ impl Brain {
                 .duration
                 .is_some_and(|duration| track.live() > duration + OVERRUN);
         if overran {
-            log::debug!("soloist: the track ran past its end unsaid");
-            return self.finish();
+            return match track.checked {
+                None => {
+                    log::debug!("soloist: the clock ran past the track's end, asking where it is");
+                    track.checked = Some(now);
+                    self.send("get_state", json!({}));
+                }
+                Some(asked) if now.duration_since(asked) < CHECK_PATIENCE => {}
+                Some(_) => {
+                    log::debug!("soloist: the track ran past its end unsaid");
+                    self.finish();
+                }
+            };
         }
         if track.playing && now.duration_since(self.reported) >= self.setup.interval {
             let (id, at) = (Some(track.id.clone()), track.live());
@@ -865,7 +932,7 @@ impl Brain {
             Event::TrackChanged { item } => {
                 if let Some(item) = item.filter(|item| !item.uri.is_empty()) {
                     self.learn_length(&item);
-                    self.heard.uri = item.uri;
+                    self.heard.move_to(item.uri);
                     self.observe(true);
                 }
             }
@@ -956,7 +1023,7 @@ impl Brain {
     fn hear(&mut self, playback: Playback) {
         if let Some(item) = playback.item.filter(|item| !item.uri.is_empty()) {
             self.learn_length(&item);
-            self.heard.uri = item.uri;
+            self.heard.move_to(item.uri);
         }
         if let Some(context) = playback.context.filter(|context| !context.uri.is_empty()) {
             self.heard.context = context.uri;
@@ -971,8 +1038,15 @@ impl Brain {
             self.settle_options();
         }
         let placed = playback.position.is_some();
-        if let Some(position) = playback.position {
-            self.heard.position = position.at();
+        match (playback.position, &self.track) {
+            (Some(position), _) => self.heard.position = position.at(),
+            // a pause can come without a position, and the last one heard is seconds old by then
+            (None, Some(track))
+                if track.playing && track.seek.is_none() && track.uri == self.heard.uri =>
+            {
+                self.heard.position = track.live();
+            }
+            (None, _) => {}
         }
         self.observe(false);
         if placed {
@@ -1150,6 +1224,15 @@ impl Brain {
             Some(true) => self.landed(),
             Some(false) => {}
             None => {
+                if track.checked.is_some() {
+                    let ended = track.duration.is_some_and(|duration| at >= duration);
+                    if ended || track.answer == Some(at) {
+                        return; // `tick` ends it
+                    }
+                    log::debug!("soloist: the daemon is only at {at:?}, the track goes on");
+                    track.checked = None;
+                    track.answer = Some(at);
+                }
                 track.place(at);
                 if track.playing {
                     let id = Some(track.id.clone());
