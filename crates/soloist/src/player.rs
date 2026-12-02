@@ -93,6 +93,9 @@ const FEED_LAST: Duration = Duration::from_secs(5);
 /// How long a track the daemon went on to by itself may play before Sonora has to have asked
 /// for it. Past that it is stopped, as at the end of Sonora's queue.
 const ADOPT_PATIENCE: Duration = Duration::from_secs(2);
+/// How long the daemon gets to say what a track one of Spotify's apps started plays in, before it
+/// is offered with what was heard last.
+const PICK_PATIENCE: Duration = Duration::from_secs(1);
 /// How long a track one of Spotify's apps started plays before the host (`follow_picks`) has to
 /// have asked for it: the host reads the album or playlist it plays in first.
 const FOLLOW_PATIENCE: Duration = Duration::from_secs(8);
@@ -407,6 +410,8 @@ struct Brain {
     queue: Vec<String>,
     /// The queued track the daemon went on to, and when, until Sonora asks for it.
     adopted: Option<(String, Instant)>,
+    /// When a track one of Spotify's apps started was noticed, until it is offered (`offer_pick`).
+    picked: Option<Instant>,
     /// When progress was last reported.
     reported: Instant,
     /// Sign-ins Spotify turned down since the last one it took.
@@ -440,6 +445,7 @@ impl Brain {
             recalled: false,
             queue: Vec::new(),
             adopted: None,
+            picked: None,
             reported: Instant::now(),
             refusals: 0,
             refreshed: false,
@@ -506,6 +512,7 @@ impl Brain {
         }
         let uri = format!("{TRACK_PREFIX}{id}");
         let adopted = self.adopted.take().map(|(adopted, _)| adopted);
+        self.picked = None;
         // One of Spotify's apps went on to another track before this one, offered or gone on to,
         // was asked for. Playing this one would undo that and leave the app's collection.
         let passed = play
@@ -867,6 +874,12 @@ impl Brain {
     /// clock ran past its length with no word from the daemon, and reports progress.
     fn tick(&mut self) {
         let now = Instant::now();
+        if self
+            .picked
+            .is_some_and(|since| now.duration_since(since) > PICK_PATIENCE)
+        {
+            self.hand_pick();
+        }
         let patience = match crate::follows_picks() {
             true => FOLLOW_PATIENCE,
             false => ADOPT_PATIENCE,
@@ -971,9 +984,13 @@ impl Brain {
                     self.advance();
                 }
             }
-            Event::PlaybackState(playback) | Event::PlaybackChanged(playback) => {
+            Event::PlaybackState(playback) => {
                 self.hear(playback);
+                if self.picked.is_some() {
+                    self.hand_pick();
+                }
             }
+            Event::PlaybackChanged(playback) => self.hear(playback),
             Event::TrackChanged { item } => {
                 if let Some(item) = item.filter(|item| !item.uri.is_empty()) {
                     self.learn_length(&item);
@@ -1375,24 +1392,42 @@ impl Brain {
     }
 
     /// Offers the track the daemon plays to the host that follows picks, and keeps it playing
-    /// for the load that asks for it. Says whether a host took the offer.
+    /// for the load that asks for it. Says whether there is a host to take it. The daemon names the
+    /// track before the album or playlist it was started in, so it is asked for the whole picture
+    /// first, and the offer goes out with the answer (`hand_pick`).
     fn offer_pick(&mut self) -> bool {
-        let Some(id) = self.heard.uri.strip_prefix(TRACK_PREFIX) else {
+        if !crate::follows_picks() || !self.heard.uri.starts_with(TRACK_PREFIX) {
             return false;
+        }
+        if self.picked.is_none() {
+            self.picked = Some(Instant::now());
+            self.send("get_state", json!({}));
+        }
+        true
+    }
+
+    /// Hands the host the track that waited for what it plays in.
+    fn hand_pick(&mut self) {
+        self.picked = None;
+        // another device took playback meanwhile, or a load came for another track
+        if !self.active || self.track.is_some() {
+            return;
+        }
+        let Some(id) = self.heard.uri.strip_prefix(TRACK_PREFIX) else {
+            return;
         };
         let pick = crate::Pick {
             track: id.to_owned(),
             context: Some(self.heard.context.clone()).filter(|context| !context.is_empty()),
         };
-        if !crate::tell_pick(pick) {
-            return false;
-        }
         log::debug!(
-            "soloist: one of Spotify's apps started {}, offered to the host",
-            self.heard.uri
+            "soloist: one of Spotify's apps started {} in {:?}, offered to the host",
+            self.heard.uri,
+            self.heard.context
         );
-        self.adopted = Some((self.heard.uri.clone(), Instant::now()));
-        true
+        if crate::tell_pick(pick) {
+            self.adopted = Some((self.heard.uri.clone(), Instant::now()));
+        }
     }
 
     /// Ends the wanted track and stops whatever the daemon went on to.
@@ -1477,6 +1512,7 @@ impl Brain {
                 // what the daemon plays from next is whatever the other device leaves
                 self.heard.context.clear();
                 self.upcoming.clear();
+                self.picked = None;
                 self.taken();
             }
         }
@@ -1486,6 +1522,7 @@ impl Brain {
         self.link = None;
         self.signed_in = false;
         self.active = false;
+        self.picked = None;
         crate::set_signed_in(false);
         self.muted = false;
         self.next = None;
