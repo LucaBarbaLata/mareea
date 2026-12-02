@@ -474,6 +474,7 @@ body.lite .ly.far { filter: none; opacity: .4; }
 .trk.now .n .eqs i:nth-child(3) { animation-delay: -.2s; }
 .p-queue .trk .al { display: none; }
 .tracklist { padding: 10px var(--gutter) 0 0; }
+.q-list.tracklist { padding: 4px 8px 40px 4px; overflow-x: hidden; }
 /* a long list: only the rows around the focus are in the page, each at its own place (see windowed()) */
 .tracklist.windowed { position: relative; padding: 0; }
 /* an explicit width: Chromium 79 shrinks an absolutely placed <button> to its content between left and right */

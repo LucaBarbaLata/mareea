@@ -368,7 +368,7 @@
     // an answer to a POST can come in after the socket's news of what it did: older than what is
     // drawn, it is dropped (pausing drew "playing" again, and the lyrics ran on through the pause)
     if (status && typeof s.seq === 'number' && typeof status.seq === 'number' && s.seq < status.seq) return;
-    var prevIndex = status ? status.index : -1;
+    var prevIndex = status ? status.index : -1, prevOrder = status ? status.order : 0;
     status = s;
     clockBase = { pos: s.position_ms || 0, at: Date.now() };
     // a seek just asked for: what comes in before it lands does not pull the clock back
@@ -389,7 +389,8 @@
     if (changed && id) loadLyrics(id);
     if (changed) hideUpNext();
     if (changed && id) tintFor(sized(s.track.cover, 'small'), function (t) { if (currentId() === id) applyTint(t); });
-    if ((changed || prevIndex !== s.index) && player.queueOn) loadQueue();
+    // the order changes without the song too: shuffle, or the queue edited in one of Spotify's apps
+    if ((changed || prevIndex !== s.index || prevOrder !== s.order) && player.queueOn) loadQueue(true);
     if (!playing() && player.open) closePlayer();
     renderJam(s.jam);
     jamNotes(s.jam);
@@ -661,7 +662,8 @@
   function trackList(box, tracks, onPick, opts) {
     opts = opts || {};
     box.innerHTML = '';
-    box.className = 'tracklist';
+    // the queue's box keeps its own class: it scrolls in the player, the pages scroll as a whole
+    box.className = box.id === 'q-list' ? 'q-list tracklist' : 'tracklist';
     box.style.height = '';
     box.__ensure = null;
     var drawn = 0;
@@ -1696,13 +1698,72 @@
     applyLayout();
   }
 
-  function loadQueue() {
+  var queueOf = null;   // the song the list was last drawn for
+  var queueAsk = 0;
+  // `moves`: the list is up and changed, so its rows move to where they are now
+  function loadQueue(moves) {
+    var ask = ++queueAsk;
     api('queue?limit=60').then(function (q) {
-      var list = $('q-list');
+      if (ask !== queueAsk) return;   // asked again since
+      var list = $('q-list'), id = currentId(), was = moves ? rowsSeen(list) : null;
       var keep = document.activeElement && document.activeElement.closest('#q-list');
-      trackList(list, q.tracks, function (i) { post('jump?index=' + (q.offset + i)); }, { offset: q.offset, album: false });
-      if (keep) focus(list.querySelector('.trk'));
+      // the focus stays on its row while the same song plays, else it goes to the new song
+      var row = keep && queueOf === id ? [].indexOf.call(list.querySelectorAll('.trk'), document.activeElement.closest('.trk')) : 0;
+      var top = queueOf === id ? list.scrollTop : 0;
+      queueOf = id;
+      trackList(list, q.tracks, function (i) { post('jump?index=' + (q.offset + i)); }, {
+        offset: q.offset, album: false,
+        first: Math.max(row, Math.ceil(top / ROW_STRIDE)) + 12   // the rows on screen at once, however far down it is
+      });
+      var rows = list.querySelectorAll('.trk');
+      list.scrollTop = top;
+      if (keep) focus(rows[Math.max(0, Math.min(row, rows.length - 1))], true);
+      if (was) moveRows(list, was);
     }).catch(function () { /* the next status update retries */ });
+  }
+
+  // The rows of `list` by song (and which time it is listed), with where they are and whether on screen.
+  function rowsSeen(list) {
+    var box = list.getBoundingClientRect(), seen = {}, times = {};
+    [].forEach.call(list.querySelectorAll('.trk'), function (el) {
+      var at = el.getBoundingClientRect(), id = el.__track.id;
+      seen[id + '#' + (times[id] = (times[id] || 0) + 1)] = { el: el, at: at, up: at.bottom > box.top && at.top < box.bottom };
+    });
+    return seen;
+  }
+
+  // The rows drawn anew slide from where they `was` to where they are; a song that came slides in
+  // from the side, one that went slides out. Transform and opacity only, on the ~10 rows on screen:
+  // the TV does those without painting. Another list altogether is just there.
+  var ROW_OUT = 170;
+  function moveRows(list, was) {
+    if (!list.animate) return;
+    var now = rowsSeen(list), panel = $('p-queue'), box = panel.getBoundingClientRect(), tall = box.height, key;
+    if (!Object.keys(now).some(function (k) { return was[k] && was[k].up; })) return;
+    // the rows close the gap once the song that left it is nearly gone, or the two would overlap
+    var gone = Object.keys(was).filter(function (k) { return !now[k] && was[k].up; });
+    var how = { duration: 380, easing: 'cubic-bezier(.2, .8, .2, 1)', delay: gone.length ? ROW_OUT * .6 : 0, fill: 'backwards' };
+    for (key in now) {
+      var row = now[key], old = was[key];
+      if (!old) {
+        if (row.up) row.el.animate([{ opacity: 0, transform: 'translateX(60px)' }, { opacity: 1, transform: 'none' }], how);
+      } else if (row.up || old.up) {
+        // from no further than off the panel's edge, however far down the list it was
+        var dy = Math.max(-tall, Math.min(tall, old.at.top - row.at.top));
+        if (Math.abs(dy) > 1) row.el.animate([{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], how);
+      }
+    }
+    gone.forEach(function (k) { rowOut(panel, box, was[k]); });
+  }
+
+  function rowOut(panel, box, gone) {
+    var el = gone.el;
+    el.classList.remove('focusable');
+    el.tabIndex = -1;
+    el.style.cssText = 'position:absolute;margin:0;pointer-events:none;left:' + (gone.at.left - box.left) + 'px;top:' + (gone.at.top - box.top) + 'px;width:' + gone.at.width + 'px';
+    panel.appendChild(el);
+    var out = el.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateX(60px)' }], { duration: ROW_OUT, easing: 'ease-out', fill: 'forwards' });
+    out.onfinish = out.oncancel = function () { if (el.parentNode) el.parentNode.removeChild(el); };
   }
 
   // sliders: D-pad left/right steps, pointer click jumps
