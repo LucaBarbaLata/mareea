@@ -1171,7 +1171,8 @@ impl App {
     /// With Soloist, it is told the TV's level, so a phone's slider shows the TV's volume. Its
     /// stream stays at full level (the shim never applies it), and it never gets less than
     /// `MIRROR_FLOOR`. What Soloist reports for `MIRROR_ECHO` after is its ramp to this level
-    /// and is not followed back into the TV.
+    /// and is not followed back into the TV. While another device plays, the soloist crate keeps
+    /// the level for when Soloist has playback again, as it would set that device's volume.
     fn mirror_into_soloist(&self, level: f32) {
         if !self.soloist || !self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
             return;
@@ -2694,12 +2695,12 @@ fn command_name(command: &Command) -> &'static str {
     }
 }
 
-fn playback_config() -> PlaybackConfig {
+fn playback_config(gain: f32) -> PlaybackConfig {
     PlaybackConfig {
         normalisation: false,
         gapless: true,
         position_interval: Duration::from_secs(1),
-        gain: 1.0,
+        gain,
         equalizer: EqualizerWriter::new(false, Curve::bands(&[])).reader(),
         transcode: Transcode::default(),
         // lossless through Soloist (once set up: `sonorad soloist`); librespot plays 320 kbps for it
@@ -2725,11 +2726,17 @@ fn reqwest_client() -> reqwest::Client {
 }
 
 pub async fn run(session: ProviderSession) -> Result<()> {
-    let (player, mut events) = session.playback.start(playback_config());
     let (tv_volume, mut tv_levels) = match TvVolume::start() {
         Some((volume, levels)) => (Some(volume), Some(levels)),
         None => (None, None),
     };
+    // Soloist stays at the volume it starts with until it has playback and gets the TV's level:
+    // the least there is, never 100
+    let gain = match tv_volume.is_some() && soloist::ready() {
+        true => MIRROR_FLOOR.powi(3),
+        false => 1.0,
+    };
+    let (player, mut events) = session.playback.start(playback_config(gain));
     let (tx, _) = broadcast::channel(64);
     let app = Arc::new(App {
         me: MeDto {
