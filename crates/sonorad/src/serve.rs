@@ -1693,6 +1693,11 @@ impl App {
             PlaybackEvent::Length { duration, .. } => {
                 inner.status.duration_ms = ms(duration);
             }
+            // another device took over as the song ended here: going on would take playback back
+            PlaybackEvent::Ended { .. } if inner.remote.is_some() => {
+                log::info!("serve: the song ended as another device took over, nothing plays here");
+                inner.status.state = "paused";
+            }
             PlaybackEvent::Ended { .. } => {
                 // Soloist repeats a track itself, so one that ends was skipped
                 if let Err(error) = self.advance(&mut inner, !self.soloist) {
