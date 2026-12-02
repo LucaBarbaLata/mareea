@@ -110,6 +110,9 @@ const QUEUE_LIMIT: usize = 100;
 /// How long the daemon gets to reach a track started inside its collection before the track is
 /// played on its own, as when the collection never lists it or the skips went past it.
 const ENTER_PATIENCE: Duration = Duration::from_secs(3);
+/// How long the daemon gets to say it plays the wanted track before it is asked. It says nothing
+/// when that track was playing already and starts over.
+const START_PROBE: Duration = Duration::from_millis(700);
 /// How many sign-ins in a row Spotify may turn down before the setup is taken to be broken. One
 /// refusal can be a passing fault the next start does not repeat.
 const REFUSALS: u8 = 2;
@@ -263,6 +266,8 @@ struct Track {
     starter: &'static str,
     /// When that command went out.
     asked: Instant,
+    /// When the daemon was last asked whether it plays it (`START_PROBE`).
+    probed: Instant,
     /// Whether the daemon took that command. What it reports before then is the account's last
     /// playback, which can be this very track at the very place it is to start from.
     accepted: bool,
@@ -573,6 +578,7 @@ impl Brain {
             sent: joined,
             starter: "play",
             asked: Instant::now(),
+            probed: Instant::now(),
             accepted: joined,
             started: joined,
             held: !play,
@@ -947,6 +953,11 @@ impl Brain {
             self.send("play", json!({ "uri": uri }));
             return;
         }
+        let silent = track.accepted && !track.started && self.heard.uri == track.uri;
+        if silent && now.duration_since(track.asked.max(track.probed)) > START_PROBE {
+            track.probed = now;
+            return self.send("get_state", json!({}));
+        }
         if let Some(seek) = track.seek.as_mut() {
             if now.duration_since(seek.since) > SEEK_PATIENCE {
                 log::warn!("soloist: the daemon never confirmed a seek");
@@ -1032,6 +1043,14 @@ impl Brain {
                 }
             }
             Event::QueueChanged { previous, upcoming } => {
+                let mut sources: Vec<(&str, usize)> = Vec::new();
+                for entry in &upcoming {
+                    match sources.last_mut() {
+                        Some((source, count)) if *source == entry.source() => *count += 1,
+                        _ => sources.push((entry.source(), 1)),
+                    }
+                }
+                log::debug!("soloist: the daemon lists {sources:?} next");
                 let uris = |keep: fn(&wire::Queued) -> bool| {
                     upcoming
                         .iter()

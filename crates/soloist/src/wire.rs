@@ -125,6 +125,11 @@ pub(super) struct Queued {
 }
 
 impl Queued {
+    /// Where the entry comes from, as the program names it.
+    pub(super) fn source(&self) -> &str {
+        &self.source
+    }
+
     /// Whether somebody queued the entry by hand, as opposed to it coming from the album or
     /// playlist that plays, or from autoplay.
     pub(super) fn queued(&self) -> bool {
