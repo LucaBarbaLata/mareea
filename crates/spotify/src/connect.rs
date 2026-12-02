@@ -2127,15 +2127,29 @@ fn play_command(start: &Start, username: &str) -> Option<serde_json::Value> {
         Some(collection) => collection_uri(collection, username),
         None => track.clone()?,
     };
+    let mut options = serde_json::json!({
+        "skip_to": track.map(|uri| serde_json::json!({ "track_uri": uri })),
+        "seek_to": start.position.as_millis() as u64,
+        "initially_paused": !start.playing,
+    });
+    // a start that says nothing of them leaves the device's own
+    let mut overrides = serde_json::Map::new();
+    if let Some(shuffle) = start.shuffle {
+        overrides.insert("shuffling_context".to_owned(), shuffle.into());
+    }
+    if let Some(repeat) = start.repeat {
+        let (context, track) = (repeat != Repeat::Off, repeat == Repeat::One);
+        overrides.insert("repeating_context".to_owned(), context.into());
+        overrides.insert("repeating_track".to_owned(), track.into());
+    }
+    if !overrides.is_empty() {
+        options["player_options_override"] = overrides.into();
+    }
     Some(serde_json::json!({
         "endpoint": "play",
         "context": { "uri": context, "url": format!("context://{context}"), "metadata": {} },
         "play_origin": { "feature_identifier": "sonora", "feature_version": SEMVER },
-        "options": {
-            "skip_to": track.map(|uri| serde_json::json!({ "track_uri": uri })),
-            "seek_to": start.position.as_millis() as u64,
-            "initially_paused": !start.playing,
-        },
+        "options": options,
         "logging_params": {},
     }))
 }
