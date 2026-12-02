@@ -180,6 +180,41 @@ pub(crate) fn tell_pick(pick: Pick) -> bool {
     }
 }
 
+/// The listener's saved tracks, as a collection to start a track inside (see [`start_inside`]).
+pub const SAVED: &str = "spotify:collection";
+
+type Starter = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+/// Who starts a track inside its collection (see [`start_inside`]).
+static STARTER: std::sync::Mutex<Option<Starter>> = std::sync::Mutex::new(None);
+
+/// Has `starter` start a track (its URI) inside a collection (its URI, or [`SAVED`]) on the
+/// daemon, the way Spotify's apps do over Spotify Connect: straight at the track, however far in.
+/// The daemon's own `play` only starts a collection at its beginning, to be skipped forward from.
+/// `starter` says whether it could ask; a track the daemon does not reach is played on its own.
+pub fn start_inside(starter: impl Fn(&str, &str) -> bool + Send + Sync + 'static) {
+    *STARTER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(starter));
+}
+
+/// Whether a host starts tracks inside their collections.
+pub fn starts_inside() -> bool {
+    STARTER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some()
+}
+
+/// Asks the host to start `track` inside `context`. Says whether it could, or `None` without one.
+pub(crate) fn ask_start(track: &str, context: &str) -> Option<bool> {
+    STARTER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(|starter| starter(track, context))
+}
+
 /// Whether Spotify builds Soloist for this computer.
 pub fn supported() -> bool {
     binary::archive().is_some()

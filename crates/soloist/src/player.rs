@@ -616,7 +616,16 @@ impl Brain {
         // it would play after this one. Moving on to it is the only way to take it off.
         let stale = self.fed.take().filter(|fed| self.queue.contains(fed));
         if let Some(context) = self.track.as_ref().and_then(|track| track.context.clone()) {
-            return self.enter(context, opening);
+            match self.enter_through_host(&context, opening, stale.is_some()) {
+                Some(true) => return,
+                // the host cannot reach the daemon: the track is played on its own
+                Some(false) => {
+                    if let Some(track) = self.track.as_mut() {
+                        track.context = None;
+                    }
+                }
+                None => return self.enter(context, opening),
+            }
         }
         let wanted = stale.as_ref() == Some(&uri);
         if let Some(track) = self.track.as_mut() {
@@ -636,6 +645,42 @@ impl Brain {
         if !wanted {
             self.send("play", json!({ "uri": uri }));
         }
+    }
+
+    /// Has the host start the wanted track inside its collection (`crate::start_inside`), or skips
+    /// to it when the daemon has it next anyway. Says whether it is on its way, or `None` without
+    /// such a host. No command of ours starts it, so there is none to wait for: the daemon's
+    /// reports of the track count at once.
+    fn enter_through_host(&mut self, context: &str, opening: bool, stale: bool) -> Option<bool> {
+        let next = self.active && self.skipping == 0 && self.listed == self.heard.uri;
+        let track = self.track.as_mut()?;
+        if !crate::starts_inside() {
+            return None;
+        }
+        track.asked = Instant::now();
+        track.entering = false;
+        if next && self.upcoming.first() == Some(&track.uri) {
+            track.starter = "skip_next";
+            if opening {
+                self.mute();
+            }
+            self.skip(1);
+            return Some(true);
+        }
+        if !crate::ask_start(&track.uri, context)? {
+            return Some(false);
+        }
+        log::debug!("soloist: the host starts {} inside {context}", track.uri);
+        track.starter = "play";
+        track.accepted = true;
+        if opening || stale {
+            self.mute();
+        }
+        // a track Sonora queued and no longer wants would play after this one
+        if stale {
+            self.skip(1);
+        }
+        Some(true)
     }
 
     /// Starts the wanted track inside its album or playlist. Inside that collection already,

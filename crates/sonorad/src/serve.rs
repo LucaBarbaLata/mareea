@@ -120,6 +120,8 @@ const ARTIST_KNOWN: usize = 30;
 const LOCAL_GRACE: Duration = Duration::from_secs(4);
 /// How long the song another device plays may take to read. The Spotify Connect loop waits on it.
 const REMOTE_READ: Duration = Duration::from_secs(3);
+/// How long after a start sent to Soloist the same start coming back is its refusal.
+const SENT_START: Duration = Duration::from_secs(10);
 /// With how many tracks left after the current one autoplay adds more (`top_up`). Late, so a
 /// queue shows its own songs until near its end; one ahead, so a skip does not outrun the read.
 const AUTOPLAY_AHEAD: usize = 1;
@@ -647,6 +649,8 @@ struct Inner {
     queued: usize,
     /// How many tracks at the end of the queue, and of `original`, autoplay put there (`top_up`).
     radio: usize,
+    /// The tracks queued by hand that the collection does not hold (`within`).
+    extra: HashSet<String>,
     shuffle: bool,
     repeat: Repeat,
     /// The collection the queue was started from, as Spotify Connect names it.
@@ -698,6 +702,8 @@ struct App {
     ui_turn: AtomicU64,
     /// Counts Spotify Connect starts, so a start tried again gives way to a later one.
     start_turn: AtomicU64,
+    /// The track last started on Soloist inside its collection, and when (`start_on_soloist`).
+    sent_start: Mutex<Option<(String, Instant)>>,
     /// Told whenever what comes next changes, for autoplay to look at what is left (`top_up`).
     moved: Notify,
     link: Option<Arc<Connect>>,
@@ -1003,6 +1009,45 @@ impl App {
         });
     }
 
+    /// Starts `track` inside `context` on Soloist over Spotify Connect, as a phone does, for the
+    /// soloist crate (`soloist::start_inside`). Says whether Soloist is there to be asked.
+    fn start_on_soloist(&self, track: &str, context: &str) -> bool {
+        let device = locked(&self.roster_devices)
+            .iter()
+            .find(|d| d.name == self.device_name)
+            .map(|d| d.id.clone());
+        let (Some(link), Some(device)) = (&self.link, device) else {
+            return false;
+        };
+        let collection = if let Some(id) = context.strip_prefix("spotify:playlist:") {
+            Collection::Playlist(id.to_owned())
+        } else if let Some(id) = context.strip_prefix("spotify:album:") {
+            Collection::Album(id.to_owned())
+        } else if context == soloist::SAVED {
+            Collection::Saved
+        } else {
+            return false;
+        };
+        let Some(id) = track.strip_prefix("spotify:track:") else {
+            return false;
+        };
+        *locked(&self.sent_start) = Some((id.to_owned(), Instant::now()));
+        link.send(Request::Control(
+            device,
+            Command::Start(Start {
+                state: Arc::new(Snapshot {
+                    track: Some(QueuedTrack::new(id.to_owned(), false)),
+                    context: Some(collection),
+                    playing: true,
+                    ..Snapshot::default()
+                }),
+                preserve_queue: false,
+                restart: true,
+            }),
+        ));
+        true
+    }
+
     /// With Soloist, it is the TV on the account's device list (named like this device): once it
     /// is signed in, this device leaves the list, so the phone shows one TV, and only watches what
     /// plays elsewhere (`on_roster`); when Soloist has not been signed in for `SOLOIST_GONE`, this
@@ -1066,6 +1111,7 @@ impl App {
         inner.index = index.min(list.len() - 1);
         inner.queued = 0;
         inner.radio = 0;
+        inner.extra.clear();
         inner.original = list.clone();
         inner.queue = list;
         inner.context = context;
@@ -1091,6 +1137,7 @@ impl App {
             self.publish(inner);
             return Ok(());
         };
+        self.player.within(within(inner));
         if play {
             self.player.load(&track.id, at, false)?;
         } else {
@@ -1266,6 +1313,11 @@ impl App {
             .map_or(inner.original.len(), |i| {
                 (i + 1 + ahead).min(inner.original.len())
             });
+        if let Some(id) = &track.id
+            && !inner.original.iter().any(|t| t.id.as_ref() == Some(id))
+        {
+            inner.extra.insert(id.clone());
+        }
         inner.original.insert(in_original, track.clone());
         inner.queue.insert(at, track);
         inner.queued += 1;
@@ -1333,6 +1385,14 @@ impl App {
             PlaybackEvent::Ended { .. } => {
                 if let Err(error) = self.advance(&mut inner, true) {
                     log::warn!("serve: cannot load the next track: {error:#}");
+                }
+                return;
+            }
+            // one of Spotify's apps went back inside the collection, and that song plays already
+            PlaybackEvent::SteppedBack { .. } => {
+                inner.index = inner.index.saturating_sub(1);
+                if let Err(error) = self.load_current(&mut inner) {
+                    log::warn!("serve: cannot go back a track: {error:#}");
                 }
                 return;
             }
@@ -1757,6 +1817,18 @@ impl App {
                 Ok(track) => self.enqueue(track, false),
                 Err(error) => log::warn!("connect: cannot queue {id}: {error:#}"),
             },
+            // Soloist refused a start asked below (`start_on_soloist`), which comes back as one to
+            // play here; the soloist crate plays the track on its own by then
+            Command::Start(start)
+                if locked(&self.sent_start)
+                    .as_ref()
+                    .is_some_and(|(track, at)| {
+                        at.elapsed() < SENT_START
+                            && start.state.track.as_ref().map(|t| &t.id) == Some(track)
+                    }) =>
+            {
+                log::warn!("connect: Soloist did not take a start inside its collection");
+            }
             Command::Start(start) => {
                 let turn = self.start_turn.fetch_add(1, Ordering::AcqRel) + 1;
                 if let Err(error) = self.remote_start(start.clone()).await {
@@ -1888,6 +1960,7 @@ impl App {
         inner.index = index;
         inner.queued = 0;
         inner.radio = 0;
+        inner.extra.clear();
         inner.context = context;
         inner.claimed = true;
         Self::play_here(&mut inner);
@@ -2141,6 +2214,16 @@ fn connect_volume(now: f32, asked: f32) -> f32 {
     }
 }
 
+/// The collection the current track plays in, in its own order, so Soloist starts it inside and
+/// the account's other apps show what comes next. None while the queue shuffles or repeats one
+/// track, and for a track queued by hand or added by autoplay.
+fn within(inner: &Inner) -> Option<&Collection> {
+    let id = inner.queue.get(inner.index)?.id.as_ref()?;
+    let own = inner.index < inner.queue.len().saturating_sub(inner.radio);
+    let follows = own && !inner.shuffle && inner.repeat != Repeat::One && !inner.extra.contains(id);
+    inner.context.as_ref().filter(|_| follows)
+}
+
 /// The track that plays after the current one; none on repeat one or at the end of the queue.
 fn upcoming(inner: &Inner) -> Option<&Track> {
     if inner.repeat == Repeat::One {
@@ -2276,6 +2359,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             index: 0,
             queued: 0,
             radio: 0,
+            extra: HashSet::new(),
             shuffle: false,
             repeat: Repeat::Off,
             context: None,
@@ -2301,6 +2385,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         genre_pages: Mutex::new(HashMap::new()),
         ui_turn: AtomicU64::new(0),
         start_turn: AtomicU64::new(0),
+        sent_start: Mutex::new(None),
         moved: Notify::new(),
         link: session.api.connect(),
         tv_volume,
@@ -2344,6 +2429,16 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn(async move { app.follow_pick(pick).await });
             }
+        });
+    }
+
+    // and what is started here starts in its album, playlist or Liked Songs there
+    if app.soloist {
+        let starter = Arc::downgrade(&app);
+        soloist::start_inside(move |track, context| {
+            starter
+                .upgrade()
+                .is_some_and(|app| app.start_on_soloist(track, context))
         });
     }
 
