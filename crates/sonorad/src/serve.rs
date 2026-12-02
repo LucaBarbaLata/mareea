@@ -38,6 +38,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use logic::station;
 use music::connect::{
     Collection, Command, Connect, Device, DeviceKind, Event, Jam, Naming, QueuedTrack,
     Repeat as RemoteRepeat, Request, Roster, Snapshot, Start,
@@ -49,7 +50,7 @@ use music::{
     ProviderSession, Quality, ReleaseType, SavedArtist, Track, TrackKey, Transcode,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
@@ -119,6 +120,9 @@ const ARTIST_KNOWN: usize = 30;
 const LOCAL_GRACE: Duration = Duration::from_secs(4);
 /// How long the song another device plays may take to read. The Spotify Connect loop waits on it.
 const REMOTE_READ: Duration = Duration::from_secs(3);
+/// With how many tracks left after the current one autoplay adds more (`top_up`). Late, so a
+/// queue shows its own songs until near its end; one ahead, so a skip does not outrun the read.
+const AUTOPLAY_AHEAD: usize = 1;
 /// How many of another device's upcoming songs the queue panel lists.
 const REMOTE_QUEUE: usize = 40;
 /// The waits before a Spotify Connect start that failed is tried again. Right after a restart or
@@ -641,6 +645,8 @@ struct Inner {
     /// How many of the tracks right after `index` were queued by hand, so the next one queued goes
     /// after them and before the rest of the list, as Spotify's queue does.
     queued: usize,
+    /// How many tracks at the end of the queue, and of `original`, autoplay put there (`top_up`).
+    radio: usize,
     shuffle: bool,
     repeat: Repeat,
     /// The collection the queue was started from, as Spotify Connect names it.
@@ -692,6 +698,8 @@ struct App {
     ui_turn: AtomicU64,
     /// Counts Spotify Connect starts, so a start tried again gives way to a later one.
     start_turn: AtomicU64,
+    /// Told whenever what comes next changes, for autoplay to look at what is left (`top_up`).
+    moved: Notify,
     link: Option<Arc<Connect>>,
     /// The TV's own volume, which Spotify Connect and the UI move when it is there.
     tv_volume: Option<TvVolume>,
@@ -1057,6 +1065,7 @@ impl App {
         let mut inner = self.lock();
         inner.index = index.min(list.len() - 1);
         inner.queued = 0;
+        inner.radio = 0;
         inner.original = list.clone();
         inner.queue = list;
         inner.context = context;
@@ -1110,6 +1119,64 @@ impl App {
         {
             log::debug!("playback: cannot line up {id}: {error:#}");
         }
+        self.moved.notify_one();
+    }
+
+    /// Keeps the music going past the end of the queue, as Spotify's autoplay does: with at most
+    /// `AUTOPLAY_AHEAD` tracks left after the current one, the radio of the last one goes after
+    /// it, without what the queue already holds. Repeat needs none.
+    async fn top_up(&self) {
+        let (seed, heard) = {
+            let inner = self.lock();
+            let ahead = inner.queue.len().saturating_sub(inner.index + 1);
+            if inner.repeat != Repeat::Off || ahead > AUTOPLAY_AHEAD || inner.status.state == "idle"
+            {
+                return;
+            }
+            let Some(seed) = inner.queue.last().cloned() else {
+                return;
+            };
+            let heard = inner.queue.iter().filter_map(|t| t.id.clone());
+            (seed, heard.collect::<HashSet<_>>())
+        };
+        let Some(id) = seed.id.as_deref() else {
+            return;
+        };
+        let mut tracks = match self.api.track_radio(id, None).await {
+            Ok((tracks, _)) => tracks,
+            Err(error) => {
+                return log::warn!("autoplay: no radio of {}: {error:#}", seed.name);
+            }
+        };
+        station::unheard(&mut tracks, &heard);
+        if tracks.is_empty() {
+            return log::info!("autoplay: the radio of {} has nothing new", seed.name);
+        }
+        let mut inner = self.lock();
+        // another play, repeat or a song queued last meanwhile: that change is looked at on its own
+        let last = inner.queue.last().and_then(|t| t.id.as_deref());
+        if inner.repeat != Repeat::Off || last != Some(id) {
+            return;
+        }
+        log::info!(
+            "autoplay: {} songs of the radio of {} go after it",
+            tracks.len(),
+            seed.name
+        );
+        // the last track ended, or was skipped, before its radio was read
+        let waiting = inner.index >= inner.queue.len() && inner.remote.is_none();
+        inner.radio += tracks.len();
+        inner.original.extend(tracks.iter().cloned());
+        inner.queue.extend(tracks);
+        if waiting {
+            if let Err(error) = self.load_current(&mut inner) {
+                log::warn!("autoplay: cannot go on: {error:#}");
+            }
+            return;
+        }
+        inner.status.queue_len = inner.queue.len();
+        self.publish(&inner);
+        self.line_up(&inner);
     }
 
     /// Moves on after a track, as the repeat mode says.
@@ -1160,9 +1227,10 @@ impl App {
         }
         inner.shuffle = on;
         if on {
-            // the songs queued by hand stay next
+            // the songs queued by hand stay next, the ones autoplay added stay last
             let from = (inner.index + 1 + inner.queued).min(inner.queue.len());
-            fastrand::shuffle(&mut inner.queue[from..]);
+            let to = inner.queue.len().saturating_sub(inner.radio).max(from);
+            fastrand::shuffle(&mut inner.queue[from..to]);
         } else if let Some(current) = inner.queue.get(inner.index).map(|t| t.id.clone()) {
             inner.queued = 0;
             inner.queue = inner.original.clone();
@@ -1225,6 +1293,15 @@ impl App {
         let mut inner = self.lock();
         inner.repeat = repeat;
         inner.status.repeat = repeat.as_str();
+        // repeating the collection goes back to its start, not on into autoplay's songs
+        let own = inner.queue.len().saturating_sub(inner.radio);
+        if repeat == Repeat::All && inner.index < own {
+            let original = inner.original.len().saturating_sub(inner.radio);
+            inner.queue.truncate(own);
+            inner.original.truncate(original);
+            inner.radio = 0;
+            inner.status.queue_len = own;
+        }
         self.publish(&inner);
         self.line_up(&inner);
     }
@@ -1696,6 +1773,7 @@ impl App {
                 inner.queue.truncate(keep);
                 inner.queue.extend(tracks);
                 inner.queued = 0;
+                inner.radio = 0;
                 inner.status.queue_len = inner.queue.len();
                 self.publish(&inner);
                 self.line_up(&inner);
@@ -1752,6 +1830,7 @@ impl App {
             let keep = (inner.index + 1).min(inner.queue.len());
             inner.queue.truncate(keep);
             inner.queue.extend(tracks);
+            inner.radio = 0;
             inner.status.queue_len = inner.queue.len();
             self.publish(&inner);
             return Ok(());
@@ -1808,6 +1887,7 @@ impl App {
         inner.original = original;
         inner.index = index;
         inner.queued = 0;
+        inner.radio = 0;
         inner.context = context;
         inner.claimed = true;
         Self::play_here(&mut inner);
@@ -2195,6 +2275,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             original: Vec::new(),
             index: 0,
             queued: 0,
+            radio: 0,
             shuffle: false,
             repeat: Repeat::Off,
             context: None,
@@ -2220,6 +2301,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         genre_pages: Mutex::new(HashMap::new()),
         ui_turn: AtomicU64::new(0),
         start_turn: AtomicU64::new(0),
+        moved: Notify::new(),
         link: session.api.connect(),
         tv_volume,
         device_name: std::env::var("SONORAD_NAME").unwrap_or_else(|_| DEVICE_NAME.to_owned()),
@@ -2264,6 +2346,14 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             }
         });
     }
+
+    let autoplay = app.clone();
+    tokio::spawn(async move {
+        loop {
+            autoplay.moved.notified().await;
+            autoplay.top_up().await;
+        }
+    });
 
     // Spotify Connect: show up on the account's device list and take its commands
     if let Some(link) = app.link.clone() {
