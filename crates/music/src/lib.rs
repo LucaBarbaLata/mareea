@@ -149,6 +149,12 @@ pub trait MusicApi: Send + Sync {
         Ok(ArtistCatalogue::default())
     }
 
+    /// The releases the provider itself lists as the artist's popular ones, the most popular first.
+    /// Empty for one that keeps no such list.
+    async fn artist_popular_releases(&self, _artist_id: &str) -> Result<Vec<Album>> {
+        Ok(Vec::new())
+    }
+
     /// The artist's songs for playback, with popular tracks first when available.
     /// Providers extend the overview's tracks with their ranked catalogue or release order.
     async fn artist_tracks(&self, artist_id: &str) -> Result<Vec<Track>> {

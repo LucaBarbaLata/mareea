@@ -15,6 +15,8 @@ pub(crate) struct Overview {
     pub(crate) monthly_listeners: Option<u64>,
     pub(crate) tracks: Vec<(String, Option<u64>)>,
     pub(crate) albums: Vec<Album>,
+    /// The releases Spotify lists as the artist's popular ones, in its order.
+    pub(crate) popular: Vec<Album>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +63,7 @@ struct Discography {
     singles: ReleaseGroups,
     #[serde(default)]
     compilations: ReleaseGroups,
+    popular_releases_albums: Option<Releases>,
 }
 
 #[derive(Deserialize)]
@@ -202,6 +205,7 @@ fn overview(data: Data, artist_id: &str) -> Result<Overview> {
         albums,
         singles,
         compilations,
+        popular_releases_albums,
     } = discography;
     let tracks = top_tracks
         .into_iter()
@@ -221,6 +225,11 @@ fn overview(data: Data, artist_id: &str) -> Result<Overview> {
         channel: false,
     };
     let albums = releases(albums, singles, compilations, &artist_ref);
+    let popular = popular_releases_albums
+        .into_iter()
+        .flat_map(|releases| releases.items)
+        .map(|release| album(release, &artist_ref))
+        .collect();
 
     Ok(Overview {
         name: artist.profile.name,
@@ -248,6 +257,7 @@ fn overview(data: Data, artist_id: &str) -> Result<Overview> {
         monthly_listeners: artist.stats.and_then(|stats| stats.monthly_listeners),
         tracks,
         albums,
+        popular,
     })
 }
 

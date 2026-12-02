@@ -79,6 +79,10 @@ impl MusicApi for LibrespotClient {
         artists::catalogue(&self.session, artist_id, known.to_vec()).await
     }
 
+    async fn artist_popular_releases(&self, artist_id: &str) -> Result<Vec<Album>> {
+        Ok(pathfinder::artist(&self.session, artist_id).await?.popular)
+    }
+
     async fn artist_tracks(&self, artist_id: &str) -> Result<Vec<Track>> {
         artists::tracks(&self.session, artist_id).await
     }

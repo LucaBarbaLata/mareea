@@ -49,13 +49,14 @@ async fn run(args: Vec<String>) -> Result<()> {
         "play" => play(&provider, arg).await,
         "serve" => serve::run(restore(&provider).await?).await,
         "soloist" => solo::run(arg).await,
+        "artist" => artist(&provider, arg).await,
         "lyrics" => {
             let api = restore(&provider).await?.api;
             let sources = serve::lyric_sources();
             sheets::run(api, sources, &serve::LYRICS_PRIORITY, &args[1..]).await
         }
         other => bail!(
-            "usage: sonorad <login | probe [query] | play [query] | serve | lyrics [songs | track id...] | soloist [status | fetch | pair | on | off]> (got `{other}`)"
+            "usage: sonorad <login | probe [query] | play [query] | serve | artist <name> | lyrics [songs | track id...] | soloist [status | fetch | pair | on | off]> (got `{other}`)"
         ),
     }
 }
@@ -125,6 +126,34 @@ async fn probe(provider: &SpotifyProvider, query: Option<&str>) -> Result<()> {
         }
         Err(error) => println!("search: ERROR {error:#}"),
     }
+    Ok(())
+}
+
+/// Prints the albums of the artist `name` finds, as Spotify lists the popular ones, as the artist page
+/// orders them with that list, and without it.
+async fn artist(provider: &SpotifyProvider, name: Option<&str>) -> Result<()> {
+    let api = restore(provider).await?.api;
+    let name = name.context("which artist?")?;
+    let found = api.search_artists(name).await?;
+    let found = found.first().context("no such artist")?;
+    let known = vec![music::Track::default(); 30];
+    let (popular, catalogue, songs) = tokio::join!(
+        api.artist_popular_releases(&found.id),
+        api.artist_catalogue(&found.id, &known),
+        api.artist_tracks(&found.id)
+    );
+    let (popular, releases, songs) = (popular?, catalogue?.albums, songs?);
+    println!("{} ({} releases)", found.name, releases.len());
+    let show = |what: &str, albums: &[music::Album]| {
+        println!("  {what}:");
+        for album in albums.iter().take(10) {
+            println!("    {} {:?} {}", album.year, album.release_type, album.name);
+        }
+    };
+    show("Spotify's popular releases", &popular);
+    let page = serve::popular_albums(releases.clone(), &popular, &songs);
+    show("the page", &page);
+    show("before", &serve::popular_albums(releases, &[], &songs));
     Ok(())
 }
 

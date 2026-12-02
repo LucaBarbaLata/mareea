@@ -367,11 +367,13 @@ fn album_dto(album: &Album) -> AlbumDto {
     }
 }
 
-/// The artist's own albums and EPs, the most popular first. An album weighs as its three most
-/// popular songs on `songs` (the artist's list, each song once), the first counting most.
-/// Releases none of those songs come from, such as a later edition of an album, go last, newest
-/// first. An artist with no albums or EPs gets their singles instead.
-fn popular_albums(releases: Vec<Album>, songs: &[Track]) -> Vec<Album> {
+/// The artist's own albums and EPs, the most popular first: the ones on `popular`, Spotify's own list,
+/// in its order, then the rest by weight, and a box set only after the album it is of
+/// (`albums_before_box_sets`). An album weighs as its three most popular songs on
+/// `songs` (the artist's list, each song once), the first counting most. Releases none of those
+/// songs come from, such as a later edition of an album, go last, newest first. An artist with no
+/// albums or EPs gets their singles instead.
+pub fn popular_albums(releases: Vec<Album>, popular: &[Album], songs: &[Track]) -> Vec<Album> {
     let mut found: HashMap<&str, Vec<u32>> = HashMap::new();
     for song in songs {
         if let Some(album) = song.album_id.as_deref() {
@@ -395,8 +397,46 @@ fn popular_albums(releases: Vec<Album>, songs: &[Track]) -> Vec<Album> {
             .collect(),
     };
     // the releases come newest first and the sort is stable, so ties stay newest first
-    albums.sort_by_cached_key(|album| std::cmp::Reverse(weight(album)));
+    albums.sort_by_cached_key(|album| {
+        let listed = popular.iter().position(|known| known.id == album.id);
+        (
+            listed.unwrap_or(usize::MAX),
+            std::cmp::Reverse(weight(album)),
+        )
+    });
+    albums_before_box_sets(&mut albums);
     albums
+}
+
+/// Puts the plain edition of an album in the place of a box set of it that comes first, and the box
+/// set right after. Spotify credits Metallica's best known songs to "Metallica (Remastered Deluxe
+/// Box Set)" and lists that one first itself (Luca, 2026-12-02, wants the album there).
+fn albums_before_box_sets(albums: &mut Vec<Album>) {
+    let boxed = |album: &Album| album.name.to_lowercase().contains("box set");
+    let title = |album: &Album| {
+        let name = album.name.to_lowercase();
+        let end = name.find(['(', '[']).unwrap_or(name.len());
+        name[..end].trim().to_owned()
+    };
+    let live = |album: &Album| {
+        let name = album.name.to_lowercase();
+        name.split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == "live")
+    };
+    for at in 0..albums.len() {
+        if !boxed(&albums[at]) {
+            continue;
+        }
+        let of = title(&albums[at]);
+        let same = |album: &Album| !boxed(album) && !live(album) && title(album) == of;
+        if of.is_empty() || albums[..at].iter().any(same) {
+            continue;
+        }
+        if let Some(plain) = albums[at..].iter().position(same) {
+            let album = albums.remove(at + plain);
+            albums.insert(at, album);
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -3111,11 +3151,16 @@ async fn album_tracks(State(app): AppState, Path(id): Path<String>) -> ApiResult
 /// and it runs beside the song list instead of after it.
 async fn artist_page(State(app): AppState, Path(id): Path<String>) -> ApiResult<ArtistDto> {
     let known = vec![Track::default(); ARTIST_KNOWN];
-    let (songs, catalogue) = tokio::join!(
+    let (songs, catalogue, popular) = tokio::join!(
         app.fetch_list("artist", &id),
-        app.api.artist_catalogue(&id, &known)
+        app.api.artist_catalogue(&id, &known),
+        app.api.artist_popular_releases(&id)
     );
     let songs = songs?;
+    let popular = popular.unwrap_or_else(|error| {
+        log::warn!("serve: no popular releases of artist {id}: {error:#}");
+        Vec::new()
+    });
     let releases = match catalogue {
         Ok(catalogue) => catalogue.albums,
         Err(error) => {
@@ -3125,7 +3170,7 @@ async fn artist_page(State(app): AppState, Path(id): Path<String>) -> ApiResult<
     };
     Ok(Json(ArtistDto {
         top: songs.iter().take(ARTIST_TOP).map(dto).collect(),
-        albums: popular_albums(releases, &songs)
+        albums: popular_albums(releases, &popular, &songs)
             .iter()
             .map(album_dto)
             .collect(),
