@@ -222,6 +222,9 @@ struct Worker {
     info: DeviceInfo,
     streams: Subscriptions,
     enabled: bool,
+    /// Whether the device is registered hidden, as one that plays nothing: Spotify tells only a
+    /// registered device what the others play. Never set together with `enabled`.
+    observing: bool,
     /// The dealer is started once and cannot be restarted on the same session.
     started: bool,
     /// Whether that one start failed, which leaves the device off until the session is replaced.
@@ -304,6 +307,7 @@ impl Worker {
             info,
             streams: Subscriptions::new(),
             enabled: false,
+            observing: false,
             started: false,
             launch_failed: false,
             start_at: None,
@@ -401,6 +405,7 @@ impl Worker {
     async fn input(&mut self, input: Input) {
         match input {
             Input::Enable(on) => self.enable(on).await,
+            Input::Observe => self.observe().await,
             Input::Rename(naming) => {
                 self.info.name = device_name(&naming);
                 self.rename_at = Some(Instant::now() + RENAME_DELAY);
@@ -713,7 +718,8 @@ impl Worker {
     }
 
     async fn enable(&mut self, on: bool) {
-        if self.enabled == on {
+        let observing = std::mem::take(&mut self.observing);
+        if self.enabled == on && !observing {
             return;
         }
         self.enabled = on;
@@ -728,12 +734,31 @@ impl Worker {
         }
     }
 
+    /// Swaps the listed device for a hidden one, which the account's apps do not show.
+    async fn observe(&mut self) {
+        if self.observing {
+            return;
+        }
+        self.enabled = false;
+        self.observing = true;
+        self.active_since = None;
+        match self.started {
+            false => self.start().await,
+            // otherwise the connection id announces it once it comes
+            true if self.connected => {
+                self.unlist().await;
+                self.announce().await;
+            }
+            true => {}
+        }
+    }
+
     /// Starts the dealer once Spotify can be reached. It launches only once per session, so the
     /// token it needs is fetched first, and a failure there tries again later rather than spend
     /// the launch. A Jam link held for the dealer is answered as unreadable whenever a try fails.
     async fn start(&mut self) {
         self.start_at = None;
-        if !self.enabled || self.started {
+        if !(self.enabled || self.observing) || self.started {
             return;
         }
         // the token is cached, so the launch does not ask for it again, and the dealer's address
@@ -780,7 +805,7 @@ impl Worker {
             self.out.send(Event::LibraryChanged).ok();
         }
         self.connected = true;
-        if self.enabled {
+        if self.enabled || self.observing {
             self.announce().await;
         }
         if let Some(link) = self.held.take() {
@@ -798,8 +823,12 @@ impl Worker {
             true => "playback on another device",
             false => "no playback elsewhere",
         };
+        let standing = match self.observing {
+            true => "watching unlisted",
+            false => "listed",
+        };
         log::info!(
-            "connect: listed, other devices: {}, {elsewhere}",
+            "connect: {standing}, other devices: {}, {elsewhere}",
             roster.devices.len()
         );
         self.out.send(Event::Roster(roster)).ok();
@@ -819,9 +848,12 @@ impl Worker {
     async fn withdraw(&mut self) {
         self.active_since = None;
         self.out.send(Event::Roster(Roster::default())).ok();
-        if !self.connected {
-            return;
+        if self.connected {
+            self.unlist().await;
         }
+    }
+
+    async fn unlist(&mut self) {
         if let Err(error) = self.session.spclient().delete_connect_state_request().await {
             log::warn!("connect: cannot leave the device list: {error}");
         }
@@ -1106,6 +1138,15 @@ impl Worker {
         let mut info = self.info.clone();
         if let Some(now) = &self.now {
             info.volume = volume_word(now.volume);
+        }
+        if self.observing {
+            info.can_play = false;
+            info.capabilities = MessageField::some(Capabilities {
+                hidden: true,
+                needs_full_player_state: true,
+                supports_gzip_pushes: true,
+                ..Default::default()
+            });
         }
         PutStateRequest {
             member_type: EnumOrUnknown::new(MemberType::CONNECT_STATE),

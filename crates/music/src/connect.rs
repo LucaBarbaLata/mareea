@@ -275,6 +275,9 @@ pub enum Event {
 /// Requests sent to the provider's worker; replies arrive through `Event`.
 pub enum Request {
     Enable(bool),
+    /// Takes this device off the account's list but goes on hearing what the other devices play,
+    /// and steering them, until the next `Enable`. A provider that cannot only leaves the list.
+    Observe,
     Rename(Naming),
     /// Publishing claims playback, so only listener-initiated playback should be reported.
     Publish(Option<std::sync::Arc<Snapshot>>),
