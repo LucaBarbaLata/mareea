@@ -182,6 +182,12 @@ impl MusicApi for LibrespotClient {
         Ok((radio::track_radio(&self.session, track_id).await?, None))
     }
 
+    async fn track_radio_playlist(&self, track_id: &str) -> Result<Option<String>> {
+        radio::track_radio_playlist(&self.session, track_id)
+            .await
+            .map(Some)
+    }
+
     async fn collection_radio(
         &self,
         seed: RadioSeed,

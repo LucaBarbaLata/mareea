@@ -126,6 +126,8 @@ const SENT_START: Duration = Duration::from_secs(10);
 /// How long after a play from the TV its shuffle and repeat hold against the ones Soloist last
 /// played with, which it reports as it starts.
 const ASSERT: Duration = Duration::from_secs(4);
+/// How many songs' radios are remembered as the playlists they are.
+const RADIOS: usize = 200;
 /// How many songs of the queue the UI lists.
 const QUEUE_SHOWN: usize = 60;
 /// With how many tracks left after the current one autoplay adds more (`top_up`). Late, so a
@@ -713,6 +715,8 @@ struct App {
     ui_turn: AtomicU64,
     /// Counts Spotify Connect starts, so a start tried again gives way to a later one.
     start_turn: AtomicU64,
+    /// The playlists Spotify keeps the radios read here as, by the song's id.
+    radios: Mutex<HashMap<String, String>>,
     /// The track last started on Soloist inside its collection, and when (`start_on_soloist`).
     sent_start: Mutex<Option<(String, Instant)>>,
     /// When a play was last started from this device's own UI (`follow_order`).
@@ -1723,10 +1727,24 @@ impl App {
         self.show_player();
     }
 
-    /// A song's radio, the song first, as Spotify's "Go to song radio" plays it.
+    /// A song's radio, the song first, as Spotify's "Go to song radio" plays it. It is a playlist
+    /// of Spotify's, kept in `radios` so it plays as one.
     async fn song_radio(&self, id: &str) -> Result<Vec<Track>> {
-        let (mut list, _) = self.api.track_radio(id, None).await?;
-        if list.first().and_then(|t| t.id.as_deref()) != Some(id) {
+        let playlist = self.api.track_radio_playlist(id).await?;
+        let mut list = match &playlist {
+            Some(playlist) => self.api.playlist_tracks(playlist).await?,
+            None => self.api.track_radio(id, None).await?.0,
+        };
+        let at = list.iter().position(|t| t.id.as_deref() == Some(id));
+        if let Some(playlist) = playlist {
+            log::debug!("radio: {id} is playlist {playlist}, the song at {at:?}");
+            let mut radios = locked(&self.radios);
+            if radios.len() >= RADIOS {
+                radios.clear();
+            }
+            radios.insert(id.to_owned(), playlist);
+        }
+        if at != Some(0) {
             list.retain(|t| t.id.as_deref() != Some(id));
             list.insert(0, self.find_track(id).await?);
         }
@@ -2621,6 +2639,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         genre_pages: Mutex::new(HashMap::new()),
         ui_turn: AtomicU64::new(0),
         start_turn: AtomicU64::new(0),
+        radios: Mutex::new(HashMap::new()),
         sent_start: Mutex::new(None),
         started_at: Mutex::new(None),
         moved: Notify::new(),
@@ -3053,6 +3072,13 @@ async fn play(State(app): AppState, Query(query): Query<PlayQuery>) -> ApiResult
         _ => id,
     };
     let list = app.list(&query.kind, &id).await?;
+    let context = match query.kind.as_str() {
+        "radio" => locked(&app.radios)
+            .get(&id)
+            .cloned()
+            .map(Collection::Playlist),
+        _ => context,
+    };
     *locked(&app.started_at) = Some(Instant::now());
     app.start(list.to_vec(), query.index.unwrap_or(0), context)?;
     Ok(Json(app.status()))

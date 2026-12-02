@@ -389,6 +389,12 @@ pub trait MusicApi: Send + Sync {
         from: Option<&str>,
     ) -> Result<(Vec<Track>, Option<String>)>;
 
+    /// The playlist the provider keeps the station seeded by `track_id` as, for one that does.
+    /// Played from it, the station shows on the account's other devices.
+    async fn track_radio_playlist(&self, _track_id: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     /// The radio the provider builds from the whole `seed` collection `id`, paged the way
     /// `track_radio` is. Only a provider that lists `seed` in [`Capabilities::collection_radio`]
     /// is asked, and the app blends track radios of the collection's songs for any other.

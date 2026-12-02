@@ -35,18 +35,27 @@ pub async fn collection_radio(session: &Session, seed: RadioSeed, id: &str) -> R
     seeded(session, &format!("spotify:{kind}:{id}")).await
 }
 
+/// The id of the playlist Spotify builds a track's radio as.
+pub async fn track_radio_playlist(session: &Session, track_id: &str) -> Result<String> {
+    playlist_of(session, &format!("{TRACK_PREFIX}{track_id}")).await
+}
+
 /// The tracks of the radio playlist Spotify builds from the item at `uri`.
 async fn seeded(session: &Session, uri: &str) -> Result<Vec<Track>> {
+    let playlist_id = playlist_of(session, uri).await?;
+    playlists::playlist_tracks(session, &playlist_id).await
+}
+
+async fn playlist_of(session: &Session, uri: &str) -> Result<String> {
     let uri = SpotifyUri::from_uri(uri).context("invalid radio seed")?;
     let body = paced(|| session.spclient().get_radio_for_track(&uri))
         .await
         .context("cannot build radio")?;
     let response: RadioResponse =
         serde_json::from_slice(&body).context("cannot decode radio response")?;
-    let playlist_id =
-        radio_playlist_id(&response).context("radio response did not contain a playlist")?;
-
-    playlists::playlist_tracks(session, playlist_id).await
+    radio_playlist_id(&response)
+        .map(str::to_owned)
+        .context("radio response did not contain a playlist")
 }
 
 fn radio_playlist_id(response: &RadioResponse) -> Option<&str> {
