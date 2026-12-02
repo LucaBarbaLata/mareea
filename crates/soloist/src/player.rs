@@ -81,6 +81,11 @@ const SEEK_NEAR: Duration = Duration::from_secs(3);
 const OPENING: Duration = Duration::from_secs(1);
 /// The stretch at the end of a track in which a pause nobody asked for means it is over.
 const TAIL: Duration = Duration::from_secs(10);
+/// How close to its end a track that stopped has ended. Further from it, it was paused.
+const END_NEAR: Duration = Duration::from_millis(1500);
+/// How long a track that stopped at its end waits to be ended. Another device that takes playback
+/// stops the daemon too, and the daemon says it stopped before it says why.
+const STOP_PATIENCE: Duration = Duration::from_secs(2);
 /// How far past its length a track's clock may run before it is taken to have ended unsaid.
 const OVERRUN: Duration = Duration::from_secs(3);
 /// How long the daemon gets to say where such a track is before it is ended: one that stopped to
@@ -293,6 +298,8 @@ struct Track {
     answer: Option<Duration>,
     /// Whether the daemon was asked what it plays after this track (`feed`).
     listing: bool,
+    /// When it stopped within `TAIL` of its end, until that is known to be its end or a pause.
+    stopped: Option<Instant>,
 }
 
 impl Track {
@@ -323,6 +330,7 @@ impl Track {
         self.start = self.live();
         self.place(self.start);
         self.sent = false;
+        self.accepted = false;
         self.started = false;
         self.playing = false;
         self.seek = None;
@@ -330,6 +338,7 @@ impl Track {
         self.checked = None;
         self.answer = None;
         self.listing = false;
+        self.stopped = None;
     }
 }
 
@@ -592,6 +601,7 @@ impl Brain {
             checked: None,
             answer: None,
             listing: false,
+            stopped: None,
         });
         if joined {
             // where it is and how long, as a transfer joins it halfway through
@@ -939,8 +949,10 @@ impl Brain {
             return;
         }
         // a collection that never lists the track, or skips that went past it, leave it unstarted
-        // and muted, so it is played on its own
+        // and muted, so it is played on its own. Not one that waits parked: on 2026-12-02 that sent the
+        // laptop that had taken playback back to the song it had left.
         let lost = track.context.is_some()
+            && track.sent
             && track.accepted
             && !track.started
             && self.heard.uri != track.uri
@@ -953,7 +965,7 @@ impl Brain {
             self.send("play", json!({ "uri": uri }));
             return;
         }
-        let silent = track.accepted && !track.started && self.heard.uri == track.uri;
+        let silent = track.sent && track.accepted && !track.started && self.heard.uri == track.uri;
         if silent && now.duration_since(track.asked.max(track.probed)) > START_PROBE {
             track.probed = now;
             return self.send("get_state", json!({}));
@@ -968,6 +980,12 @@ impl Brain {
                 seek.asked = now;
                 let to = seek.to;
                 self.send("seek", json!({ "position_ms": millis(to) }));
+            }
+            return;
+        }
+        if let Some(since) = track.stopped {
+            if now.duration_since(since) > STOP_PATIENCE {
+                self.judge_stop(true);
             }
             return;
         }
@@ -1021,6 +1039,7 @@ impl Brain {
             }
             Event::PlaybackState(playback) => {
                 self.hear(playback);
+                self.judge_stop(false);
                 if self.picked.is_some() {
                     self.hand_pick();
                 }
@@ -1299,16 +1318,15 @@ impl Brain {
         }
         match self.heard.status {
             Status::Idle => self.finish(),
-            Status::Paused if !track.held && track.in_tail() => self.finish(),
-            Status::Paused => {
-                // paused from one of Spotify's apps, which Sonora follows
-                track.held = true;
-                if std::mem::replace(&mut track.playing, false) {
-                    let at = self.heard.position;
-                    track.place(at);
-                    self.report(PlaybackEvent::Paused { id, at });
+            Status::Paused if !track.held && track.in_tail() => {
+                // its end, a pause or another device: the whole picture says where it stopped
+                if track.stopped.is_none() {
+                    track.stopped = Some(Instant::now());
+                    self.send("get_state", json!({}));
                 }
             }
+            Status::Paused => self.paused(),
+            Status::Playing if track.playing => track.stopped = None,
             Status::Playing if !track.playing && track.seek.is_none() => {
                 let at = self.heard.position;
                 track.held = false;
@@ -1317,6 +1335,42 @@ impl Brain {
                 self.report(PlaybackEvent::Playing { id, at });
             }
             Status::Playing | Status::Buffering | Status::Unknown => {}
+        }
+    }
+
+    /// Follows a pause made in one of Spotify's apps.
+    fn paused(&mut self) {
+        let at = self.heard.position;
+        let Some(track) = self.track.as_mut() else {
+            return;
+        };
+        track.held = true;
+        track.stopped = None;
+        if std::mem::replace(&mut track.playing, false) {
+            track.place(at);
+            let id = Some(track.id.clone());
+            self.report(PlaybackEvent::Paused { id, at });
+        }
+    }
+
+    /// Settles what a track that stopped near its end did, now that the daemon said where it is, or
+    /// once it is `late` and no other device is known to have taken playback.
+    fn judge_stop(&mut self, late: bool) {
+        let at = self.heard.position;
+        let Some(track) = self.track.as_ref().filter(|track| track.stopped.is_some()) else {
+            return;
+        };
+        let ended = at.is_zero()
+            || track
+                .duration
+                .is_none_or(|duration| at + END_NEAR >= duration);
+        match (ended, late) {
+            (false, _) => {
+                log::debug!("soloist: stopped at {at:?}, short of the end: a pause");
+                self.paused();
+            }
+            (true, true) => self.finish(),
+            (true, false) => {}
         }
     }
 
