@@ -1472,9 +1472,8 @@ impl App {
         let mut seen: HashSet<&str> = HashSet::from([track]);
         let mut listed = Vec::new();
         for id in &upcoming {
-            let again = !inner.shuffle
-                && (inner.repeat != Repeat::Off || inner.handed)
-                && before.contains(&**id);
+            let loops = inner.handed || (!inner.shuffle && inner.repeat != Repeat::Off);
+            let again = loops && before.contains(&**id);
             let Some(track) = collection.get(&**id).filter(|_| !again) else {
                 break;
             };

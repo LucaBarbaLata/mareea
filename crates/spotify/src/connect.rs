@@ -278,8 +278,8 @@ struct Worker {
     rename_at: Option<Instant>,
     /// The device that has playback on the account, as the last cluster said.
     active_device: String,
-    /// The active device's own mark of its queue, which an edit sent to it has to name.
-    queue_revision: String,
+    /// The active device's queue as it last reported it, for an edit sent to it.
+    edited: Edited,
     /// Last queue published by another active device, retained across a transfer here.
     remote_queue: Option<(Arc<Snapshot>, Instant)>,
     smart: Option<Enhanced>,
@@ -335,7 +335,7 @@ impl Worker {
             ack_at: None,
             rename_at: None,
             active_device: String::new(),
-            queue_revision: String::new(),
+            edited: Edited::default(),
             remote_queue: None,
             smart: None,
             smart_mode: false,
@@ -425,8 +425,8 @@ impl Worker {
                     Command::Start(start) => Some(start.clone()),
                     _ => None,
                 };
-                let revision = self.queue_revision.clone();
-                let sent = control(self.session.clone(), &device, command, &revision).await;
+                let edited = self.edited.clone();
+                let sent = control(self.session.clone(), &device, command, &edited).await;
                 // a pick the other device refused plays here rather than going nowhere
                 if let Some(start) = start.filter(|_| !sent) {
                     log::info!("connect: {device} did not take the pick, so it plays here");
@@ -1349,7 +1349,10 @@ impl Worker {
     }
 
     fn roster(&mut self, cluster: &Cluster) -> Roster {
-        self.queue_revision = cluster.player_state.queue_revision.clone();
+        self.edited = Edited {
+            revision: cluster.player_state.queue_revision.clone(),
+            played: cluster.player_state.prev_tracks.clone(),
+        };
         let mine = self.session.device_id();
         let known = |id: &str, info: &DeviceInfo| Device {
             id: id.to_owned(),
@@ -1811,8 +1814,8 @@ async fn move_playback(session: &Session, from: &str, to: &str) -> Result<(), Er
 /// Sends a command to another device of the account through the session. Returns `false` when
 /// the request failed, so a caller can play the pick here instead; `true` when it was sent or
 /// there was nothing to send.
-/// `revision` is the queue's as the active device last reported it, which an edit of it names.
-async fn control(session: Session, device: &str, command: Command, revision: &str) -> bool {
+/// `edited` is the active device's queue, for a command that edits it.
+async fn control(session: Session, device: &str, command: Command, edited: &Edited) -> bool {
     let mine = session.device_id();
     let what = match &command {
         Command::SetQueue { upcoming } => format!("a queue of {}", upcoming.len()),
@@ -1825,7 +1828,7 @@ async fn control(session: Session, device: &str, command: Command, revision: &st
             serde_json::json!({ "volume": volume_word(level) }),
         ),
         command => {
-            let Some(command) = wire_command(&command, &session.username(), revision) else {
+            let Some(command) = wire_command(&command, &session.username(), edited) else {
                 log::warn!("connect: nothing to send for {what}");
                 return true;
             };
@@ -2092,7 +2095,7 @@ fn device_info(session: &Session, naming: &Naming) -> DeviceInfo {
 }
 
 /// A command for another device in the JSON the player command endpoint takes.
-fn wire_command(command: &Command, username: &str, revision: &str) -> Option<serde_json::Value> {
+fn wire_command(command: &Command, username: &str, edited: &Edited) -> Option<serde_json::Value> {
     Some(match command {
         Command::Play => serde_json::json!({ "endpoint": "resume" }),
         Command::Pause => serde_json::json!({ "endpoint": "pause" }),
@@ -2122,12 +2125,48 @@ fn wire_command(command: &Command, username: &str, revision: &str) -> Option<ser
         Command::Start(start) => play_command(start, username)?,
         Command::SetQueue { upcoming } => serde_json::json!({
             "endpoint": "set_queue",
-            "next_tracks": upcoming.iter().map(queued_wire).collect::<Vec<_>>(),
-            "prev_tracks": [],
-            "queue_revision": revision,
+            // the device lists its collection over again after the tracks it is given, and its apps
+            // show only what comes before a delimiter
+            "next_tracks": upcoming
+                .iter()
+                .map(queued_wire)
+                .chain([delimiter_wire()])
+                .collect::<Vec<_>>(),
+            // an edit replaces these too, and without them there is nothing to go back to
+            "prev_tracks": edited.played.iter().map(played_wire).collect::<Vec<_>>(),
+            "queue_revision": edited.revision,
             "logging_params": {},
         }),
         _ => return None,
+    })
+}
+
+/// What an edit of another device's queue has to repeat of it.
+#[derive(Clone, Default)]
+struct Edited {
+    /// The device's own mark of the queue, which it refuses an edit of an older one by.
+    revision: String,
+    /// The tracks it played before the current one.
+    played: Vec<ProvidedTrack>,
+}
+
+/// The entry that ends a list of tracks, as Spotify's own devices put it.
+fn delimiter_wire() -> serde_json::Value {
+    serde_json::json!({
+        "uri": "spotify:delimiter",
+        "uid": "delimiter1",
+        "provider": "context",
+        "metadata": { "hidden": "true", "iteration": "1" },
+    })
+}
+
+/// One of the tracks another device played already, as it reported it.
+fn played_wire(track: &ProvidedTrack) -> serde_json::Value {
+    serde_json::json!({
+        "uri": track.uri,
+        "uid": track.uid,
+        "provider": track.provider,
+        "metadata": track.metadata,
     })
 }
 

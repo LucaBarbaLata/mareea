@@ -81,6 +81,8 @@ const SEEK_NEAR: Duration = Duration::from_secs(3);
 const OPENING: Duration = Duration::from_secs(1);
 /// The stretch at the end of a track in which a pause nobody asked for means it is over.
 const TAIL: Duration = Duration::from_secs(10);
+/// The entry that ends a list of tracks. What the daemon lists after it is its collection over again.
+const DELIMITER: &str = "spotify:delimiter";
 /// How close to its end a track that stopped has ended. Further from it, it was paused.
 const END_NEAR: Duration = Duration::from_millis(1500);
 /// How long a track that stopped at its end waits to be ended. Another device that takes playback
@@ -1064,9 +1066,11 @@ impl Brain {
             Event::QueueChanged { previous, upcoming } => {
                 let mut sources: Vec<(&str, usize)> = Vec::new();
                 for entry in &upcoming {
+                    let ends = entry.item.as_ref().is_some_and(|i| i.uri == DELIMITER);
+                    let from = if ends { "delimiter" } else { entry.source() };
                     match sources.last_mut() {
-                        Some((source, count)) if *source == entry.source() => *count += 1,
-                        _ => sources.push((entry.source(), 1)),
+                        Some((source, count)) if *source == from => *count += 1,
+                        _ => sources.push((from, 1)),
                     }
                 }
                 log::debug!("soloist: the daemon lists {sources:?} next");
@@ -1760,6 +1764,7 @@ impl Brain {
                 .upcoming
                 .iter()
                 .skip(self.queue.len())
+                .take_while(|uri| *uri != DELIMITER)
                 .filter_map(id)
                 .collect(),
         });
