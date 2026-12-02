@@ -17,6 +17,7 @@ mod guard;
 mod luna;
 mod pipe;
 mod serve;
+mod sheets;
 mod solo;
 mod tv_volume;
 
@@ -48,8 +49,13 @@ async fn run(args: Vec<String>) -> Result<()> {
         "play" => play(&provider, arg).await,
         "serve" => serve::run(restore(&provider).await?).await,
         "soloist" => solo::run(arg).await,
+        "lyrics" => {
+            let api = restore(&provider).await?.api;
+            let sources = serve::lyric_sources();
+            sheets::run(api, sources, &serve::LYRICS_PRIORITY, &args[1..]).await
+        }
         other => bail!(
-            "usage: sonorad <login | probe [query] | play [query] | serve | soloist [status | fetch | pair | on | off]> (got `{other}`)"
+            "usage: sonorad <login | probe [query] | play [query] | serve | lyrics [songs | track id...] | soloist [status | fetch | pair | on | off]> (got `{other}`)"
         ),
     }
 }

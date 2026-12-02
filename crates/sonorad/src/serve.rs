@@ -58,7 +58,7 @@ use tower_http::services::ServeDir;
 use crate::tv_volume::TvVolume;
 
 /// Sonora's default lyrics order for the sources sonorad asks.
-const LYRICS_PRIORITY: [&str; 4] = ["Spotify", "Apple Music", "Musixmatch", "LrcLib"];
+pub const LYRICS_PRIORITY: [&str; 4] = ["Spotify", "Apple Music", "Musixmatch", "LrcLib"];
 const LYRICS_TIMEOUT: Duration = Duration::from_secs(8);
 /// A volume from Spotify Connect at or above this, from below `FULL_FROM`, is not followed: it is
 /// what Spotify says by itself at a transfer (100%), not a listener. A listener gets there through
@@ -126,6 +126,14 @@ const SENT_START: Duration = Duration::from_secs(10);
 /// How long after a play from the TV its shuffle and repeat hold against the ones Soloist last
 /// played with, which it reports as it starts.
 const ASSERT: Duration = Duration::from_secs(4);
+/// How many songs to come Soloist is given (`hand_on`).
+const HANDED_ON: usize = 50;
+/// How long after a change they go to it, and after each try whether it has them is looked at.
+const HAND_ON_AFTER: [Duration; 3] = [
+    Duration::from_millis(1200),
+    Duration::from_millis(1500),
+    Duration::from_secs(3),
+];
 /// How many songs' radios are remembered as the playlists they are.
 const RADIOS: usize = 200;
 /// How many songs of the queue the UI lists.
@@ -661,6 +669,8 @@ struct Inner {
     radio: usize,
     /// The tracks queued by hand that the collection does not hold (`within`).
     extra: HashSet<String>,
+    /// Whether Soloist took the songs it was given (`hand_on`), and orders them from then on.
+    handed: bool,
     /// The tracks on Soloist's own queue, as it last listed them (`follow_listing`): queued from
     /// one of Spotify's apps, or put there near the end of the one before.
     theirs: HashSet<String>,
@@ -690,6 +700,14 @@ type GenrePage = (Instant, Arc<GenreDto>);
 /// A lyrics sheet and when it was found.
 type Sheet = (Instant, Arc<LyricsDto>);
 
+/// What Soloist said comes after `track`: the songs queued by hand, then the rest's first one.
+#[derive(Clone)]
+struct Listed {
+    track: String,
+    queued: Vec<String>,
+    next: Option<String>,
+}
+
 struct App {
     me: MeDto,
     api: Arc<dyn MusicApi>,
@@ -717,6 +735,9 @@ struct App {
     start_turn: AtomicU64,
     /// The playlists Spotify keeps the radios read here as, by the song's id.
     radios: Mutex<HashMap<String, String>>,
+    /// What Soloist last listed next, and told when that or the queue changed (`hand_on`).
+    listed: Mutex<Option<Listed>>,
+    handing: Notify,
     /// The track last started on Soloist inside its collection, and when (`start_on_soloist`).
     sent_start: Mutex<Option<(String, Instant)>>,
     /// When a play was last started from this device's own UI (`follow_order`).
@@ -1132,6 +1153,7 @@ impl App {
         inner.radio = 0;
         inner.extra.clear();
         inner.theirs.clear();
+        inner.handed = false;
         inner.original = list.clone();
         inner.queue = list;
         inner.context = context;
@@ -1245,6 +1267,7 @@ impl App {
         inner.status.queue_len = inner.queue.len();
         self.publish(&inner);
         self.line_up(&inner);
+        self.handing.notify_one();
     }
 
     /// Moves on after a track, as the repeat mode says.
@@ -1288,10 +1311,11 @@ impl App {
         self.load_current(&mut inner)
     }
 
-    /// Whether Soloist orders what comes next: it plays inside the queue's collection.
+    /// Whether Soloist orders what comes next: it plays inside the queue's collection, or took the
+    /// queue itself.
     fn ordered(&self, inner: &Inner) -> bool {
         let own = inner.index < inner.queue.len().saturating_sub(inner.radio);
-        self.soloist && own && inner.context.is_some()
+        self.soloist && own && (inner.context.is_some() || inner.handed)
     }
 
     /// Sends Soloist a command over Spotify Connect, as a phone does, when it plays what is shown
@@ -1344,8 +1368,66 @@ impl App {
                 track,
                 queued,
                 upcoming,
-            } => self.follow_listing(&track, queued, upcoming).await,
+            } => {
+                *locked(&self.listed) = Some(Listed {
+                    track: track.clone(),
+                    queued: queued.clone(),
+                    next: upcoming.first().cloned(),
+                });
+                self.follow_listing(&track, queued, upcoming).await;
+                self.handing.notify_one();
+            }
         }
+    }
+
+    /// Gives Soloist the songs that come next where it has no collection to take them from (a
+    /// song on its own, a search, an artist's songs, autoplay's), as Spotify lists what it picks
+    /// itself, so the account's apps show them. Says whether it did: Spotify refuses one that came
+    /// before it knew of the song that plays, so the caller looks again.
+    fn hand_on(&self) -> bool {
+        let mut inner = self.lock();
+        let last = inner.index + 1 == inner.queue.len().saturating_sub(inner.radio);
+        if inner.remote.is_some() || (within(&inner).is_some() && !last) {
+            return false;
+        }
+        let listed = locked(&self.listed).clone();
+        let current = inner.queue.get(inner.index).and_then(|t| t.id.as_ref());
+        let Some(listed) = listed.filter(|listed| Some(&listed.track) == current) else {
+            return false;
+        };
+        let next: Vec<String> = inner
+            .queue
+            .iter()
+            .skip(inner.index + 1)
+            .filter_map(|t| t.id.clone())
+            .filter(|id| !listed.queued.contains(id))
+            .take(HANDED_ON)
+            .collect();
+        if listed.next.as_ref().is_some_and(|id| next.contains(id)) {
+            // it has them, and their order is its own from here: autoplay's are songs like any other
+            if !inner.handed {
+                let from = inner.queue.len().saturating_sub(inner.radio);
+                let added = inner.queue[from..].iter().filter_map(|t| t.id.clone());
+                let added = added.collect::<Vec<_>>();
+                inner.extra.extend(added);
+                inner.radio = 0;
+                inner.handed = true;
+            }
+            return false;
+        }
+        if next.is_empty() {
+            return false;
+        }
+        log::info!("order: handing {} songs on to Soloist", next.len());
+        let queued = listed.queued.into_iter();
+        let queued = queued.map(|id| QueuedTrack::new(id, true));
+        let picked = next.into_iter().map(|id| QueuedTrack {
+            suggested: true,
+            ..QueuedTrack::new(id, false)
+        });
+        let upcoming = queued.chain(picked).collect();
+        self.tell_soloist(&inner, Command::SetQueue { upcoming });
+        true
     }
 
     /// Puts the queue in the order Soloist plays its collection in, with what was queued from
@@ -1379,7 +1461,7 @@ impl App {
         let collection: HashMap<&str, &Track> = inner.original[..own]
             .iter()
             .filter_map(|t| Some((t.id.as_deref()?, t)))
-            .filter(|(id, _)| !inner.extra.contains(*id))
+            .filter(|(id, _)| inner.handed || !inner.extra.contains(*id))
             .collect();
         let before: HashSet<&str> = inner.queue[..inner.index]
             .iter()
@@ -1390,7 +1472,9 @@ impl App {
         let mut seen: HashSet<&str> = HashSet::from([track]);
         let mut listed = Vec::new();
         for id in &upcoming {
-            let again = !inner.shuffle && inner.repeat != Repeat::Off && before.contains(&**id);
+            let again = !inner.shuffle
+                && (inner.repeat != Repeat::Off || inner.handed)
+                && before.contains(&**id);
             let Some(track) = collection.get(&**id).filter(|_| !again) else {
                 break;
             };
@@ -1477,8 +1561,8 @@ impl App {
             return;
         }
         inner.shuffle = on;
-        if on && self.ordered(inner) {
-            // Soloist's order follows (`follow_listing`)
+        if on && self.ordered(inner) && !inner.handed {
+            // Soloist's order follows (`follow_listing`); songs it was given it does not shuffle
         } else if on {
             // the songs queued by hand stay next, the ones autoplay added stay last
             let from = (inner.index + 1 + inner.queued).min(inner.queue.len());
@@ -1699,9 +1783,11 @@ impl App {
                         return log::warn!("connect: cannot follow a pick on Soloist: {error:#}");
                     }
                 };
-                // not in a list kept here (queued on the phone, or picked from a search): it
-                // goes in next and plays, and what was queued here goes on after it
-                if !self.lock().queue.is_empty() {
+                // Not in a list kept here: queued on the phone, it goes in next and plays, and what
+                // was queued here goes on after it. Picked from a search it plays in nothing but
+                // itself, and starts anew: autoplay follows it, as on the phone.
+                let alone = context == format!("spotify:track:{}", pick.track);
+                if !alone && !self.lock().queue.is_empty() {
                     log::info!(
                         "connect: following a pick on Soloist: {} (queued)",
                         track.name
@@ -2204,6 +2290,7 @@ impl App {
         inner.radio = 0;
         inner.extra.clear();
         inner.theirs.clear();
+        inner.handed = false;
         inner.context = context;
         inner.claimed = true;
         Self::play_here(&mut inner);
@@ -2280,7 +2367,8 @@ impl App {
         }
         let priority: Vec<String> = LYRICS_PRIORITY.iter().map(|s| (*s).to_owned()).collect();
         let ranked = logic::lyrics::ordered(&query, hits, &priority, true);
-        let sheet = Arc::new(lyrics_dto(&id, ranked.first()));
+        let shown = crate::sheets::aligned(&ranked);
+        let sheet = Arc::new(lyrics_dto(&id, shown.as_ref()));
         let mut kept = locked(&self.lyrics_cache);
         if kept.len() >= LYRICS_KEPT
             && let Some(oldest) = kept
@@ -2578,7 +2666,7 @@ fn playback_config() -> PlaybackConfig {
     }
 }
 
-fn lyric_sources() -> Vec<Arc<dyn LyricsProvider>> {
+pub fn lyric_sources() -> Vec<Arc<dyn LyricsProvider>> {
     let http = reqwest_client();
     vec![
         Arc::new(spotify::SpotifyLyrics::from_env()),
@@ -2613,6 +2701,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             queued: 0,
             radio: 0,
             extra: HashSet::new(),
+            handed: false,
             theirs: HashSet::new(),
             shuffle: false,
             repeat: Repeat::Off,
@@ -2640,6 +2729,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         ui_turn: AtomicU64::new(0),
         start_turn: AtomicU64::new(0),
         radios: Mutex::new(HashMap::new()),
+        listed: Mutex::new(None),
+        handing: Notify::new(),
         sent_start: Mutex::new(None),
         started_at: Mutex::new(None),
         moved: Notify::new(),
@@ -2709,6 +2800,18 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         tokio::spawn(async move {
             while let Some(order) = ordered.recv().await {
                 follower.follow_order(order).await;
+            }
+        });
+        let giver = app.clone();
+        tokio::spawn(async move {
+            loop {
+                giver.handing.notified().await;
+                for wait in HAND_ON_AFTER {
+                    tokio::time::sleep(wait).await;
+                    if !giver.hand_on() {
+                        break;
+                    }
+                }
             }
         });
     }
