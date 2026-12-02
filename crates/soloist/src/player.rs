@@ -29,7 +29,8 @@
 //! While another device has playback, the daemon goes on reporting that playback as if it were
 //! its own: a song picked on a phone, its progress, its end. None of it is followed, ended,
 //! paused or queued onto until the daemon is the active device again, since the commands that
-//! would answer it reach the phone or take its playback away.
+//! would answer it reach the phone or take its playback away. A volume reaches it too, so the daemon
+//! is given none until it has playback, and what it reports of its own until then is old.
 //! A seek sent while a track is still loading is dropped, so every seek is sent again until a
 //! position report lands near it. And the end of a track arrives as whichever of three things
 //! the daemon feels like: another track, `idle`, or a pause nobody asked for.
@@ -123,6 +124,9 @@ const START_PROBE: Duration = Duration::from_millis(700);
 /// How many sign-ins in a row Spotify may turn down before the setup is taken to be broken. One
 /// refusal can be a passing fault the next start does not repeat.
 const REFUSALS: u8 = 2;
+/// How long after the daemon is handed a volume (as it takes playback, or after a mute) another one
+/// it reports is from before, and not one of Spotify's apps moving it.
+const HANDED: Duration = Duration::from_secs(2);
 
 /// What the daemon prints when Spotify turns its sign-in down.
 const REFUSED: &str = "login failed";
@@ -391,8 +395,14 @@ struct Brain {
     /// Whether the daemon is the account's active device. Until it is, what it reports is
     /// another device's playback.
     active: bool,
+    /// Whether the daemon said so itself. Its answer to `activate`, which `active` goes by too, can
+    /// come over a second before it has playback, and a volume sent in between sets the device
+    /// that still has it.
+    confirmed: bool,
     /// Sonora's volume, from 0 to 100.
     volume: u8,
+    /// When the daemon was last handed a volume its reports may be behind (`HANDED`).
+    handed: Option<Instant>,
     /// Whether the daemon's volume is held at zero while an opening seek lands, so the start of
     /// the track is not heard before the place it was asked to start from.
     muted: bool,
@@ -449,7 +459,9 @@ impl Brain {
             link: None,
             signed_in: false,
             active: false,
+            confirmed: false,
             volume,
+            handed: None,
             muted: false,
             track: None,
             heard: Heard::default(),
@@ -502,7 +514,7 @@ impl Brain {
             Command::Volume(volume) => {
                 self.volume = volume;
                 if !self.muted {
-                    self.send("set_volume", json!({ "volume": volume }));
+                    self.send_volume();
                 }
             }
             Command::Next(id) => {
@@ -1096,7 +1108,7 @@ impl Brain {
             Event::OptionsChanged { options } => {
                 self.hear_options(options);
             }
-            Event::DeviceChanged { is_active } => self.set_active(is_active),
+            Event::DeviceChanged { is_active } => self.confirm(is_active),
             Event::CommandResult { command } => {
                 match command.as_str() {
                     "skip_next" => self.skipping = self.skipping.saturating_sub(1),
@@ -1590,10 +1602,19 @@ impl Brain {
             log::warn!("soloist: the daemon has no sign-in left and has to be paired again");
             self.refuse();
         } else if line.contains(BECAME_ACTIVE) {
-            self.set_active(true);
+            self.confirm(true);
         } else if line.contains(LEFT_ACTIVE) {
-            self.set_active(false);
+            self.confirm(false);
         }
+    }
+
+    /// Takes the daemon's own word on whether it has playback. As it takes it, it is handed the
+    /// volume, which may have moved while another device played.
+    fn confirm(&mut self, on: bool) {
+        if std::mem::replace(&mut self.confirmed, on) != on && on {
+            self.hand_volume();
+        }
+        self.set_active(on);
     }
 
     /// Notes whether the daemon is the account's active device, from its message, its printed
@@ -1632,6 +1653,7 @@ impl Brain {
         self.link = None;
         self.signed_in = false;
         self.active = false;
+        self.confirmed = false;
         self.picked = None;
         crate::set_signed_in(false);
         self.muted = false;
@@ -1692,6 +1714,7 @@ impl Brain {
     /// Stops the daemon without waiting for it.
     fn hang_up(&mut self) {
         self.signed_in = false;
+        self.confirmed = false;
         crate::set_signed_in(false);
         self.muted = false;
         if let Some(link) = self.link.take() {
@@ -1702,8 +1725,7 @@ impl Brain {
     /// Puts a daemon that just signed in the way Sonora needs it.
     fn settle(&mut self) {
         self.settle_options();
-        let volume = self.volume;
-        self.send("set_volume", json!({ "volume": volume }));
+        self.send_volume();
         self.send("get_queue", json!({}));
     }
 
@@ -1787,41 +1809,64 @@ impl Brain {
     }
 
     /// Puts the daemon's volume back when one of Spotify's apps moved it. Sonora's own volume
-    /// is the one the listener sees, unless the host follows the daemon's (`follow_volume`).
+    /// is the one the listener sees, unless the host follows the daemon's (`follow_volume`). Without
+    /// playback the daemon is where it was left, which says nothing: on 2026-12-02 the TV went to
+    /// that as a phone gave playback back.
     fn hold_volume(&mut self, volume: u8) {
         log::debug!(
             "soloist: the daemon is at volume {volume} (ours {}, muted {})",
             self.volume,
             self.muted
         );
-        if !self.muted && volume != self.volume && crate::tell_volume(volume) {
+        if !self.confirmed {
+            return;
+        }
+        let behind = self.handed.is_some_and(|at| at.elapsed() < HANDED);
+        if !self.muted && !behind && volume != self.volume && crate::tell_volume(volume) {
             // the host takes an app's 0 elsewhere (sonorad: the TV's volume); the daemon's own 0
             // is the skip mute, so it keeps the least it has and its stream goes on
             self.volume = volume.max(1);
             if volume == 0 {
-                self.send("set_volume", json!({ "volume": 1 }));
+                self.send_volume();
             }
             return;
         }
-        let wanted = match self.muted {
+        if volume.abs_diff(self.wanted_volume()) > 1 {
+            self.send_volume();
+        }
+    }
+
+    /// Where the daemon's volume belongs: where Sonora's is, or at zero while it is muted.
+    fn wanted_volume(&self) -> u8 {
+        match self.muted {
             true => 0,
             false => self.volume,
-        };
-        if volume.abs_diff(wanted) > 1 {
-            self.send("set_volume", json!({ "volume": wanted }));
         }
+    }
+
+    /// Sets the daemon's volume, once it has playback. Before, the command would set the volume of
+    /// the device that has it, and the daemon gets its volume as it takes playback (`confirm`).
+    fn send_volume(&self) {
+        if self.confirmed {
+            self.send("set_volume", json!({ "volume": self.wanted_volume() }));
+        }
+    }
+
+    /// Sets the daemon's volume where it may still report another one for a while (`HANDED`).
+    fn hand_volume(&mut self) {
+        self.handed = Some(Instant::now());
+        self.send_volume();
     }
 
     fn mute(&mut self) {
         if !std::mem::replace(&mut self.muted, true) {
-            self.send("set_volume", json!({ "volume": 0 }));
+            self.send_volume();
         }
     }
 
     fn unmute(&mut self) {
         if std::mem::replace(&mut self.muted, false) {
-            let volume = self.volume;
-            self.send("set_volume", json!({ "volume": volume }));
+            self.hand_volume();
         }
     }
 
