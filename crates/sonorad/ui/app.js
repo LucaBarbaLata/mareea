@@ -1835,9 +1835,21 @@
   var lyricsCache = {};
   var lyr = { id: null, lines: [], els: [], cur: -2, synced: false };
 
-  function loadLyrics(id) {
+  // A sheet is kept only once every source had its say: with one that did not answer, or sonorad not
+  // answering, the song is asked about again while it plays, and the next time it comes up.
+  var LYRICS_AGAIN = [10000, 30000];
+  var lyricsTimer = null;
+  function loadLyrics(id, tries) {
+    clearTimeout(lyricsTimer);
     if (lyricsCache[id]) { if (currentId() === id) renderLyrics(lyricsCache[id]); return; }
+    function none(sheet) {
+      if (currentId() !== id) return;
+      renderLyrics(sheet);
+      var wait = LYRICS_AGAIN[tries || 0];
+      if (wait) lyricsTimer = setTimeout(function () { if (currentId() === id) loadLyrics(id, (tries || 0) + 1); }, wait);
+    }
     api('lyrics?id=' + encodeURIComponent(id)).then(function (sheet) {
+      if (sheet.again) { none(sheet); return; }
       lyricsCache[id] = sheet;
       if (currentId() === id) renderLyrics(sheet);
     }).catch(function () {

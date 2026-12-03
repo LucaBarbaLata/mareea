@@ -493,6 +493,8 @@ struct LyricsDto {
     synced: bool,
     lines: Vec<LineDto>,
     plain: Option<String>,
+    /// Nothing was found, but a source did not answer: worth asking again.
+    again: bool,
 }
 
 fn words(list: &Option<Vec<LyricsWord>>) -> Option<Vec<WordDto>> {
@@ -537,6 +539,7 @@ fn lyrics_dto(id: &str, hit: Option<&LyricsHit>) -> LyricsDto {
         synced: false,
         lines: Vec::new(),
         plain: None,
+        again: false,
     };
     let Some(hit) = hit else {
         return out;
@@ -2384,7 +2387,8 @@ impl App {
         playable(found.into_iter().map(|(_, track)| track).collect())
     }
 
-    /// Asks every lyrics source at once and keeps the best sheet, as Sonora ranks them.
+    /// Asks every lyrics source at once and keeps the best sheet, as Sonora ranks them. That a song
+    /// has none is kept only when every source said so, not when one could not be reached.
     async fn lyrics_for(&self, track: &Track) -> Arc<LyricsDto> {
         let id = track.id.clone().unwrap_or_default();
         if let Some((_, found)) = locked(&self.lyrics_cache).get(&id) {
@@ -2409,9 +2413,14 @@ impl App {
             );
         }
         let mut hits = Vec::new();
+        let mut silent = 0;
         while let Some(answer) = asks.join_next().await {
+            silent += 1;
             match answer {
-                Ok(Ok(Ok(found))) => hits.extend(found),
+                Ok(Ok(Ok(found))) => {
+                    silent -= 1;
+                    hits.extend(found);
+                }
                 Ok(Ok(Err(error))) => log::debug!("serve: a lyrics source failed: {error:#}"),
                 Ok(Err(_)) => log::debug!("serve: a lyrics source timed out"),
                 Err(error) => log::debug!("serve: a lyrics task failed: {error}"),
@@ -2420,7 +2429,16 @@ impl App {
         let priority: Vec<String> = LYRICS_PRIORITY.iter().map(|s| (*s).to_owned()).collect();
         let ranked = logic::lyrics::ordered(&query, hits, &priority, true);
         let shown = crate::sheets::aligned(&ranked);
-        let sheet = Arc::new(lyrics_dto(&id, shown.as_ref()));
+        let mut sheet = lyrics_dto(&id, shown.as_ref());
+        if shown.is_none() && silent > 0 {
+            log::info!(
+                "serve: no lyrics of {}, {silent} sources did not answer",
+                track.name
+            );
+            sheet.again = true;
+            return Arc::new(sheet);
+        }
+        let sheet = Arc::new(sheet);
         let mut kept = locked(&self.lyrics_cache);
         if kept.len() >= LYRICS_KEPT
             && let Some(oldest) = kept
