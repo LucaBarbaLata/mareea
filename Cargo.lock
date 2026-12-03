@@ -7911,7 +7911,7 @@ dependencies = [
 
 [[package]]
 name = "sonorad"
-version = "0.50.3"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "axum",

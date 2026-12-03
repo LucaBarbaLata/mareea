@@ -13,10 +13,12 @@ use music::{
 };
 use spotify::SpotifyProvider;
 
+mod about;
 mod guard;
 mod luna;
 mod pipe;
 mod serve;
+mod settings;
 mod sheets;
 mod solo;
 mod tv_volume;

@@ -19,8 +19,9 @@
   }
   // Audio reaches the speakers this much after the decoder reports it: pacat's ~95 ms buffer, the
   // sink's 50 ms and at most 23 ms in the pipe (see `sonorad pacat`). It was 500 with the full pipe
-  // and pacat at 500 ms. POST /api/lag?ms= changes it live on every open screen, to tune it by ear.
-  var LAG = (function () { var m = /[?&]lag=(-?\d+)/.exec(params); return m ? +m[1] : 170; })();
+  // and pacat at 500 ms. The listener's own correction is added to it (Settings, Lyrics).
+  var MEASURED_LAG = 170;
+  var LAG = MEASURED_LAG;
   var IDLE_AFTER = 4000;
   var CHUNK = 100;
   // a list draws this many rows at once (about six fit under a page's header) and the rest of its
@@ -34,6 +35,13 @@
   var hold = { el: null, timer: null, mouse: false, swallow: false };
   var menu = { open: false, track: null, info: null, from: null, armed: true, level: 'main' };
   var ROW_ANCHOR = 150;    // where on a song row the D-pad aims from when leaving it downwards
+
+  // What the listener chose on the Settings page. sonorad keeps it and sends it on the socket, first
+  // and at every change; until then its defaults stand.
+  var set = {
+    autoplay: true, upnext: true, idle_player: 1, lyrics: true, lyrics_words: true, lyrics_shift: 0,
+    night: 'last', night_light: 12, ambient: true, slider_max: 40, sleep_off: true
+  };
 
   // ---------- fit the 1920x1080 plane into any window ----------
   // At exactly 1920x1080 (the TV) the plane is not transformed at all, which keeps it off a layer.
@@ -174,7 +182,7 @@
   // track changes) still lights up at once.
   var AMBIENT_REST = 600;
   function ambient(url, moved) {
-    if (tune.noAmbient) return;
+    if (tune.noAmbient || !set.ambient) return;
     url = sized(url, 'small');
     if (!url || url === amb.url) return;
     clearTimeout(amb.timer);
@@ -296,6 +304,7 @@
       if (on) at = i;
     });
     $('tabs').setAttribute('data-at', at);
+    $('gear').classList.toggle('on', name === 'settings');
     $('main').scrollTop = 0;
     updateDock();
     if (name === 'library') loadLibrary();
@@ -337,7 +346,8 @@
       search: $('search-input'),
       library: document.querySelector('#' + shelfOn + ' .card') || document.querySelector('.chip.on'),
       detail: $('d-play'),
-      genre: document.querySelector('#g-sections .card')
+      genre: document.querySelector('#g-sections .card'),
+      settings: document.querySelector('.set-cat.on')
     }[view];
     focus(first || activeTab());
   }
@@ -503,8 +513,7 @@
     $('app').style.setProperty('--tint-fill', 'rgb(' + t.fill + ')');
   }
 
-  // ---------- a minute on Home with nothing pressed while music plays: the full-screen player opens ----------
-  var IDLE_PLAYER_AFTER = 60000;
+  // ---------- a while on Home with nothing pressed while music plays: the full-screen player opens ----------
   var lastInput = Date.now();
   ['keydown', 'mousedown', 'mousemove', 'wheel'].forEach(function (type) {
     document.addEventListener(type, function () { lastInput = Date.now(); }, { capture: true, passive: true });
@@ -514,9 +523,9 @@
   document.addEventListener('webOSRelaunch', function () { lastInput = Date.now(); });
   setInterval(function () {
     if (player.open || benching || view !== 'home' || document.hidden || !running()) return;
-    if (Date.now() - lastInput < IDLE_PLAYER_AFTER) return;
+    if (!set.idle_player || Date.now() - lastInput < set.idle_player * 60000) return;
     openPlayer(heroVisible ? $('hero-art') : $('dock-art'));
-    report('ui: opened the player after a minute idle on Home');
+    report('ui: opened the player after ' + set.idle_player + ' min idle on Home');
   }, 5000);
 
   // ---------- "Up next": the next track, shown once per track in its last 15 s ----------
@@ -527,7 +536,7 @@
     var key = next && currentId() ? currentId() + '>' + next.id : null;
     if (!key) { hideUpNext(); return; }
     var left = (status.duration_ms || 0) - pos;
-    if (!running() || !status.duration_ms || left > UPNEXT_AT || left < 1500 || upnext.shownFor === key) return;
+    if (!set.upnext || !running() || !status.duration_ms || left > UPNEXT_AT || left < 1500 || upnext.shownFor === key) return;
     upnext.shownFor = key;
     showUpNext(next, UPNEXT_FOR);
   }
@@ -581,7 +590,7 @@
       else if (msg && msg.open === 'player') { if (!document.hidden) showPlayer(); }
       else if (msg && msg.list) listChanged(msg.list);
       else if (msg && msg.toast) toast(msg.toast, 6000);
-      else if (msg && typeof msg.lag === 'number') { LAG = msg.lag; lyr.cur = -2; report('ui: lag now ' + LAG + ' ms'); }
+      else if (msg && msg.settings) applySettings(msg.settings);
       else render(msg);
     };
     // without the socket, poll the state so the UI keeps moving; api() raises the offline screen
@@ -1767,7 +1776,10 @@
 
   // ---------- night mode ----------
   var NIGHT_KEY = 'music.night';
-  function storedNight() { try { return localStorage.getItem(NIGHT_KEY) === '1'; } catch (e) { return false; } }
+  function storedNight() {
+    if (set.night !== 'last') return set.night === 'always';
+    try { return localStorage.getItem(NIGHT_KEY) === '1'; } catch (e) { return false; }
+  }
 
   // `remember` keeps the choice for the next time the player opens.
   function setNight(on, remember) {
@@ -2014,7 +2026,7 @@
 
   // Fills `box` with the line's words and returns their spans, kept so the sync never queries.
   function words(box, l, into) {
-    if (l.w && l.w.length) {
+    if (set.lyrics_words && l.w && l.w.length) {
       l.w.forEach(function (w) { var span = h('span', { class: 'w', text: w.t }); span.__w = w; span.__st = ''; box.appendChild(span); into.push(span); });
     } else {
       box.textContent = l.t;
@@ -2141,10 +2153,10 @@
     if (!el) return;
     el.focus({ preventScroll: true });
     var behavior = instant ? 'auto' : 'smooth';
-    if (el.classList.contains('card') || el.classList.contains('trk')) {
+    if (el.classList.contains('card') || el.classList.contains('trk') || el.classList.contains('set-row')) {
       el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: behavior });
       if (el.__more) el.__more();
-    } else if (el.closest('#hero') || el.closest('.d-head') || el.closest('.search-box') || el.closest('.chips') || el.classList.contains('tab')) {
+    } else if (el.closest('#hero') || el.closest('.d-head') || el.closest('.search-box') || el.closest('.chips') || el.closest('.set-cats') || el.closest('#top')) {
       $('main').scrollTo({ top: 0, behavior: behavior });
     }
   }
@@ -2191,7 +2203,11 @@
   function nearby(cur, dir) {
     var vertical = dir === 'up' || dir === 'down';
     // the Library's shelves lie further left than its tab, and come before the cards under it
-    if (cur.classList.contains('tab')) return dir === 'down' && view === 'library' ? [document.querySelector('.chip.on')] : null;
+    if (cur.classList.contains('tab') && dir === 'down' && view === 'library') return [document.querySelector('.chip.on')];
+    // the gear is across the screen from the tabs, with whole rows nearer
+    if (cur.classList.contains('tab') && dir === 'right' && !cur.nextElementSibling) return [$('gear')];
+    if (cur.id === 'gear') return dir === 'left' ? [document.querySelector('.tab:last-child')] : null;
+    if (cur.classList.contains('tab')) return null;
     if (cur.classList.contains('trk')) {
       if (!vertical) return null;
       var sib = dir === 'down' ? cur.nextElementSibling : cur.previousElementSibling;
@@ -2272,6 +2288,7 @@
       if (k === KEY.BACK || k === KEY.ESC) { e.preventDefault(); active.blur(); focus(activeTab()); return; }
     }
 
+    if (view === 'settings' && !player.open && settingsKey(active, k)) { e.preventDefault(); return; }
     if (dirs[k]) { e.preventDefault(); move(dirs[k]); return; }
     if (k === KEY.ENTER) {
       // a held OK is one press: its repeats would press whatever has the focus by then
@@ -2407,8 +2424,9 @@
   }
 
   // The sleep timer's sheet: after so many minutes the song that plays is the last one, and at its
-  // end the music stops and the TV turns off.
+  // end the music stops and the TV turns off, unless Settings say it is to stay on.
   var SLEEP_MINUTES = [15, 30, 45, 60, 90];
+  function SLEEPS() { return set.sleep_off ? 'the TV turns off' : 'the music stops'; }
   function openSleep(from) {
     menu.track = null;
     menu.list = null;
@@ -2419,12 +2437,12 @@
     $('m-art').style.backgroundImage = '';
     setIcon($('m-icon'), 'timer');
     $('m-title').textContent = 'Sleep timer';
-    $('m-sub').textContent = sleepAt ? (sleepAt > Date.now() ? 'In ' + sleepText() : sleepText()) : 'The music stops and the TV turns off';
+    $('m-sub').textContent = sleepAt ? (sleepAt > Date.now() ? 'In ' + sleepText() : sleepText()) : set.sleep_off ? 'The music stops and the TV turns off' : 'The music stops, the TV stays on';
     showMenu();
     var rows = SLEEP_MINUTES.map(function (min) {
-      return { icon: 'timer', label: min + ' minutes', run: function () { setSleep('min=' + min, 'After ' + min + ' minutes, once the song ends, the TV turns off'); } };
+      return { icon: 'timer', label: min + ' minutes', run: function () { setSleep('min=' + min, 'After ' + min + ' minutes, once the song ends, ' + SLEEPS()); } };
     });
-    if (!remote() && running()) rows.push({ icon: 'music', label: 'End of this song', run: function () { setSleep('song=true', 'The TV turns off once this song ends'); } });
+    if (!remote() && running()) rows.push({ icon: 'music', label: 'End of this song', run: function () { setSleep('song=true', 'Once this song ends, ' + SLEEPS()); } });
     if (sleepAt) rows.unshift({ icon: 'check', label: 'Turn the timer off', run: function () { setSleep('min=0', 'Sleep timer off'); } });
     menuRows(rows, 'sleep');
   }
@@ -2602,6 +2620,217 @@
   }
 
   $('p-more').addEventListener('click', function () { if (status && status.track) openMenu(status.track, $('p-more'), true); });
+
+  // ---------- settings: categories on the left, the rows of the focused one on the right ----------
+  // A row is a switch (its value is true or false), a choice (`options`: [value, text]), a step
+  // (`step`: a number moved by Left and Right), something to do (`run`) or a fact (`fact`: its text).
+  function minutes(n) { return n === 1 ? '1 minute' : n + ' minutes'; }
+  function percent(n) { return [n, n + '%']; }
+  var CATEGORIES = [
+    { name: 'Playback', icon: 'play', rows: function () { return [
+      { key: 'autoplay', label: 'Autoplay', note: 'When the queue runs out, songs like the last one go on' },
+      { key: 'upnext', label: '\u201cUp next\u201d card', note: 'Shows the next song in the last seconds of this one' },
+      { key: 'idle_player', label: 'Open the player by itself', note: 'On Home, while music plays and no key is pressed', options: [[0, 'Never']].concat([1, 3, 5, 10].map(function (n) { return [n, 'After ' + minutes(n)]; })) }
+    ]; } },
+    { name: 'Lyrics', icon: 'mic', rows: function () { return [
+      { key: 'lyrics', label: 'Show lyrics', note: 'When the player opens. Its own button still turns them on and off' },
+      { key: 'lyrics_words', label: 'Word by word', note: 'Where the song has it. Otherwise the whole line lights up' },
+      { key: 'lyrics_shift', label: 'Timing', note: 'Left if the words come too late, right if they come too early', step: 10, min: -500, max: 500,
+        text: function (n) { return !n ? 'As measured' : Math.abs(n) + ' ms ' + (n < 0 ? 'earlier' : 'later'); } }
+    ]; } },
+    { name: 'Display', icon: 'device-tv', rows: function () { return [
+      { key: 'night', label: 'Open in night mode', note: 'The dark player: a small cover, the title and no lyrics', options: [['last', 'As I left it'], ['always', 'Always'], ['never', 'Never']] },
+      { key: 'night_light', label: 'Night mode brightness', note: 'How bright it stays until a key is pressed', options: [6, 12, 20, 35, 50].map(percent) },
+      { key: 'ambient', label: 'Cover in the background', note: 'The blurred cover behind the app. Off, the background is black' }
+    ]; } },
+    { name: 'Volume and sleep', icon: 'volume-high', rows: function () { return [
+      { key: 'slider_max', label: 'Highest volume from the app', note: 'The volume bar in the player stops here. The remote goes further', options: [20, 30, 40, 50, 60, 80].map(percent).concat([[100, 'No limit']]) },
+      { key: 'sleep_off', label: 'Sleep timer turns the TV off', note: 'Only when the Music app is on the screen. Off, just the music stops' }
+    ]; } },
+    { name: 'Spotify', icon: 'user', about: true, rows: function (a) { return [
+      { label: 'Account', fact: a.account },
+      { label: 'This TV in Spotify', fact: a.device },
+      { label: 'Plays through', fact: a.soloist ? 'Spotify Soloist, lossless' : 'librespot, 320 kbps' },
+      a.soloist ? { label: 'Songs kept on the TV', fact: gigabytes(a.cache_mb) + ' of ' + gigabytes(a.cache_max_mb) } : null,
+      a.soloist ? { label: 'Clear the kept songs', note: 'They are fetched again when they play. What plays now stays', run: clearCache, text: 'Clear' } : null
+    ]; } },
+    { name: 'About', icon: 'info', about: true, rows: function (a) { return [
+      { label: 'Music', fact: a.version },
+      { label: 'Build', fact: a.commit ? a.commit + ', ' + a.date : 'Unknown' },
+      { label: 'Built on', fact: 'Sonora ' + a.sonora },
+      a.soloist ? { label: 'Spotify Soloist', fact: a.soloist } : null,
+      a.loader ? { label: 'TV app', fact: a.loader } : null,
+      a.tv ? { label: 'TV', fact: a.tv.model + ', webOS ' + a.tv.webos + ', firmware ' + a.tv.firmware } : null,
+      { label: 'Running for', fact: span(a.uptime_s) },
+      { label: 'Memory', fact: a.memory_mb + ' MB' + (a.soloist ? ' and Soloist ' + a.soloist_mb + ' MB' : '') + (a.memory_free_mb ? ', ' + gigabytes(a.memory_free_mb) + ' free on the TV' : '') },
+      a.disk_free_mb ? { label: 'Storage', fact: gigabytes(a.disk_free_mb) + ' free' } : null,
+      a.address ? { label: 'On a laptop or phone', fact: a.address.replace('http://', '') } : null,
+      a.address && a.token ? { label: 'The first time, add', fact: '/?token=' + a.token } : null,
+      { words: 'Made for this TV on top of Sonora (GPL-3.0-or-later) and librespot (MIT). Icons by Hugeicons (MIT) and Lucide (ISC), set in Inter (OFL). Not made by or with Spotify or LG.' }
+    ]; } }
+  ];
+  function gigabytes(mb) { return mb < 1000 ? mb + ' MB' : (mb / 1024).toFixed(1) + ' GB'; }
+  function span(s) {
+    var d = Math.floor(s / 86400), hrs = Math.floor(s % 86400 / 3600), min = Math.floor(s % 3600 / 60);
+    return d ? d + (d === 1 ? ' day, ' : ' days, ') + hrs + ' h' : hrs ? hrs + ' h ' + min + ' min' : min + ' min';
+  }
+
+  var category = null;   // the one whose rows are shown
+  var about = null;      // what sonorad last said of itself
+  CATEGORIES.forEach(function (c) {
+    c.el = h('button', { class: 'set-cat focusable' }, [icon(c.icon), h('span', { text: c.name })]);
+    c.el.__cat = c;
+    c.el.addEventListener('focus', function () { showCategory(c); });
+    c.el.addEventListener('click', function () { focus($('set-rows').querySelector('.set-row')); });
+    $('set-cats').appendChild(c.el);
+  });
+
+  function showCategory(c) {
+    if (category === c) return;
+    category = c;
+    CATEGORIES.forEach(function (x) { x.el.classList.toggle('on', x === c); });
+    drawCategory();
+    if (c.about) loadAbout();
+  }
+
+  function loadAbout() {
+    api('about').then(function (a) {
+      about = a;
+      if (view === 'settings' && category && category.about) drawCategory();
+    }).catch(function (e) { toast('Could not read this: ' + e.message); });
+  }
+
+  function drawCategory() {
+    var box = $('set-rows'), had = document.activeElement;
+    var at = box.contains(had) ? Array.prototype.indexOf.call(box.children, had) : -1;
+    box.innerHTML = '';
+    if (category.about && !about) { box.appendChild(h('div', { class: 'empty', text: 'Reading\u2026' })); return; }
+    category.rows(about).forEach(function (row) { if (row) box.appendChild(setRow(row)); });
+    if (at >= 0) focus(box.children[Math.min(at, box.children.length - 1)], true);
+  }
+
+  function setRow(row) {
+    if (row.words) return h('button', { class: 'set-row fact words focusable' }, [h('span', { class: 'set-text' }, [h('i', { text: row.words })])]);
+    var value = h('span', { class: 'set-value' });
+    var el = h('button', { class: 'set-row focusable' + (row.fact !== undefined ? ' fact' : '') }, [
+      h('span', { class: 'set-text' }, [h('b', { text: row.label }), row.note ? h('i', { text: row.note }) : null]), value]);
+    el.__row = row;
+    el.__value = value;
+    drawValue(el);
+    el.addEventListener('click', function () {
+      if (row.run) row.run();
+      else if (row.options) nudgeSetting(row, 1, true);
+      else if (row.key && !row.step) change(row.key, !set[row.key]);
+    });
+    return el;
+  }
+
+  function drawValue(el) {
+    var row = el.__row, value = el.__value;
+    value.innerHTML = '';
+    if (row.fact !== undefined) { value.textContent = row.fact; return; }
+    if (row.run) { value.textContent = row.text; return; }
+    if (!row.options && !row.step) { value.appendChild(h('span', { class: 'switch' + (set[row.key] ? ' on' : '') })); return; }
+    var at = place(row), text = row.step ? row.text(set[row.key]) : at < 0 ? String(set[row.key]) : row.options[at][1];
+    value.appendChild(h('i', { class: 'icon' + (canNudge(row, -1) ? '' : ' end'), style: '--i:url(hi/chevron-right.svg)' }));
+    value.appendChild(h('span', { text: text }));
+    value.appendChild(h('i', { class: 'icon' + (canNudge(row, 1) ? '' : ' end'), style: '--i:url(hi/chevron-right.svg)' }));
+  }
+
+  function place(row) {
+    var at = -1;
+    (row.options || []).forEach(function (o, i) { if (o[0] === set[row.key]) at = i; });
+    return at;
+  }
+  function canNudge(row, dir) {
+    if (row.step) return dir < 0 ? set[row.key] > row.min : set[row.key] < row.max;
+    return !!row.options[place(row) + dir];
+  }
+
+  // Left and Right move a choice or a step and stop at its ends; OK (`around`) goes round a choice.
+  function nudgeSetting(row, dir, around) {
+    if (row.step) { change(row.key, Math.max(row.min, Math.min(row.max, set[row.key] + dir * row.step))); return; }
+    var at = place(row) + dir;
+    if (around) at = at % row.options.length;
+    if (row.options[at]) change(row.key, row.options[at][0]);
+  }
+
+  // Shown at once, sent when the presses stop, so a held key moves a step without a request each.
+  var changes = {}, changeTimer = null;
+  function change(key, value) {
+    if (set[key] === value) return;
+    var now = {};
+    Object.keys(set).forEach(function (k) { now[k] = set[k]; });
+    now[key] = value;
+    changes[key] = value;
+    applySettings(now);
+    clearTimeout(changeTimer);
+    changeTimer = setTimeout(function () {
+      var sent = JSON.stringify(changes);
+      changes = {};
+      fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sent }).then(function (r) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error(t); });
+      }).catch(function (e) {
+        toast('Not saved: ' + e.message);
+        api('settings').then(applySettings).catch(function () {});
+      });
+    }, 350);
+  }
+
+  function applySettings(now) {
+    var was = set;
+    // a change made here and not sent yet stands over older news
+    set = now;
+    Object.keys(changes).forEach(function (k) { set[k] = changes[k]; });
+    var override = /[?&]lag=(-?\d+)/.exec(params);
+    LAG = override ? +override[1] : MEASURED_LAG + set.lyrics_shift;
+    lyr.cur = -2;
+    $('app').style.setProperty('--night-light', set.night_light / 100);
+    document.body.classList.toggle('no-ambient', !set.ambient);
+    if (set.ambient && !was.ambient) { amb.url = null; ambientFocus(); }
+    if (set.lyrics !== was.lyrics) {
+      player.lyricsOn = set.lyrics;
+      $('p-lyrics-btn').classList.toggle('on', set.lyrics && !player.queueOn);
+      player.el.classList.toggle('lyrics-off', !set.lyrics);
+      applyLayout();
+    }
+    if (set.lyrics_words !== was.lyrics_words && lyricsCache[lyr.id]) renderLyrics(lyricsCache[lyr.id]);
+    each($('set-rows').children, function (el) { if (el.__row && el.__row.key) drawValue(el); });
+  }
+
+  function clearCache() {
+    toast('Clearing\u2026');
+    fetch('/api/cache/clear', { method: 'POST' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (c) {
+      toast(c.freed_mb ? 'Cleared ' + gigabytes(c.freed_mb) : 'Nothing to clear');
+      loadAbout();
+    }).catch(function (e) { toast('Could not clear them: ' + e.message); });
+  }
+
+  // Left and Right on a row that takes them, Left or Back from the others to their category.
+  // Says whether the key was one of these.
+  function settingsKey(active, k) {
+    if (!active) return false;
+    if (active.__cat) {
+      if (k !== KEY.RIGHT) return false;
+      focus($('set-rows').querySelector('.set-row'));
+      return true;
+    }
+    if (!active.classList.contains('set-row')) return false;
+    var row = active.__row, moves = row && (row.options || row.step);
+    if (k === KEY.BACK || k === KEY.ESC || (k === KEY.LEFT && !moves)) { focus(category.el); return true; }
+    if (k === KEY.LEFT || k === KEY.RIGHT) { if (moves) nudgeSetting(row, k === KEY.RIGHT ? 1 : -1); return true; }
+    var next = k === KEY.DOWN ? active.nextElementSibling : k === KEY.UP ? active.previousElementSibling : null;
+    if (next) focus(next);
+    return !!next || k === KEY.DOWN;
+  }
+
+  $('gear').addEventListener('click', function () {
+    if (view === 'settings') return;
+    about = null;
+    category = null;
+    show('settings', true);
+    focus(CATEGORIES[0].el, true);
+  });
 
   // ---------- frame meter (?fps) and the bench sonorad starts (POST /api/perf?tv=0|1) ----------
   // rAF intervals stand in for frame times: a busy main thread or a GPU behind both stretch them.

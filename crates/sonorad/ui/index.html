@@ -25,7 +25,10 @@
     <button class="tab focusable" data-view="search"><i class="icon" style="--i:url(hi/search.svg)"></i><span>Search</span></button>
     <button class="tab focusable" data-view="library"><i class="icon" style="--i:url(hi/library.svg)"></i><span>Library</span></button>
   </nav>
-  <div id="clock"></div>
+  <div class="top-right">
+    <div id="clock"></div>
+    <button id="gear" class="round small focusable" aria-label="Settings"><i class="icon" style="--i:url(hi/settings.svg)"></i></button>
+  </div>
 </header>
 
 <main id="main" class="chrome">
@@ -91,6 +94,15 @@
     </div>
     <div id="library-grid" class="grid"></div>
     <div id="albums-grid" class="grid hidden"></div>
+  </section>
+
+  <!-- settings: the categories, and the rows of the one picked -->
+  <section id="view-settings" class="view hidden">
+    <h1 class="page-title">Settings</h1>
+    <div class="set">
+      <div id="set-cats" class="set-cats"></div>
+      <div id="set-rows" class="set-rows"></div>
+    </div>
   </section>
 
   <!-- playlist / album / artist / liked -->

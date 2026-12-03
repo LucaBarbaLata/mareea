@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use anyhow::{Context as _, Result};
 use music::{Encoding, Offer, Quality, credentials};
 
-pub use audio::trim_cache;
+pub use audio::{CACHE_MB, cached, clear_cache, trim_cache};
 pub use binary::{Build, fetch, installed};
 pub use daemon::stopped;
 pub use pair::{Trouble, pair};

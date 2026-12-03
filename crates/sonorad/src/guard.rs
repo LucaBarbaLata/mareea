@@ -20,6 +20,11 @@ const COOKIE: &str = "sonorad";
 pub struct Token(Option<Arc<str>>);
 
 impl Token {
+    /// What another device has to bring, or none when the check is off.
+    pub fn asked(&self) -> Option<String> {
+        self.0.as_deref().map(str::to_owned)
+    }
+
     /// The token in `$HOME/token`, made (readable by its owner alone) the first time.
     pub fn load() -> Self {
         if std::env::var_os("SONORAD_OPEN").is_some() {

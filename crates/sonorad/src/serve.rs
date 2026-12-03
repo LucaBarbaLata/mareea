@@ -17,18 +17,19 @@
 //! POST /api/play?kind=playlist|album|artist|liked|search|track|radio&id=&q=&index=[&track=][&shuffle=]
 //!                     (radio: a song's; track: the song the UI shows at index, if the list changed)
 //! POST /api/pause | /api/resume | /api/toggle | /api/next | /api/prev
-//! POST /api/seek?ms= | /api/volume?v=0..1   (the TV's own volume on webOS, up to 40% and by 10 at a
-//!                     time, else a software gain)
+//! POST /api/seek?ms= | /api/volume?v=0..1   (the TV's own volume on webOS, up by 10 at a time and as
+//!                     far as the settings say, else a software gain)
 //! POST /api/shuffle?on=true|false | /api/repeat?mode=off|all|one | /api/like?saved=true|false[&id=]
 //! POST /api/perf/run[?tv=true|false][&pages=true]  runs the UI's bench on every open screen
 //! POST /api/perf      (body: text)     what a bench measured, written to the log
-//! POST /api/lag?ms=   tells every open UI how far behind the decoder the speakers are (lyrics sync)
+//! GET  /api/settings  what the Settings page shows; POST with {"<name>": <value>} changes some of it
+//! GET  /api/about     versions, the TV, memory and disk; POST /api/cache/clear  Soloist's kept songs
 //! POST /api/ui?shown=true|false  the TV's Music app came on screen or left it (closed after 30 s away)
 //! POST /api/here          moves what plays on another device to this one
 //! POST /api/sleep?min=    stops the music and turns the TV off after so many minutes, once the song
 //!                     that plays then ends (0: not any more); /api/sleep?song=true  once this one ends
-//! GET  /ws  -> status JSON on connect and on every change, {"toast":".."} to show, or {"perf":{..}} to
-//!              start a bench
+//! GET  /ws  -> status JSON on connect and on every change, {"settings":{..}} the same way,
+//!              {"toast":".."} to show, or {"perf":{..}} to start a bench
 //! The TV's volume and the one Spotify's apps show for it are apart: neither moves the other.
 //! Spotify Connect: the TV shows up on the account's device list as $SONORAD_NAME
 //! (default "LG webOS TV OLED55A13LA"). While another of the account's devices plays (a phone),
@@ -65,6 +66,8 @@ use tokio::sync::{Notify, broadcast};
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
+use crate::about::{self, About};
+use crate::settings::Settings;
 use crate::tv_volume::TvVolume;
 
 /// Sonora's default lyrics order for the sources sonorad asks.
@@ -77,9 +80,9 @@ const SOLOIST_GAIN: f32 = 0.000_001;
 /// The volume this device has on the account's device list until one of Spotify's apps moves it,
 /// where the TV's own volume is the one heard.
 const LISTED_VOLUME: f32 = 0.5;
-/// How far the UI's slider takes the TV's volume, and how much further in one go: a click of the
-/// pointer at its far end would be the TV at full (Luca, 2026-12-03). The remote goes past both.
-const SLIDER_MAX: f32 = 0.4;
+/// How much further up the UI's slider takes the TV's volume in one go: a click of the pointer at its
+/// far end would be the TV at full (Luca, 2026-12-03). It stops at `Settings::slider_max`; the remote
+/// goes past both.
 const SLIDER_LEAP: f32 = 0.1;
 /// How often it is looked at whether Soloist's cached songs can be brought back to their limit, which
 /// it goes past by itself (`keep_cache_small`).
@@ -170,6 +173,8 @@ const SONG_OVER: Duration = Duration::from_secs(5);
 const REPEATED: Duration = Duration::from_secs(10);
 /// The longest sleep timer, in minutes.
 const SLEEP_MAX: u64 = 12 * 60;
+/// How many megabytes of Soloist's songs stay when they are cleared: the one that plays, and the next.
+const CACHE_LEFT_MB: u64 = 64;
 /// How many songs of the queue the UI lists.
 const QUEUE_SHOWN: usize = 60;
 /// With how many tracks left after the current one autoplay adds more (`top_up`). Late, so a
@@ -891,6 +896,11 @@ struct App {
     /// The last state told to Spotify Connect.
     sent: Mutex<Option<Arc<Snapshot>>>,
     tx: broadcast::Sender<String>,
+    settings: Mutex<Settings>,
+    /// What the network has to bring to get in, for the About page.
+    token: Option<String>,
+    /// When sonorad was started.
+    born: Instant,
     /// The number of the last status published (see `Status::seq`).
     seq: AtomicU64,
     /// Whether Spotify's Soloist plays here (set up with `sonorad soloist`). It is a Spotify
@@ -1504,6 +1514,9 @@ impl App {
 
     /// Turns the TV off, as the remote does, unless something else than the Music app is on it.
     async fn turn_off(self: Arc<Self>) {
+        if !self.settings().sleep_off {
+            return log::info!("sleep: the music stopped, the TV is to stay on");
+        }
         let front = front_app().await.unwrap_or_default();
         let ours = front == MUSIC_APP
             || (front == SCREEN_SAVER_APP
@@ -1543,6 +1556,32 @@ impl App {
         Ok(())
     }
 
+    fn settings(&self) -> Settings {
+        locked(&self.settings).clone()
+    }
+
+    /// Changes the settings `change` names, keeps them and tells every UI.
+    fn set_settings(&self, change: &serde_json::Value) -> Result<Settings> {
+        let (before, now) = {
+            let mut settings = locked(&self.settings);
+            let now = settings.with(change)?;
+            (std::mem::replace(&mut *settings, now.clone()), now)
+        };
+        if now == before {
+            return Ok(now);
+        }
+        log::info!("settings: {change}");
+        if let Err(error) = now.save() {
+            log::warn!("settings: {error:#}");
+            self.toast("This setting holds only until the next restart: it could not be saved");
+        }
+        let _ = self.tx.send(settings_json(&now));
+        if now.autoplay && !before.autoplay {
+            self.moved.notify_one(); // the queue may be at its end already
+        }
+        Ok(now)
+    }
+
     /// Has every UI on screen say `text` for a moment.
     fn toast(&self, text: &str) {
         let _ = self
@@ -1568,6 +1607,9 @@ impl App {
     /// `AUTOPLAY_AHEAD` tracks left after the current one, the radio of the last one goes after
     /// it, without what the queue already holds. Repeat needs none.
     async fn top_up(&self) {
+        if !self.settings().autoplay {
+            return;
+        }
         let (seed, heard) = {
             let inner = self.lock();
             let ahead = inner.queue.len().saturating_sub(inner.index + 1);
@@ -3109,9 +3151,14 @@ fn place_of(list: &[Track], index: usize, track: &str) -> Option<usize> {
 }
 
 /// Where the UI's slider takes the TV's volume from `now`: down as far as asked, up by `SLIDER_LEAP`
-/// at most, and never up past `SLIDER_MAX`.
-fn slider_volume(now: f32, asked: f32) -> f32 {
-    asked.min((now + SLIDER_LEAP).min(SLIDER_MAX).max(now))
+/// at most, and never up past `most`.
+fn slider_volume(now: f32, asked: f32, most: f32) -> f32 {
+    asked.min((now + SLIDER_LEAP).min(most).max(now))
+}
+
+/// The settings as a UI hears of them on its socket.
+fn settings_json(settings: &Settings) -> String {
+    serde_json::json!({ "settings": settings }).to_string()
 }
 
 /// The collection the current track plays in, in its own order, so Soloist starts it inside and
@@ -3250,6 +3297,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
     };
     let (player, mut events) = session.playback.start(playback_config(gain));
     let (tx, _) = broadcast::channel(64);
+    let token = crate::guard::Token::load();
     let app = Arc::new(App {
         me: MeDto {
             id: session.profile.id.clone(),
@@ -3315,6 +3363,9 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         roster_devices: Mutex::new(Vec::new()),
         sent: Mutex::new(None),
         tx,
+        settings: Mutex::new(Settings::load()),
+        token: token.asked(),
+        born: Instant::now(),
         seq: AtomicU64::new(
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -3537,12 +3588,14 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         .route("/api/perf/run", post(perf_run))
         .route("/api/perf", post(perf_report))
         .route("/api/ui", post(ui_seen))
-        .route("/api/lag", post(lag))
+        .route("/api/settings", get(settings).post(settings_set))
+        .route("/api/about", get(read_about))
+        .route("/api/cache/clear", post(cache_clear))
         .route("/ws", get(ws))
         .fallback_service(ServeDir::new(ui))
         .layer(CorsLayer::permissive())
         .layer(axum::middleware::from_fn_with_state(
-            crate::guard::Token::load(),
+            token,
             crate::guard::guard,
         ))
         .with_state(app);
@@ -3603,18 +3656,45 @@ async fn genre_page(State(app): AppState, Path(id): Path<String>) -> ApiResult<A
     Ok(Json(app.genre(&id).await?))
 }
 
-#[derive(Deserialize)]
-struct LagQuery {
-    ms: i64,
+async fn settings(State(app): AppState) -> ApiResult<Settings> {
+    Ok(Json(app.settings()))
 }
 
-/// Sets the lyrics' lag on every open UI at once, to tune it by ear while a song plays.
-async fn lag(State(app): AppState, Query(query): Query<LagQuery>) -> StatusCode {
-    log::info!("perf: lag set to {} ms", query.ms);
-    let _ = app
-        .tx
-        .send(serde_json::json!({ "lag": query.ms }).to_string());
-    StatusCode::NO_CONTENT
+async fn settings_set(
+    State(app): AppState,
+    Json(change): Json<serde_json::Value>,
+) -> ApiResult<Settings> {
+    Ok(Json(app.set_settings(&change)?))
+}
+
+/// What the Settings page says of the account and of itself.
+#[derive(Serialize)]
+struct AboutDto {
+    account: String,
+    device: String,
+    #[serde(flatten)]
+    about: About,
+}
+
+async fn read_about(State(app): AppState) -> ApiResult<AboutDto> {
+    Ok(Json(AboutDto {
+        account: app.me.name.clone(),
+        device: app.device_name.clone(),
+        about: about::read(app.soloist, app.born.elapsed(), app.token.clone()).await,
+    }))
+}
+
+#[derive(Serialize)]
+struct ClearedDto {
+    freed_mb: u64,
+}
+
+/// Clears the songs Soloist keeps on the TV, all but what may be playing.
+async fn cache_clear() -> ApiResult<ClearedDto> {
+    let freed = tokio::task::spawn_blocking(|| soloist::clear_cache(CACHE_LEFT_MB)).await?;
+    Ok(Json(ClearedDto {
+        freed_mb: freed >> 20,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -3861,7 +3941,10 @@ struct VolumeQuery {
 
 async fn volume(State(app): AppState, Query(query): Query<VolumeQuery>) -> ApiResult<Status> {
     let level = match &app.tv_volume {
-        Some(_) => slider_volume(app.lock().status.volume, query.v),
+        Some(_) => {
+            let most = app.settings().slider_max as f32 / 100.0;
+            slider_volume(app.lock().status.volume, query.v, most)
+        }
         None => query.v,
     };
     Ok(Json(app.set_volume(level)))
@@ -4375,8 +4458,10 @@ async fn ws(upgrade: WebSocketUpgrade, State(app): AppState) -> Response {
 async fn client(mut socket: WebSocket, app: Arc<App>) {
     let mut updates = app.tx.subscribe();
     let first = serde_json::to_string(&app.status()).unwrap_or_default();
-    if socket.send(Message::Text(first.into())).await.is_err() {
-        return;
+    for news in [settings_json(&app.settings()), first] {
+        if socket.send(Message::Text(news.into())).await.is_err() {
+            return;
+        }
     }
     loop {
         tokio::select! {

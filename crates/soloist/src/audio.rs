@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// The most audio the program keeps on disk, in megabytes. It keeps everything without a limit.
-pub(super) const CACHE_MB: u64 = 512;
+pub const CACHE_MB: u64 = 512;
 /// The folder inside its cache folder the program spreads the audio over, two letters a shelf.
 const SHELVES: &str = "cache";
 /// What a file of audio ends in.
@@ -24,6 +24,23 @@ pub fn trim_cache(over: u64) {
             bytes >> 20
         );
     }
+}
+
+/// How many bytes of audio it keeps now. Blocking.
+pub fn cached() -> u64 {
+    audio(&super::cache().join(SHELVES))
+        .iter()
+        .map(|(_, _, size)| size)
+        .sum()
+}
+
+/// Removes all the audio but the newest `keep` megabytes, so that what plays and the song after it
+/// stay, and says how many bytes went. Blocking.
+pub fn clear_cache(keep: u64) -> u64 {
+    let keep = keep << 20;
+    let (count, bytes) = trim(&super::cache().join(SHELVES), keep, keep);
+    log::info!("soloist: cleared {count} cached tracks, {} MB", bytes >> 20);
+    bytes
 }
 
 /// Removes the oldest audio under `root`, once it is more than `over` bytes, until at most `limit`

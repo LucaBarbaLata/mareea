@@ -105,6 +105,10 @@ body.player-open .chrome { opacity: 0; transform: scale(.97); pointer-events: no
 .tab.active:focus { background: transparent; color: var(--void); }
 #clock { font-size: 30px; font-weight: 500; color: var(--mist); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 
+.top-right { display: flex; align-items: center; }
+#gear { margin-left: 26px; }
+#gear.on { background: var(--ink); color: var(--void); }
+
 /* ---------- scrolling content ---------- */
 #main {
   position: fixed; top: 0; left: 0; width: 1920px; height: 1080px; z-index: 1;
@@ -574,6 +578,46 @@ body.lite .ly.far { filter: none; opacity: .4; }
 .empty + .pill { margin: 28px 0 0; }
 .show-more.pill { margin: 18px 0 6px; }
 
+/* ---------- settings ---------- */
+.set { display: flex; align-items: flex-start; margin-top: 22px; padding-right: var(--gutter); }
+.set-cats { flex: none; width: 400px; margin-right: 56px; position: -webkit-sticky; position: sticky; top: 150px; }
+.set-cat {
+  display: flex; align-items: center; width: 100%; height: 76px; padding: 0 26px; border-radius: 20px;
+  font-size: 26px; font-weight: 600; color: var(--mist);
+}
+.set-cat + .set-cat { margin-top: 4px; }
+.set-cat .icon { margin-right: 20px; }
+.set-cat.on { color: var(--ink); background: var(--glass); }
+.set-cat:focus { color: var(--void); background: var(--ink); }
+.set-rows { flex: 1; min-width: 0; max-width: 1240px; }
+.set-row {
+  display: flex; align-items: center; width: 100%; min-height: 104px; padding: 16px 30px; border-radius: 22px;
+  background: rgba(255, 255, 255, .06);
+}
+.set-row + .set-row { margin-top: 10px; }
+.set-text { flex: 1; min-width: 0; padding-right: 30px; }
+.set-text b { display: block; font-size: 27px; font-weight: 600; letter-spacing: -.01em; }
+.set-text i { display: block; margin-top: 4px; font-style: normal; font-size: 21px; color: var(--mist); }
+.set-value { flex: none; display: flex; align-items: center; font-size: 25px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.set-value .icon { width: 24px; height: 24px; margin-left: 10px; opacity: .55; }
+.set-value .icon:first-child { margin: 0 10px 0 0; transform: scaleX(-1); }
+.set-value .icon.end { opacity: .15; }
+.set-row:focus { background: rgba(255, 255, 255, .16); box-shadow: inset 0 0 0 3px var(--ink); }
+/* a fact rather than a setting: lower, its focus only there to scroll to it */
+.set-row.fact { min-height: 70px; padding: 8px 30px; }
+.set-row.fact b { font-size: 24px; font-weight: 500; color: var(--mist); }
+.set-row.fact .set-value { font-size: 24px; max-width: 780px; overflow: hidden; text-overflow: ellipsis; }
+.set-row.fact.words { display: block; padding: 22px 30px; }
+.set-row.fact.words .set-text { display: block; padding: 0; }
+.set-row.fact.words i { margin: 0; line-height: 1.45; }
+.switch { position: relative; width: 76px; height: 44px; border-radius: 22px; background: rgba(255, 255, 255, .2); transition: background .2s var(--ease); }
+.switch::after {
+  content: ''; position: absolute; top: 4px; left: 4px; width: 36px; height: 36px; border-radius: 50%; background: #fff;
+  transition: transform .25s var(--spring), background .2s var(--ease);
+}
+.switch.on { background: #30d158; }
+.switch.on::after { transform: translateX(32px); }
+
 /* ---------- waiting for sonorad ---------- */
 .offline {
   position: absolute; top: 0; left: 0; width: 1920px; height: 1080px; z-index: 8;
@@ -716,7 +760,7 @@ body.player-night .jamnote.show { opacity: 0; }
 .un-kicker { font-size: 18px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: rgba(245, 245, 247, .7); }
 .un-title { margin-top: 6px; font-size: 31px; font-weight: 700; letter-spacing: -.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .un-artist { margin-top: 3px; font-size: 23px; color: rgba(245, 245, 247, .72); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-body.player-night .upnext.show { opacity: .12; }
+body.player-night .upnext.show { opacity: var(--night-light, .12); }
 body.player-night.player-active .upnext.show { opacity: .55; }
 
 /* ---------- night mode (player): the screen dims to a small cover, the title and, on a key press, the controls ----------
@@ -725,7 +769,7 @@ body.player-night.player-active .upnext.show { opacity: .55; }
    Nothing is pure white, the background is pure black (the ambient fades out: OLED pixels off; Luca, 2026-11-26:
    "fundalul din night mode nu este negru negru"), and the whole player drifts a few px every minute against burn-in. */
 #ambient { transition: opacity 1s var(--ease); }
-body.player-night #ambient { opacity: 0; }
+body.player-night #ambient, body.no-ambient #ambient { opacity: 0; }
 .player { transition: opacity .45s var(--ease), transform 3s linear; }
 .player.night { transform: translate(var(--nx, 0), var(--ny, 0)); }
 .player.night .p-left { transform: none; }
@@ -742,10 +786,10 @@ body.player-night #ambient { opacity: 0; }
 .player.night .p-nmeta { opacity: 1; transition-delay: .3s, 0s; }
 .player.night.active .p-nmeta { transform: translateY(-146px); }
 /* Dim enough not to bother anyone asleep in the room (Luca, 2026-11-27: "sa fie destul de intunecat incat sa
-   nu te deranjeze noaptea cand dormi / si la o apasare de tasta sa revina la normal"): the whole player at 12%,
+   nu te deranjeze noaptea cand dormi / si la o apasare de tasta sa revina la normal"): the whole player at 12% (Settings, `--night-light`),
    one opacity on its own layer (cheaper on the TV than a black layer over it). A key brings it to full at once
    (`wake()`, `.active`), and it fades down again when the controls hide. */
-.player.shown.night { opacity: .12; transition: opacity 1.5s var(--ease), transform 3s linear; }
+.player.shown.night { opacity: var(--night-light, .12); transition: opacity 1.5s var(--ease), transform 3s linear; }
 .player.shown.night.active { opacity: 1; transition: opacity .15s var(--ease), transform 3s linear; }
 .p-ntitle { font-size: 64px; font-weight: 700; letter-spacing: -.03em; line-height: 1.1; color: rgba(245, 245, 247, .8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .p-nartist { margin-top: 6px; font-size: 32px; font-weight: 500; color: rgba(245, 245, 247, .45); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
