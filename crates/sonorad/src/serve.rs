@@ -13,7 +13,8 @@
 //! POST /api/playlist/add?playlist=&id=  a song into one of the listener's playlists (not twice)
 //! POST /api/play?kind=playlist|album|artist|liked|search|track|radio&id=&q=&index=  (radio: a song's)
 //! POST /api/pause | /api/resume | /api/toggle | /api/next | /api/prev
-//! POST /api/seek?ms= | /api/volume?v=0..1   (the TV's own volume on webOS, else a software gain)
+//! POST /api/seek?ms= | /api/volume?v=0..1   (the TV's own volume on webOS, up to 40% and by 10 at a
+//!                     time, else a software gain)
 //! POST /api/shuffle?on=true|false | /api/repeat?mode=off|all|one | /api/like?saved=true|false[&id=]
 //! POST /api/perf/run[?tv=true|false][&pages=true]  runs the UI's bench on every open screen
 //! POST /api/perf      (body: text)     what a bench measured, written to the log
@@ -68,6 +69,10 @@ const SOLOIST_GAIN: f32 = 0.000_001;
 /// The volume this device has on the account's device list until one of Spotify's apps moves it,
 /// where the TV's own volume is the one heard.
 const LISTED_VOLUME: f32 = 0.5;
+/// How far the UI's slider takes the TV's volume, and how much further in one go: a click of the
+/// pointer at its far end would be the TV at full (Luca, 2026-12-03). The remote goes past both.
+const SLIDER_MAX: f32 = 0.4;
+const SLIDER_LEAP: f32 = 0.1;
 /// How often it is looked at whether Soloist's cached songs can be brought back to their limit, which
 /// it goes past by itself (`keep_cache_small`).
 const TRIM_LOOK: Duration = Duration::from_secs(30);
@@ -2575,6 +2580,12 @@ fn view(inner: &Inner) -> Status {
     status
 }
 
+/// Where the UI's slider takes the TV's volume from `now`: down as far as asked, up by `SLIDER_LEAP`
+/// at most, and never up past `SLIDER_MAX`.
+fn slider_volume(now: f32, asked: f32) -> f32 {
+    asked.min((now + SLIDER_LEAP).min(SLIDER_MAX).max(now))
+}
+
 /// The collection the current track plays in, in its own order, so Soloist starts it inside and
 /// the account's other apps show what comes next. None for a track queued by hand or added by
 /// autoplay. Soloist shuffles and repeats it by itself.
@@ -3279,7 +3290,11 @@ struct VolumeQuery {
 }
 
 async fn volume(State(app): AppState, Query(query): Query<VolumeQuery>) -> ApiResult<Status> {
-    Ok(Json(app.set_volume(query.v)))
+    let level = match &app.tv_volume {
+        Some(_) => slider_volume(app.lock().status.volume, query.v),
+        None => query.v,
+    };
+    Ok(Json(app.set_volume(level)))
 }
 
 #[derive(Deserialize)]
