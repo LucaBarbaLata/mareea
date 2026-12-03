@@ -180,6 +180,8 @@ const QUEUE_SHOWN: usize = 60;
 /// With how many tracks left after the current one autoplay adds more (`top_up`). Late, so a
 /// queue shows its own songs until near its end; one ahead, so a skip does not outrun the read.
 const AUTOPLAY_AHEAD: usize = 1;
+/// How long after a song of a list only Spotify knows was loaded Soloist may take to list the rest.
+const FOREIGN_SETTLE: Duration = Duration::from_secs(5);
 /// How many of another device's upcoming songs the queue panel lists.
 const REMOTE_QUEUE: usize = 40;
 /// The waits before a Spotify Connect start that failed is tried again. Right after a restart or
@@ -798,6 +800,11 @@ struct Inner {
     repeat: Repeat,
     /// The collection the queue was started from, as Spotify Connect names it.
     context: Option<Collection>,
+    /// The list Soloist plays in, by its uri, when only Spotify knows what is in it (an artist's songs
+    /// started on a phone): the queue is then what Soloist lists, and grows with it.
+    foreign: Option<String>,
+    /// When a track was last loaded.
+    loaded: Instant,
     /// Whether this device holds playback on the account, so its state is reported.
     claimed: bool,
     /// The volume Spotify's apps show for this device, where it is not the one heard (the TV's own).
@@ -830,12 +837,12 @@ type GenrePage = (Instant, Arc<GenreDto>);
 /// A lyrics sheet and when it was found.
 type Sheet = (Instant, Arc<LyricsDto>);
 
-/// What Soloist said comes after `track`: the songs queued by hand, then the rest's first one.
+/// What Soloist said comes after `track`: the songs queued by hand, then the rest.
 #[derive(Clone)]
 struct Listed {
     track: String,
     queued: Vec<String>,
-    next: Option<String>,
+    upcoming: Vec<String>,
 }
 
 struct App {
@@ -1269,13 +1276,14 @@ impl App {
         self.publish(&inner);
     }
 
-    /// Plays `list` from `index`. `shuffle`, when given, goes with the play: set on its own before it,
+    /// Plays `list` from `index`, in `context` or, when Spotify alone knows it, `foreign`. `shuffle`, when given, goes with the play: set on its own before it,
     /// it would go to the phone while that plays.
     fn start(
         &self,
         list: Vec<Track>,
         index: usize,
         context: Option<Collection>,
+        foreign: Option<String>,
         shuffle: Option<bool>,
     ) -> Result<()> {
         let list = playable(list);
@@ -1297,6 +1305,7 @@ impl App {
         inner.original = list.clone();
         inner.queue = list;
         inner.context = context;
+        inner.foreign = foreign;
         inner.claimed = true;
         Self::play_here(&mut inner);
         // Soloist shuffles a collection itself, and the queue follows it (`follow_listing`)
@@ -1314,6 +1323,7 @@ impl App {
     /// Loads the queue's current track at `at`, playing or paused.
     fn load_at(&self, inner: &mut Inner, at: Duration, play: bool) -> Result<()> {
         inner.loads += 1;
+        inner.loaded = Instant::now();
         if let Some(Sleep::Song(furthest)) = &mut inner.sleep {
             *furthest = Duration::ZERO; // another song, which is the last one now
         }
@@ -1610,6 +1620,23 @@ impl App {
         if !self.settings().autoplay {
             return;
         }
+        // what comes after a song of a list only Spotify knows is listed a moment after it starts
+        loop {
+            let settle = {
+                let inner = self.lock();
+                match inner.foreign.is_some() && !inner.handed {
+                    true => FOREIGN_SETTLE.saturating_sub(inner.loaded.elapsed()),
+                    false => Duration::ZERO,
+                }
+            };
+            if settle.is_zero() {
+                break;
+            }
+            // or until something else plays
+            tokio::time::timeout(settle, self.moved.notified())
+                .await
+                .ok();
+        }
         let (seed, heard) = {
             let inner = self.lock();
             let ahead = inner.queue.len().saturating_sub(inner.index + 1);
@@ -1716,7 +1743,7 @@ impl App {
     /// queue itself.
     fn ordered(&self, inner: &Inner) -> bool {
         let own = inner.index < inner.queue.len().saturating_sub(inner.radio);
-        self.soloist && own && (inner.context.is_some() || inner.handed)
+        self.soloist && own && (inner.context.is_some() || inner.foreign.is_some() || inner.handed)
     }
 
     /// Sends Soloist a command over Spotify Connect, as a phone does, when it plays what is shown
@@ -1773,7 +1800,7 @@ impl App {
                 *locked(&self.listed) = Some(Listed {
                     track: track.clone(),
                     queued: queued.clone(),
-                    next: upcoming.first().cloned(),
+                    upcoming: upcoming.clone(),
                 });
                 self.follow_listing(&track, queued, upcoming).await;
                 self.handing.notify_one();
@@ -1788,7 +1815,8 @@ impl App {
     fn hand_on(&self) -> bool {
         let mut inner = self.lock();
         let last = inner.index + 1 == inner.queue.len().saturating_sub(inner.radio);
-        if inner.remote.is_some() || (within(&inner).is_some() && !last) {
+        let in_list = within(&inner).is_some() || (inner.foreign.is_some() && !inner.handed);
+        if inner.remote.is_some() || (in_list && !last) {
             return false;
         }
         let listed = locked(&self.listed).clone();
@@ -1804,7 +1832,7 @@ impl App {
             .filter(|id| !listed.queued.contains(id))
             .take(HANDED_ON)
             .collect();
-        if listed.next.as_ref().is_some_and(|id| next.contains(id)) {
+        if listed.upcoming.first().is_some_and(|id| next.contains(id)) {
             // it has them, and their order is its own from here: autoplay's are songs like any other
             if !inner.handed {
                 let from = inner.queue.len().saturating_sub(inner.radio);
@@ -1844,9 +1872,19 @@ impl App {
             self.ordered(inner)
                 && inner.queue.get(inner.index).and_then(|t| t.id.as_deref()) == Some(track)
         };
-        if !current(&self.lock()) {
-            return;
-        }
+        // of a list only Spotify knows, every song is news the first time it is listed
+        let news: Vec<String> = {
+            let inner = self.lock();
+            if !current(&inner) {
+                return;
+            }
+            let has = |id: &String| inner.original.iter().any(|t| t.id.as_ref() == Some(id));
+            match inner.foreign.is_some() && !inner.handed {
+                true => upcoming.iter().filter(|id| !has(id)).cloned().collect(),
+                false => Vec::new(),
+            }
+        };
+        let news = self.resolve(news).await;
         let mut added = Vec::new();
         for id in &queued {
             match self.find_track(id).await {
@@ -1858,7 +1896,14 @@ impl App {
         if !current(&inner) {
             return;
         }
-        let own = inner.original.len().saturating_sub(inner.radio);
+        let foreign = inner.foreign.is_some() && !inner.handed;
+        let mut own = inner.original.len().saturating_sub(inner.radio);
+        for track in news {
+            if !inner.original.iter().any(|t| t.id == track.id) {
+                inner.original.insert(own, track);
+                own += 1;
+            }
+        }
         let collection: HashMap<&str, &Track> = inner.original[..own]
             .iter()
             .filter_map(|t| Some((t.id.as_deref()?, t)))
@@ -1873,9 +1918,14 @@ impl App {
         let mut seen: HashSet<&str> = HashSet::from([track]);
         let mut listed = Vec::new();
         for id in &upcoming {
-            let loops = inner.handed || (!inner.shuffle && inner.repeat != Repeat::Off);
-            let again = loops && before.contains(&**id);
-            let Some(track) = collection.get(&**id).filter(|_| !again) else {
+            let loops = foreign || inner.handed || (!inner.shuffle && inner.repeat != Repeat::Off);
+            if loops && before.contains(&**id) {
+                break;
+            }
+            let Some(track) = collection.get(&**id) else {
+                if foreign {
+                    continue; // one that cannot be read or played
+                }
                 break;
             };
             if !seen.insert(id) {
@@ -2189,75 +2239,94 @@ impl App {
     }
 
     /// Soloist plays a track one of Spotify's apps started on it (a song picked on the phone, with
-    /// Soloist as the device that plays): sonorad follows it. The queue becomes the Liked Songs,
-    /// playlist, album or artist it plays in, from the lists kept here, and the load joins the
-    /// track already playing (`soloist::follow_picks`).
+    /// Soloist as the device that plays): sonorad follows it, and the load joins the track already
+    /// playing (`soloist::follow_picks`). In Liked Songs, a playlist or an album, the queue becomes
+    /// that, read here. Any other list, such as an artist's songs, only Spotify knows: the queue
+    /// becomes what Soloist lists after the track (`Inner::foreign`).
     async fn follow_pick(self: &Arc<Self>, pick: soloist::Pick) {
         let context = pick.context.as_deref().unwrap_or_default();
-        let (kind, id, collection) = if let Some(id) = context.strip_prefix("spotify:playlist:") {
-            (
-                "playlist",
-                id.to_owned(),
-                Some(Collection::Playlist(id.to_owned())),
-            )
+        let known = if let Some(id) = context.strip_prefix("spotify:playlist:") {
+            Some(("playlist", id, Collection::Playlist(id.to_owned())))
         } else if let Some(id) = context.strip_prefix("spotify:album:") {
-            (
-                "album",
-                id.to_owned(),
-                Some(Collection::Album(id.to_owned())),
-            )
-        } else if let Some(id) = context.strip_prefix("spotify:artist:") {
-            ("artist", id.to_owned(), None)
-        } else if context.ends_with(":collection") || context.contains(":collection:") {
-            ("liked", String::new(), Some(Collection::Saved))
+            Some(("album", id, Collection::Album(id.to_owned())))
+        } else if is_saved(context) {
+            Some(("liked", "", Collection::Saved))
         } else {
-            ("track", pick.track.clone(), None)
+            None
         };
-        let listed = match kind {
-            "track" => None,
-            _ => self.list(kind, &id).await.ok(),
-        };
-        let found = listed.as_ref().and_then(|list| {
-            list.iter()
+        if let Some((kind, id, collection)) = known
+            && let Ok(list) = self.list(kind, id).await
+            && let Some(index) = list
+                .iter()
                 .position(|t| t.id.as_deref() == Some(pick.track.as_str()))
-        });
-        let (list, index, collection) = match (listed, found) {
-            (Some(list), Some(index)) => (list.to_vec(), index, collection),
-            _ => {
-                let track = match self.find_track(&pick.track).await {
-                    Ok(track) => track,
-                    Err(error) => {
-                        return log::warn!("connect: cannot follow a pick on Soloist: {error:#}");
-                    }
-                };
-                // Not in a list kept here: queued on the phone, it goes in next and plays, and what
-                // was queued here goes on after it. Picked from a search it plays in nothing but
-                // itself, and starts anew: autoplay follows it, as on the phone.
-                let alone = context == format!("spotify:track:{}", pick.track);
-                if !alone && !self.lock().queue.is_empty() {
-                    log::info!(
-                        "connect: following a pick on Soloist: {} (queued)",
-                        track.name
-                    );
-                    self.enqueue(track, true);
-                    if let Err(error) = self.step(true) {
-                        log::warn!("connect: cannot follow a pick on Soloist: {error:#}");
-                    }
-                    return;
-                }
-                (vec![track], 0, None)
+        {
+            log::info!(
+                "connect: following a pick on Soloist: {} ({kind}, song {} of {})",
+                list[index].name,
+                index + 1,
+                list.len()
+            );
+            return self.followed(self.start(list.to_vec(), index, Some(collection), None, None));
+        }
+        let track = match self.find_track(&pick.track).await {
+            Ok(track) => track,
+            Err(error) => {
+                return log::warn!("connect: cannot follow a pick on Soloist: {error:#}");
             }
         };
-        log::info!(
-            "connect: following a pick on Soloist: {} ({kind}, song {} of {})",
-            list[index].name,
-            index + 1,
-            list.len()
-        );
-        if let Err(error) = self.start(list, index, collection, None) {
-            return log::warn!("connect: cannot follow a pick on Soloist: {error:#}");
+        // Picked from a search it plays in nothing but itself, and starts anew: autoplay follows it,
+        // as on the phone.
+        let alone = context == format!("spotify:track:{}", pick.track);
+        let place = {
+            let inner = self.lock();
+            let at = place_of(&inner.queue, inner.index, &pick.track);
+            // once the list ended and autoplay went on, a song of it starts it again
+            let over = inner.handed && at.is_some_and(|at| at < inner.index);
+            let same = context.is_empty() || (plays_in(&inner, context) && !over);
+            (same && !inner.queue.is_empty()).then_some(at)
+        };
+        match place {
+            // another song of what plays here
+            Some(Some(at)) => {
+                log::info!(
+                    "connect: following a pick on Soloist: {}, song {} of the queue",
+                    track.name,
+                    at + 1
+                );
+                self.followed(self.jump(at, Some(&pick.track)));
+            }
+            // queued on the phone: it goes in next and plays, and the queue goes on after it
+            Some(None) => {
+                log::info!(
+                    "connect: following a pick on Soloist: {} (queued)",
+                    track.name
+                );
+                self.enqueue(track, true);
+                self.followed(self.step(true));
+            }
+            None => {
+                log::info!(
+                    "connect: following a pick on Soloist: {} in {context}",
+                    track.name
+                );
+                let foreign = (!alone && !context.is_empty()).then(|| context.to_owned());
+                self.followed(self.start(vec![track], 0, None, foreign, None));
+                // what comes after it may have been listed before it was started here
+                let listed = locked(&self.listed).clone();
+                if let Some(listed) = listed.filter(|listed| listed.track == pick.track) {
+                    self.follow_listing(&listed.track, listed.queued, listed.upcoming)
+                        .await;
+                }
+            }
         }
-        self.show_player();
+    }
+
+    /// Opens the player for a pick that was followed here.
+    fn followed(&self, pick: Result<()>) {
+        match pick {
+            Ok(()) => self.show_player(),
+            Err(error) => log::warn!("connect: cannot follow a pick on Soloist: {error:#}"),
+        }
     }
 
     /// A song's radio, the song first, as Spotify's "Go to song radio" plays it. It is a playlist
@@ -2854,6 +2923,7 @@ impl App {
         inner.theirs.clear();
         inner.handed = false;
         inner.context = context;
+        inner.foreign = None;
         inner.claimed = true;
         Self::play_here(&mut inner);
         if let Some(shuffle) = state.shuffle {
@@ -3143,6 +3213,23 @@ fn view(inner: &Inner) -> Status {
     status
 }
 
+/// Whether `context`, as Spotify names it, is what the queue plays in.
+fn plays_in(inner: &Inner, context: &str) -> bool {
+    let ours = match &inner.context {
+        Some(Collection::Playlist(id)) => context.strip_prefix("spotify:playlist:") == Some(id),
+        Some(Collection::Album(id)) => context.strip_prefix("spotify:album:") == Some(id),
+        Some(Collection::Saved) => is_saved(context),
+        _ => false,
+    };
+    ours || inner.foreign.as_deref() == Some(context)
+}
+
+/// Whether Spotify means Liked Songs by `context`: all of them, not those of one artist
+/// (`...:collection:artist:<id>`).
+fn is_saved(context: &str) -> bool {
+    context.ends_with(":collection") || context.ends_with(":collection:tracks")
+}
+
 /// Where `track` is in `list`: at `index`, where the UI saw it, or else the closest to there.
 fn place_of(list: &[Track], index: usize, track: &str) -> Option<usize> {
     (0..list.len())
@@ -3317,6 +3404,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             shuffle: false,
             repeat: Repeat::Off,
             context: None,
+            foreign: None,
+            loaded: Instant::now(),
             claimed: false,
             listed_volume: tv_volume.is_some().then_some(LISTED_VOLUME),
             sleep: None,
@@ -3872,7 +3961,7 @@ async fn play(State(app): AppState, Query(query): Query<PlayQuery>) -> ApiResult
         },
     };
     *locked(&app.started_at) = Some(Instant::now());
-    app.start(list, index, context, query.shuffle)?;
+    app.start(list, index, context, None, query.shuffle)?;
     Ok(Json(app.status()))
 }
 
@@ -4080,7 +4169,7 @@ async fn queue_add(State(app): AppState, Query(query): Query<QueueAddQuery>) -> 
     match empty {
         true => {
             *locked(&app.started_at) = Some(Instant::now());
-            app.start(vec![track], 0, None, None)?
+            app.start(vec![track], 0, None, None, None)?
         }
         false => app.queue_up(track, query.next.unwrap_or(false)),
     }
