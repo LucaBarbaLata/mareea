@@ -23,7 +23,7 @@
 //! POST /api/seek?ms= | /api/volume?v=0..1   (the TV's own volume on webOS, up by 10 at a time and as
 //!                     far as the settings say, else a software gain)
 //! POST /api/shuffle?on=true|false | /api/repeat?mode=off|all|one | /api/like?saved=true|false[&id=]
-//! POST /api/perf/run[?tv=true|false][&pages=true]  runs the UI's bench on every open screen
+//! POST /api/perf/run[?tv=true|false][&pages=true][&sheets=true]  runs the UI's bench on every open screen
 //! POST /api/perf      (body: text)     what a bench measured, written to the log
 //! GET  /api/settings  what the Settings page shows; POST with {"<name>": <value>} changes some of it
 //! GET  /api/about     versions, the TV, memory and disk; POST /api/cache/clear  Soloist's kept songs
@@ -2799,8 +2799,9 @@ impl App {
                 inner.jam.started = None;
                 show_jam_link(&mut inner);
                 self.publish(&inner);
+                drop(inner);
+                self.toast("Could not start a Jam");
             }
-            Event::JamFailed => self.toast("Could not start a Jam"),
             Event::LeaveFailed => self.toast("Could not end the Jam"),
             Event::Liked { track, liked } => {
                 self.forget_liked();
@@ -4643,11 +4644,13 @@ struct PerfQuery {
     tv: Option<bool>,
     /// Runs only the page-switch bench: one page opened with each suspect cost turned off in turn.
     pages: Option<bool>,
+    /// Runs only the bench of a sheet on the right, on glass and on a plain ground.
+    sheets: Option<bool>,
 }
 
 /// Asks every open UI to run its bench; the results come back through `perf_report`.
 async fn perf_run(State(app): AppState, Query(query): Query<PerfQuery>) -> StatusCode {
-    let message = serde_json::json!({ "perf": { "tv": query.tv, "pages": query.pages } });
+    let message = serde_json::json!({ "perf": { "tv": query.tv, "pages": query.pages, "sheets": query.sheets } });
     let _ = app.tx.send(message.to_string());
     StatusCode::NO_CONTENT
 }

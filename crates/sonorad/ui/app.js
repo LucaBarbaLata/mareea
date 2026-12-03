@@ -3052,6 +3052,7 @@
     if (benching) return;
     benching = true;
     if (opts.pages) { pagesBench(); return; }
+    if (opts.sheets) { sheetsBench(); return; }
     var keepTv = TV;
     if (typeof opts.tv === 'boolean') setTv(opts.tv);
     var label = TV ? 'tv' : 'full';
@@ -3208,6 +3209,35 @@
         out.push(step[0] + ' ' + JSON.stringify(r));
         next();
       });
+    })();
+  }
+
+  // A sheet on the right opened over whatever is on screen, the focus going up and down it, on its glass and
+  // on a plain ground in turn (POST /api/perf/run?sheets=true). Logs "bench sheets".
+  function sheetsBench() {
+    var turns = ['glass', 'plain', 'glass', 'plain'], out = [];
+    (function next() {
+      var turn = turns.shift();
+      if (!turn) {
+        document.body.classList.remove('plain-sheets');
+        benching = false;
+        lastInput = Date.now();
+        report('bench sheets (' + (player.open ? 'player' : view) + ', ' + (TV ? 'tv' : 'full') + '): ' + out.join(' | '));
+        return;
+      }
+      document.body.classList.toggle('plain-sheets', turn === 'plain');
+      var opening = meter();
+      openSleep(document.activeElement);
+      setTimeout(function () {
+        var o = opening.stop(), m = meter(), n = 0;
+        var press = setInterval(function () { menuKey({ preventDefault: function () {} }, n++ % 8 < 4 ? KEY.DOWN : KEY.UP); }, 280);
+        setTimeout(function () {
+          clearInterval(press);
+          out.push(turn + ' open ' + JSON.stringify(o) + ' moving ' + JSON.stringify(m.stop()));
+          closeMenu();
+          setTimeout(next, 700);
+        }, 3000);
+      }, 600);
     })();
   }
 

@@ -406,20 +406,27 @@ body.lite .ly.far { filter: none; opacity: .4; }
 .tool:focus { box-shadow: var(--ring); color: var(--ink); transform: scale(1.08); }
 
 /* ---------- a song's menu: a sheet on the right over everything but the toast ---------- */
+/* The dark over the page is a layer of its own: with the opacity on the whole sheet its glass had nothing
+   behind it to blur until the fade was over, and jumped. */
 .menu {
   position: absolute; top: 0; left: 0; width: 1920px; height: 1080px; z-index: 7;
-  background: rgba(0, 0, 0, .55); opacity: 0; visibility: hidden; transition: opacity .25s var(--ease), visibility 0s linear .25s;
+  visibility: hidden; transition: visibility 0s linear .25s;
 }
-.menu.open { opacity: 1; visibility: visible; transition: opacity .25s var(--ease); }
+.menu::before {
+  content: ''; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(0, 0, 0, .5); opacity: 0; transition: opacity .25s var(--ease);
+}
+.menu.open { visibility: visible; transition: none; }
+.menu.open::before { opacity: 1; }
 .menu-panel {
   position: absolute; top: 50%; right: 72px; width: 640px; max-height: 920px; display: flex; flex-direction: column;
   padding: 28px 18px 18px; border-radius: 32px;
-  background: rgb(30, 30, 34); border: 1px solid var(--edge); box-shadow: 0 30px 80px rgba(0, 0, 0, .55);
-  transform: translate(40px, -50%); transition: transform .4s var(--ease);
+  opacity: 0; transform: translate(40px, -50%); transition: opacity .25s var(--ease), transform .4s var(--ease);
 }
-.menu.open .menu-panel { transform: translate(0, -50%); }
+.menu.open .menu-panel { opacity: 1; transform: translate(0, -50%); }
 /* a name is typed: the sheet goes up, out of the TV keyboard's way */
-.menu.typing .menu-panel { top: 56px; transform: none; }
+.menu.typing .menu-panel { top: 56px; transform: translate(40px, 0); }
+.menu.typing.open .menu-panel { transform: none; }
 .menu-head { display: flex; align-items: center; padding: 0 14px 22px; margin-bottom: 10px; border-bottom: 1px solid var(--edge); }
 .m-art { flex: none; width: 88px; height: 88px; border-radius: 12px; margin-right: 22px; background: rgba(255, 255, 255, .06) center / cover no-repeat; }
 .m-art.round-art { border-radius: 50%; }
@@ -698,9 +705,12 @@ body.tv .tab-glider { transition-duration: .4s; }
 /* the bench's still tabs, to weigh the pill */
 body.no-glide .tab-glider, body.no-glide .tab { transition: none !important; }
 
-/* ---------- frosted glass: the toast, the player's tools pill and the "Up next" card ----------
-   The only backdrop-filters the TV keeps: they are small and up for a few seconds at a time. */
-.toast, .p-tools, .upnext, .jamnote {
+/* the bench's plain sheet, to weigh the glass */
+body.plain-sheets .menu-panel { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; background: rgb(30, 30, 34) !important; }
+
+/* ---------- frosted glass: the toast, the player's tools pill, the "Up next" card and the sheets on the right ----------
+   The only backdrop-filters the TV keeps: they are small or up for a few seconds at a time. */
+.toast, .p-tools, .upnext, .jamnote, .menu-panel {
   background: linear-gradient(135deg, rgba(255, 255, 255, .2) 0%, rgba(255, 255, 255, .07) 100%);
   border: 1px solid rgba(255, 255, 255, .22);
   box-shadow: 0 26px 64px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .28);
