@@ -932,7 +932,7 @@
     if (!tracks.length) { box.innerHTML = ''; box.appendChild(h('div', { class: 'empty', text: 'Nothing playable here.' })); return 0; }
     // picking a song plays it and opens the full-screen player, the cover flying from its row
     trackList(box, tracks, function (i, t, el) {
-      playFrom(item, i, false, el.querySelector('.thumb') || $('d-art'));
+      playFrom(item, i, false, el.querySelector('.thumb') || $('d-art'), t);
     }, { thumbs: item.kind !== 'album' && !tune.noThumbs, album: item.kind !== 'album', first: first });
     return tracks.length;
   }
@@ -953,7 +953,7 @@
       var list = h('div');
       box.appendChild(list);
       trackList(list, page.top, function (i, t, el) {
-        playFrom(item, i, false, el.querySelector('.thumb') || $('d-art'));
+        playFrom(item, i, false, el.querySelector('.thumb') || $('d-art'), t);
       }, { album: true });
     }
     if (page.albums.length) {
@@ -985,14 +985,12 @@
   }
 
   // `from`, when given, is where the cover flies from into the full-screen player once it plays.
-  function playFrom(item, index, shuffle, from) {
-    var go = function () {
-      post('play?kind=' + encodeURIComponent(item.kind) + '&id=' + encodeURIComponent(item.id || '') + '&index=' + index)
-        .then(function (s) { if (from && s) openPlayer(from); });
-    };
-    if (shuffle !== (status && status.shuffle) && (shuffle || status)) {
-      fetch('/api/shuffle?on=' + !!shuffle, { method: 'POST' }).then(go, go);
-    } else go();
+  // `track` is the song shown at `index`: sonorad's list may have changed since this page was drawn.
+  // Shuffle goes with the play; asked for on its own it went to the phone while that played.
+  function playFrom(item, index, shuffle, from, track) {
+    post('play?kind=' + encodeURIComponent(item.kind) + '&id=' + encodeURIComponent(item.id || '') + '&index=' + index +
+      (track ? '&track=' + encodeURIComponent(track.id) : '') + '&shuffle=' + !!shuffle)
+      .then(function (s) { if (from && s) openPlayer(from); });
   }
 
   $('d-play').addEventListener('click', function () { if (detail.item) playFrom(detail.item, 0, false); });
@@ -1373,7 +1371,7 @@
         var list = h('div');
         box.appendChild(list);
         trackList(list, found.tracks.slice(0, 6), function (i, t, el) {
-          post('play?kind=search&q=' + encodeURIComponent(q) + '&index=' + i)
+          post('play?kind=search&q=' + encodeURIComponent(q) + '&index=' + i + '&track=' + encodeURIComponent(t.id))
             .then(function (s) { if (s) openPlayer(el.querySelector('.thumb')); });
         }, { album: true });
       }
@@ -1711,7 +1709,7 @@
       var row = keep && queueOf === id ? [].indexOf.call(list.querySelectorAll('.trk'), document.activeElement.closest('.trk')) : 0;
       var top = queueOf === id ? list.scrollTop : 0;
       queueOf = id;
-      trackList(list, q.tracks, function (i) { post('jump?index=' + (q.offset + i)); }, {
+      trackList(list, q.tracks, function (i, t) { post('jump?index=' + (q.offset + i) + '&track=' + encodeURIComponent(t.id)); }, {
         offset: q.offset, album: false,
         first: Math.max(row, Math.ceil(top / ROW_STRIDE)) + 12   // the rows on screen at once, however far down it is
       });

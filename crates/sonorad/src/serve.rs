@@ -6,12 +6,13 @@
 //! GET  /api/genres            Spotify's browse categories, for Search while its box is empty
 //! GET  /api/genre/{id}        one category's page: rows of playlists, albums and artists, like Home
 //! GET  /api/lyrics[?id=]      lyrics of the current (or a queued) track, best source first
-//! GET  /api/queue[?limit=]    the queue from the current track on; POST /api/jump?index=
+//! GET  /api/queue[?limit=]    the queue from the current track on; POST /api/jump?index=[&track=]
 //! POST /api/queue/add?id=[&next=true]  a song into the queue: after the ones queued so far, or next
 //! GET  /api/track/{id}        what a song's menu needs: liked, its artists (with pictures), its album
 //! GET  /api/radio/{id}        a song's radio, the song first (played with play?kind=radio&id=&index=)
 //! POST /api/playlist/add?playlist=&id=  a song into one of the listener's playlists (not twice)
-//! POST /api/play?kind=playlist|album|artist|liked|search|track|radio&id=&q=&index=  (radio: a song's)
+//! POST /api/play?kind=playlist|album|artist|liked|search|track|radio&id=&q=&index=[&track=][&shuffle=]
+//!                     (radio: a song's; track: the song the UI shows at index, if the list changed)
 //! POST /api/pause | /api/resume | /api/toggle | /api/next | /api/prev
 //! POST /api/seek?ms= | /api/volume?v=0..1   (the TV's own volume on webOS, up to 40% and by 10 at a
 //!                     time, else a software gain)
@@ -1177,12 +1178,25 @@ impl App {
         self.publish(&inner);
     }
 
-    fn start(&self, list: Vec<Track>, index: usize, context: Option<Collection>) -> Result<()> {
+    /// Plays `list` from `index`. `shuffle`, when given, goes with the play: set on its own before it,
+    /// it would go to the phone while that plays.
+    fn start(
+        &self,
+        list: Vec<Track>,
+        index: usize,
+        context: Option<Collection>,
+        shuffle: Option<bool>,
+    ) -> Result<()> {
         let list = playable(list);
         if list.is_empty() {
             return Err(anyhow!("nothing playable"));
         }
         let mut inner = self.lock();
+        if let Some(on) = shuffle.filter(|on| *on != inner.shuffle) {
+            self.tell_soloist(&inner, Command::Shuffle(on));
+            inner.shuffle = on;
+            inner.status.shuffle = on;
+        }
         inner.index = index.min(list.len() - 1);
         inner.queued = 0;
         inner.radio = 0;
@@ -1331,11 +1345,15 @@ impl App {
         self.load_current(&mut inner)
     }
 
-    fn jump(&self, index: usize) -> Result<()> {
+    /// Plays the queue from `index`, or from where `track` is by now, when the queue moved since the
+    /// UI listed it.
+    fn jump(&self, index: usize, track: Option<&str>) -> Result<()> {
         let mut inner = self.lock();
-        if index >= inner.queue.len() {
-            return Err(anyhow!("there is no track {index} in the queue"));
+        let index = match track {
+            Some(track) => place_of(&inner.queue, index, track),
+            None => Some(index).filter(|at| *at < inner.queue.len()),
         }
+        .ok_or_else(|| anyhow!("That song is no longer in the queue"))?;
         // queued songs jumped over are gone by; jumping back, a new one goes right after the jump
         inner.queued = match index > inner.index {
             true => inner.queued.saturating_sub(index - inner.index),
@@ -1845,7 +1863,7 @@ impl App {
             index + 1,
             list.len()
         );
-        if let Err(error) = self.start(list, index, collection) {
+        if let Err(error) = self.start(list, index, collection, None) {
             return log::warn!("connect: cannot follow a pick on Soloist: {error:#}");
         }
         self.show_player();
@@ -2580,6 +2598,13 @@ fn view(inner: &Inner) -> Status {
     status
 }
 
+/// Where `track` is in `list`: at `index`, where the UI saw it, or else the closest to there.
+fn place_of(list: &[Track], index: usize, track: &str) -> Option<usize> {
+    (0..list.len())
+        .filter(|at| list[*at].id.as_deref() == Some(track))
+        .min_by_key(|at| at.abs_diff(index))
+}
+
 /// Where the UI's slider takes the TV's volume from `now`: down as far as asked, up by `SLIDER_LEAP`
 /// at most, and never up past `SLIDER_MAX`.
 fn slider_volume(now: f32, asked: f32) -> f32 {
@@ -3199,6 +3224,10 @@ struct PlayQuery {
     id: Option<String>,
     q: Option<String>,
     index: Option<usize>,
+    /// The song at `index` in the list the UI shows, which may be another one than is kept here.
+    track: Option<String>,
+    /// Plays with shuffle on or off from here on; left out, shuffle stays as it is.
+    shuffle: Option<bool>,
 }
 
 async fn play(State(app): AppState, Query(query): Query<PlayQuery>) -> ApiResult<Status> {
@@ -3221,8 +3250,17 @@ async fn play(State(app): AppState, Query(query): Query<PlayQuery>) -> ApiResult
             .map(Collection::Playlist),
         _ => context,
     };
+    let index = query.index.unwrap_or(0);
+    let (list, index, context) = match query.track {
+        None => (list.to_vec(), index, context),
+        Some(track) => match place_of(&list, index, &track) {
+            Some(at) => (list.to_vec(), at, context),
+            // gone from the list since the UI read it: the song picked still plays, on its own
+            None => (vec![app.find_track(&track).await?], 0, None),
+        },
+    };
     *locked(&app.started_at) = Some(Instant::now());
-    app.start(list.to_vec(), query.index.unwrap_or(0), context)?;
+    app.start(list, index, context, query.shuffle)?;
     Ok(Json(app.status()))
 }
 
@@ -3394,7 +3432,7 @@ async fn queue_add(State(app): AppState, Query(query): Query<QueueAddQuery>) -> 
     match empty {
         true => {
             *locked(&app.started_at) = Some(Instant::now());
-            app.start(vec![track], 0, None)?
+            app.start(vec![track], 0, None, None)?
         }
         false => app.queue_up(track, query.next.unwrap_or(false)),
     }
@@ -3628,13 +3666,15 @@ async fn queue(State(app): AppState, Query(params): Query<QueueParams>) -> ApiRe
 #[derive(Deserialize)]
 struct JumpQuery {
     index: usize,
+    /// The song the UI shows at `index`.
+    track: Option<String>,
 }
 
 async fn jump(State(app): AppState, Query(query): Query<JumpQuery>) -> ApiResult<Status> {
     if let Some(name) = app.remote_name() {
         return Err(anyhow!("Pick songs from the queue on {name}").into());
     }
-    app.jump(query.index)?;
+    app.jump(query.index, query.track.as_deref())?;
     Ok(Json(app.status()))
 }
 
