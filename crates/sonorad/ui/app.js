@@ -1736,9 +1736,10 @@
     clearTimeout(player.idleTimer);
     player.idleTimer = setTimeout(function () {
       if (seekDrag.active) { wake(); return; }
+      stopAim();
       player.el.classList.remove('active');
       document.body.classList.remove('player-active');
-    }, IDLE_AFTER);
+    }, aim.on ? AIM_IDLE : IDLE_AFTER);
   }
 
   function bump(el) { replay(el, 'bump'); }
@@ -2038,10 +2039,12 @@
     box.innerHTML = '';
     box.className = 'lines';
     box.style.transform = '';
-    lyr = { id: sheet.id, lines: [], els: [], cur: -2, synced: !!sheet.synced };
+    lyr = { id: sheet.id, lines: [], els: [], cur: -2, mid: -2, aimed: false, synced: !!sheet.synced };
+    stopAim();
     var has = (sheet.synced && sheet.lines.length) || !!sheet.plain;
     player.el.classList.toggle('no-lyrics', !has);
     applyLayout();
+    $('p-lyrics').classList.toggle('can-aim', !!has && lyr.synced);
     if (!has) return;
     if (sheet.synced) {
       lyr.lines = arrange(sheet);
@@ -2094,15 +2097,19 @@
     }
     var cur = -1;
     for (var i = 0; i < lyr.lines.length; i++) { if (lyr.lines[i].s <= pos) cur = i; else break; }
-    if (cur !== lyr.cur) {
+    var mid = aim.on ? aim.at : cur;   // the line in the middle of the screen
+    if (cur !== lyr.cur || mid !== lyr.mid || aim.on !== lyr.aimed) {
       lyr.cur = cur;
+      lyr.mid = mid;
+      lyr.aimed = aim.on;
       lyr.els.forEach(function (el, j) {
         var d = j - cur;
+        el.classList.toggle('aim', aim.on && j === mid);
         el.classList.toggle('cur', d === 0);
         el.classList.toggle('past', d < 0);
         el.classList.toggle('near', d > 0 && d <= 2);
         el.classList.toggle('far', d < -1 || d > 2);
-        if (TV) { var o = fade(d); if (el.__o !== o) { el.__o = o; el.style.opacity = o; } }
+        if (TV) { var o = aim.on ? (j === mid ? '1' : Math.abs(j - mid) <= 5 ? '.5' : '.1') : fade(d); if (el.__o !== o) { el.__o = o; el.style.opacity = o; } }
       });
       var anchor = cur < 0 ? lyr.els[0] : lyr.els[cur];
       if (anchor) box.style.transform = 'translateY(' + (440 - anchor.offsetTop) + 'px)';
@@ -2119,6 +2126,67 @@
       }
       if (st !== span.__st) { span.classList.toggle('done', st === 'done'); span.__st = st; }
     });
+  }
+
+  // ---------- the lyrics as a way through the song ----------
+  // Focused, the lines stop following the song: Up and Down pick one and OK plays from it, after which
+  // they follow again. The pointer clicks the line itself, its wheel picks like Up and Down.
+  var aim = { on: false, at: 0 };
+  var AIM_LEAD = 80;        // the song goes to this long before the line is sung, not to lose its first sound
+  var AIM_IDLE = 9000;      // reading takes longer than finding a button (IDLE_AFTER)
+  function canAim() {
+    return player.open && lyr.synced && lyr.lines.length > 0 && !!(status && status.duration_ms) &&
+      player.lyricsOn && !player.queueOn && !player.night && !player.el.classList.contains('no-lyrics');
+  }
+
+  // The sung line next to `i` towards `dir`, or `i` when there is none.
+  function sungLine(i, dir) {
+    for (var k = i + dir; k >= 0 && k < lyr.lines.length; k += dir) if (!lyr.lines[k].gap) return k;
+    return i;
+  }
+
+  function startAim() {
+    if (aim.on || !canAim()) return;
+    var at = Math.max(0, lyr.cur);
+    if (lyr.lines[at].gap) at = sungLine(at, 1) !== at ? sungLine(at, 1) : sungLine(at, -1);
+    aim.on = true;
+    aim.at = at;
+    $('p-lyrics').classList.add('aiming');
+  }
+
+  function stopAim() {
+    if (!aim.on) return;
+    aim.on = false;
+    $('p-lyrics').classList.remove('aiming');
+    if (document.activeElement === $('p-lyrics')) focus($('p-toggle'), true);
+  }
+
+  function jumpTo(i) {
+    if (!lyr.lines[i] || lyr.lines[i].gap) return;
+    stopAim();
+    seekTo(lyr.lines[i].s - AIM_LEAD);
+  }
+
+  $('p-lyrics').addEventListener('focus', startAim);
+  $('p-lyrics').addEventListener('blur', stopAim);
+  $('p-lyrics').addEventListener('click', function (e) {
+    var line = e.target.closest ? e.target.closest('.ly') : null;
+    if (line && canAim()) jumpTo(lyr.els.indexOf(line));
+  });
+  $('p-lyrics').addEventListener('wheel', function (e) {
+    if (!canAim() || !e.deltaY) return;
+    wake();
+    if (!aim.on) focus($('p-lyrics'), true);
+    aim.at = sungLine(aim.at, e.deltaY > 0 ? 1 : -1);
+  }, { passive: true });
+
+  // Says whether the key was one for the line picked.
+  function aimKey(k, held) {
+    if (k === KEY.UP || k === KEY.DOWN) aim.at = sungLine(aim.at, k === KEY.DOWN ? 1 : -1);
+    else if (k === KEY.ENTER) { if (!held) jumpTo(aim.at); }
+    else if (k === KEY.BACK || k === KEY.ESC || k === KEY.LEFT) stopAim();
+    else return k === KEY.RIGHT;
+    return true;
   }
 
   // On the TV the lines fade out towards the edges by opacity (a mask would cost a render pass).
@@ -2143,7 +2211,7 @@
     if (menu.open) return false;
     var inPlayer = !!el.closest('#player');
     if (outsidePlayer) return !inPlayer;
-    if (inPlayer && player.queueOn && el.closest('#p-lyrics')) return false;
+    if (el.id === 'p-lyrics' && !canAim()) return false;
     if (inPlayer && !player.queueOn && el.closest('#p-queue')) return false;
     return player.open ? inPlayer : !inPlayer;
   }
@@ -2182,6 +2250,8 @@
   function move(dir) {
     var cur = document.activeElement;
     var inPlace = cur && cur.classList && cur.classList.contains('focusable') && usable(cur);
+    // the lyrics are as tall as the screen, so nothing lies below them for the geometry to find
+    if (inPlace && dir === 'up' && canAim() && ((cur.id === 'p-seek' && !remote()) || cur.closest('.p-tools'))) { focus($('p-lyrics')); return; }
     // the few places a press can reach first; every focusable element only when they hold nothing
     var near = inPlace ? nearby(cur, dir) : null;
     var best = near && near.length ? nearest(cur, dir, near) : null;
@@ -2261,6 +2331,7 @@
 
     if (menu.open) { menuKey(e, k); return; }
 
+    if (player.open && aim.on && aimKey(k, e.repeat)) { e.preventDefault(); wake(); return; }
     if (player.open) {
       if (k === KEY.BACK || k === KEY.ESC) {
         e.preventDefault();
