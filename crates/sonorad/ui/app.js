@@ -1373,6 +1373,7 @@
   // ---------- search ----------
   var searchTimer = null;
   var lastQuery = '';
+  var SEARCH_FIRST = 6;   // the songs shown before "Show more"
   $('search-input').addEventListener('input', function () {
     clearTimeout(searchTimer);
     var q = this.value.trim();
@@ -1402,7 +1403,17 @@
         trackList(list, found.tracks.slice(0, 6), function (i, t, el) {
           post('play?kind=search&q=' + encodeURIComponent(q) + '&index=' + i + '&track=' + encodeURIComponent(t.id))
             .then(function (s) { if (s) openPlayer(el.querySelector('.thumb')); });
-        }, { album: true });
+        };
+        trackList(list, found.tracks.slice(0, SEARCH_FIRST), pick, { album: true });
+        if (found.tracks.length > SEARCH_FIRST) {
+          var more = h('button', { class: 'pill ghost show-more focusable', text: 'Show more' });
+          more.addEventListener('click', function () {
+            trackList(list, found.tracks, pick, { album: true, first: found.tracks.length });
+            box.removeChild(more);
+            focus(list.children[SEARCH_FIRST]);
+          });
+          box.appendChild(more);
+        }
       }
       if (found.artists.length) { any = true; box.appendChild(row('Artists', found.artists.map(function (a) { return { kind: 'artist', id: a.id, name: a.name, subtitle: 'Artist', cover: a.cover }; }))); }
       if (found.albums.length) { any = true; box.appendChild(row('Albums', found.albums.map(function (a) { return { kind: 'album', id: a.id, name: a.name, subtitle: a.artists, cover: a.cover }; }))); }

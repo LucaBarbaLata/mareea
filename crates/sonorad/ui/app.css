@@ -551,6 +551,7 @@ body.lite .ly.far { filter: none; opacity: .4; }
 #g-sections .section:first-child { margin-top: 10px; }
 .empty { margin-top: 40px; font-size: 26px; color: var(--mist); }
 .empty + .pill { margin: 28px 0 0; }
+.show-more.pill { margin: 18px 0 6px; }
 
 /* ---------- waiting for sonorad ---------- */
 .offline {
