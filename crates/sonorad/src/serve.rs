@@ -20,6 +20,7 @@
 //! POST /api/lag?ms=   tells every open UI how far behind the decoder the speakers are (lyrics sync)
 //! POST /api/ui?shown=true|false  the TV's Music app came on screen or left it (closed after 30 s away)
 //! GET  /ws  -> status JSON on connect and on every change, or {"perf":{..}} to start a bench
+//! The TV's volume and the one Spotify's apps show for it are apart: neither moves the other.
 //! Spotify Connect: the TV shows up on the account's device list as $SONORAD_NAME
 //! (default "LG webOS TV OLED55A13LA"). While another of the account's devices plays (a phone),
 //! the status is that playback (`remote` names the device), and pause, resume, toggle, next,
@@ -60,23 +61,13 @@ use crate::tv_volume::TvVolume;
 /// Sonora's default lyrics order for the sources sonorad asks.
 pub const LYRICS_PRIORITY: [&str; 4] = ["Spotify", "Apple Music", "Musixmatch", "LrcLib"];
 const LYRICS_TIMEOUT: Duration = Duration::from_secs(8);
-/// A volume from Spotify Connect at or above this, from below `FULL_FROM`, is not followed: it is
-/// what Spotify says by itself at a transfer (100%), not a listener. A listener gets there through
-/// a step below it.
-const FULL: f32 = 0.995;
-const FULL_FROM: f32 = 0.9;
-/// How long Soloist's volume on the device list has to stay put before the TV follows it: it is
-/// reported in steps while it ramps, and while a slider is dragged.
-const VOLUME_STILL: Duration = Duration::from_millis(1000);
-/// How long after a track is loaded (a start, a transfer, a pick) Soloist's volume is not
-/// followed: a start can carry any volume, 100% included.
-const VOLUME_SETTLE: Duration = Duration::from_secs(5);
-/// How long after the TV's level is handed to Soloist its own volume reports are its ramp to that
-/// level, not a phone's, and are not followed.
-const MIRROR_ECHO: Duration = Duration::from_secs(3);
-/// The least Soloist is given for the TV's level: Soloist's own 0 is its mute, which silences the
-/// optical out too, while the TV at 0 only silences its speakers.
-const MIRROR_FLOOR: f32 = 0.01;
+/// What Soloist is started at on the TV, as a gain (1%). Its volume says nothing there: its stream
+/// stays at full level and the TV's own volume is apart from Spotify's (Luca, 2026-12-03). Little, as
+/// a volume sent to Soloist a moment after it lost playback sets the device that took it.
+const SOLOIST_GAIN: f32 = 0.000_001;
+/// The volume this device has on the account's device list until one of Spotify's apps moves it,
+/// where the TV's own volume is the one heard.
+const LISTED_VOLUME: f32 = 0.5;
 /// How often it is looked at whether Soloist's cached songs can be brought back to their limit, which
 /// it goes past by itself (`keep_cache_small`).
 const TRIM_LOOK: Duration = Duration::from_secs(30);
@@ -735,6 +726,8 @@ struct Inner {
     context: Option<Collection>,
     /// Whether this device holds playback on the account, so its state is reported.
     claimed: bool,
+    /// The volume Spotify's apps show for this device, where it is not the one heard (the TV's own).
+    listed_volume: Option<f32>,
     status: Status,
     /// Another device's playback, shown instead of this one's while it lasts.
     remote: Option<Remote>,
@@ -802,18 +795,12 @@ struct App {
     /// Told whenever what comes next changes, for autoplay to look at what is left (`top_up`).
     moved: Notify,
     link: Option<Arc<Connect>>,
-    /// The TV's own volume, which Spotify Connect and the UI move when it is there.
+    /// The TV's own volume, which the UI moves when it is there. Spotify's apps never do.
     tv_volume: Option<TvVolume>,
     /// What this device and Soloist are called on the account's device list.
     device_name: String,
     /// The account's other Spotify Connect devices as last listed (Soloist among them).
     roster_devices: Mutex<Vec<Device>>,
-    /// When a track was last loaded, so Soloist's volume around it is not followed.
-    loaded_at: Mutex<Option<Instant>>,
-    /// The last volume the device list gave for Soloist and when, waiting to stay put.
-    soloist_volume: Mutex<Option<(f32, Instant)>>,
-    /// When the TV's level was last handed to Soloist (see `MIRROR_ECHO`).
-    mirrored_at: Mutex<Option<Instant>>,
     /// The last state told to Spotify Connect.
     sent: Mutex<Option<Arc<Snapshot>>>,
     tx: broadcast::Sender<String>,
@@ -890,10 +877,7 @@ impl App {
     fn set_volume(&self, level: f32) -> Status {
         let level = level.clamp(0.0, 1.0);
         match &self.tv_volume {
-            Some(tv) if tv.adjustable() => {
-                tv.set(level);
-                self.mirror_into_soloist(level);
-            }
+            Some(tv) if tv.adjustable() => tv.set(level),
             _ => self.player.set_gain(level),
         }
         let mut inner = self.lock();
@@ -1054,57 +1038,6 @@ impl App {
         inner.local_at = Some(Instant::now());
     }
 
-    /// With Soloist, the volume a phone sets on it (`soloist::follow_volume`, in percent, ramp
-    /// steps included), which the TV's own volume follows one to one (`connect_volume`): only
-    /// once it has stayed put for `VOLUME_STILL`, not within `VOLUME_SETTLE` of a load, and not
-    /// while Soloist ramps to the TV's level handed to it (`MIRROR_ECHO`). On 2026-11-27 an
-    /// earlier version, without these guards and with Soloist held at full (100) behind them, took
-    /// the TV to 100 while music played.
-    fn on_soloist_volume(self: &Arc<Self>, percent: u8) {
-        if !self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
-            return log::debug!("volume: Soloist at {percent}%, the TV's volume cannot be set");
-        }
-        let echo = || locked(&self.mirrored_at).is_some_and(|at| at.elapsed() < MIRROR_ECHO);
-        if echo() {
-            // Soloist ramping to the TV's level, which was just handed to it
-            return log::debug!("volume: Soloist at {percent}%, its ramp to the TV's level");
-        }
-        let asked = (f32::from(percent) / 100.0).clamp(0.0, 1.0);
-        let at = Instant::now();
-        *locked(&self.soloist_volume) = Some((asked, at));
-        let app = self.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(VOLUME_STILL).await;
-            if locked(&app.soloist_volume).is_none_or(|(_, since)| since != at) {
-                return; // it moved again since
-            }
-            let settling =
-                locked(&app.loaded_at).is_some_and(|loaded| loaded.elapsed() < VOLUME_SETTLE);
-            let echo = locked(&app.mirrored_at).is_some_and(|at| at.elapsed() < MIRROR_ECHO);
-            if settling || echo {
-                return log::debug!(
-                    "volume: the phone set Soloist to {percent}%, not followed ({})",
-                    match settling {
-                        true => "a track was just loaded",
-                        false => "the TV's level was just handed to Soloist",
-                    }
-                );
-            }
-            let now = app.lock().status.volume;
-            let to = connect_volume(now, asked);
-            if (to - now).abs() < 0.005 {
-                return log::debug!("volume: the phone set Soloist to {percent}%, the TV stays");
-            }
-            log::info!(
-                "volume: the phone set Soloist to {:.0}%, the TV goes from {:.0}% to {:.0}%",
-                asked * 100.0,
-                now * 100.0,
-                to * 100.0
-            );
-            app.set_volume(to);
-        });
-    }
-
     /// Starts `track` inside `context` on Soloist over Spotify Connect, as a phone does, for the
     /// soloist crate (`soloist::start_inside`). Says whether Soloist is there to be asked.
     fn start_on_soloist(&self, track: &str, context: &str) -> bool {
@@ -1229,7 +1162,7 @@ impl App {
         }
     }
 
-    /// The TV's volume moved (the remote, another app): show it here and on the account's devices.
+    /// The TV's volume moved (the remote, another app): show it here.
     fn on_tv_volume(&self, level: f32) {
         let mut inner = self.lock();
         if (inner.status.volume - level).abs() < 0.005 {
@@ -1237,23 +1170,6 @@ impl App {
         }
         inner.status.volume = level;
         self.publish(&inner);
-        drop(inner);
-        self.mirror_into_soloist(level);
-    }
-
-    /// With Soloist, it is told the TV's level, so a phone's slider shows the TV's volume. Its
-    /// stream stays at full level (the shim never applies it), and it never gets less than
-    /// `MIRROR_FLOOR`. What Soloist reports for `MIRROR_ECHO` after is its ramp to this level
-    /// and is not followed back into the TV. While another device plays, the soloist crate keeps
-    /// the level for when Soloist has playback again, as it would set that device's volume.
-    fn mirror_into_soloist(&self, level: f32) {
-        if !self.soloist || !self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
-            return;
-        }
-        *locked(&self.mirrored_at) = Some(Instant::now());
-        // the soloist crate turns a gain into Soloist's percent by its cube root (Spotify's cubic
-        // curve): the cube makes the phone's slider show the TV's number itself (4 → 4%, not 34%)
-        self.player.set_gain(level.max(MIRROR_FLOOR).powi(3));
     }
 
     fn start(&self, list: Vec<Track>, index: usize, context: Option<Collection>) -> Result<()> {
@@ -1287,7 +1203,6 @@ impl App {
 
     /// Loads the queue's current track at `at`, playing or paused.
     fn load_at(&self, inner: &mut Inner, at: Duration, play: bool) -> Result<()> {
-        *locked(&self.loaded_at) = Some(Instant::now());
         let Some(track) = inner.queue.get(inner.index).map(dto) else {
             inner.status.state = "idle";
             inner.status.position_ms = 0;
@@ -2244,18 +2159,14 @@ impl App {
                 .step(false)
                 .unwrap_or_else(|e| log::warn!("connect: previous: {e:#}")),
             Command::Seek(at) => self.player.seek(at),
+            // the TV's own volume is not Spotify's to move: the app's slider stays where it was put
+            Command::Volume(level) if self.tv_volume.as_ref().is_some_and(TvVolume::adjustable) => {
+                let mut inner = self.lock();
+                inner.listed_volume = Some(level.clamp(0.0, 1.0));
+                self.publish(&inner);
+            }
             Command::Volume(level) => {
-                let now = self.lock().status.volume;
-                let capped = connect_volume(now, level);
-                if (capped - level).abs() >= 0.005 {
-                    log::warn!(
-                        "volume: Spotify Connect asked {:.0}% from {:.0}%, going to {:.0}%",
-                        level * 100.0,
-                        now * 100.0,
-                        capped * 100.0
-                    );
-                }
-                self.set_volume(capped);
+                self.set_volume(level);
             }
             Command::Shuffle(on) => self.set_shuffle(on),
             Command::Repeat(mode) => self.set_repeat(Repeat::from_remote(mode)),
@@ -2664,16 +2575,6 @@ fn view(inner: &Inner) -> Status {
     status
 }
 
-/// Where a volume Spotify Connect asks for takes the TV from `now`: exactly there (1% in Spotify
-/// is the TV's 1), except a jump to full from below `FULL_FROM`, which stays where it is.
-fn connect_volume(now: f32, asked: f32) -> f32 {
-    let asked = asked.clamp(0.0, 1.0);
-    match asked >= FULL && now < FULL_FROM {
-        true => now,
-        false => asked,
-    }
-}
-
 /// The collection the current track plays in, in its own order, so Soloist starts it inside and
 /// the account's other apps show what comes next. None for a track queued by hand or added by
 /// autoplay. Soloist shuffles and repeats it by itself.
@@ -2731,7 +2632,7 @@ fn snapshot(inner: &Inner) -> Option<Snapshot> {
         playing: matches!(inner.status.state, "playing" | "loading"),
         position: Duration::from_millis(inner.status.position_ms),
         duration: Duration::from_millis(inner.status.duration_ms),
-        volume: inner.status.volume,
+        volume: inner.listed_volume.unwrap_or(inner.status.volume),
         shuffle: Some(inner.shuffle),
         repeat: Some(inner.repeat.remote()),
         stamp: Some(SystemTime::now()),
@@ -2804,10 +2705,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         Some((volume, levels)) => (Some(volume), Some(levels)),
         None => (None, None),
     };
-    // Soloist stays at the volume it starts with until it has playback and gets the TV's level:
-    // the least there is, never 100
     let gain = match tv_volume.is_some() && soloist::ready() {
-        true => MIRROR_FLOOR.powi(3),
+        true => SOLOIST_GAIN,
         false => 1.0,
     };
     let (player, mut events) = session.playback.start(playback_config(gain));
@@ -2832,9 +2731,11 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             repeat: Repeat::Off,
             context: None,
             claimed: false,
+            listed_volume: tv_volume.is_some().then_some(LISTED_VOLUME),
             status: Status {
                 state: "idle",
-                volume: 1.0,
+                // the TV says its own in a moment; until then nothing may be counted from a full one
+                volume: if tv_volume.is_some() { 0.0 } else { 1.0 },
                 volume_step: if tv_volume.is_some() { 0.01 } else { 0.1 },
                 repeat: Repeat::Off.as_str(),
                 ..Status::default()
@@ -2864,9 +2765,6 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         tv_volume,
         device_name: std::env::var("SONORAD_NAME").unwrap_or_else(|_| DEVICE_NAME.to_owned()),
         roster_devices: Mutex::new(Vec::new()),
-        loaded_at: Mutex::new(None),
-        soloist_volume: Mutex::new(None),
-        mirrored_at: Mutex::new(None),
         sent: Mutex::new(None),
         tx,
         seq: AtomicU64::new(
@@ -2877,17 +2775,11 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         soloist: soloist::ready(),
     });
 
-    // With Soloist and the TV's own volume, a volume the phone sets on Soloist stands there (its
-    // stream stays at full level) and the TV follows it within limits (`on_soloist_volume`).
+    // With Soloist and the TV's own volume, a volume the phone sets on Soloist stands there and is
+    // not followed. Unfollowed, the crate would put its own back, a command that can reach a phone.
     if app.soloist && app.tv_volume.as_ref().is_some_and(TvVolume::adjustable) {
-        let follower = Arc::downgrade(&app);
-        soloist::follow_volume(move |percent| {
-            let Some(app) = follower.upgrade() else {
-                return;
-            };
-            if tokio::runtime::Handle::try_current().is_ok() {
-                app.on_soloist_volume(percent);
-            }
+        soloist::follow_volume(|percent| {
+            log::debug!("volume: an app set Soloist to {percent}%, the TV stays where it is");
         });
     }
 
@@ -3590,8 +3482,7 @@ async fn playlist_add(
 struct ControlQuery {
     /// `self`, `soloist` or a device id.
     to: String,
-    /// start | next | previous | pause | play | shuffle | repeat | queue (never a volume: see
-    /// `on_roster`)
+    /// start | next | previous | pause | play | shuffle | repeat | queue (never a volume)
     cmd: String,
     /// For start: liked | playlist | album, with `id`, and the song's `index` in that list. For
     /// shuffle: `index` 1 is on. For repeat: off | all | one. For queue: the song's `id`.

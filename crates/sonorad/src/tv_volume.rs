@@ -1,5 +1,5 @@
-//! The TV's own volume, through webOS's audio service, so Spotify Connect and the UI's slider move
-//! the TV (and the remote's volume keys show up on the phone) instead of a software gain.
+//! The TV's own volume, through webOS's audio service, so the UI's slider moves the TV (and the
+//! remote's volume keys move the slider) instead of a software gain.
 //!
 //! `luna://com.webos.service.audio/master/getVolume {"subscribe":true}` answers with the current
 //! level and then once per change; `master/setVolume {"soundOutput", "volume"}` sets it.

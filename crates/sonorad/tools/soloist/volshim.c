@@ -1,9 +1,9 @@
 /* libpulse.so.0 for Soloist alone, on the TV.
  *
  * Soloist sets its own volume as the volume of its PulseAudio stream and reads it back. On the TV
- * the volume a listener moves is the TV's own (sonorad follows Soloist's volume from Spotify Connect
- * and sets the TV to it), so the stream must always play at full level: an attenuation here would be
- * digital, at 16 bit, before the TV's. This library stands in front of the real libpulse (renamed
+ * the volume a listener moves is the TV's own, which Spotify's apps do not touch (since 2026-12-03),
+ * so the stream must always play at full level: an attenuation here would be digital, at 16 bit,
+ * before the TV's. This library stands in front of the real libpulse (renamed
  * libpulse-real.so.0 and loaded as a dependency of this one, so every other call goes straight to
  * it) and changes three calls: a volume Soloist sets is remembered and the stream gets 100% instead,
  * or silence for exactly 0 (the soloist crate mutes it so while it skips to a track); a stream it

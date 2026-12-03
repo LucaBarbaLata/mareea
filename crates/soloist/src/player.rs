@@ -1822,7 +1822,7 @@ impl Brain {
         }
         let behind = self.handed.is_some_and(|at| at.elapsed() < HANDED);
         if !self.muted && !behind && volume != self.volume && crate::tell_volume(volume) {
-            // the host takes an app's 0 elsewhere (sonorad: the TV's volume); the daemon's own 0
+            // the host does not play at the daemon's volume (sonorad: the TV's own); the daemon's 0
             // is the skip mute, so it keeps the least it has and its stream goes on
             self.volume = volume.max(1);
             if volume == 0 {

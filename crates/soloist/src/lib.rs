@@ -108,8 +108,8 @@ static VOLUME_FOLLOWER: std::sync::Mutex<Option<VolumeFollower>> = std::sync::Mu
 
 /// Lets a volume one of Spotify's apps sets on the daemon stand instead of putting the host's
 /// back, and tells `follower` each one (in percent, as the daemon reports it, ramp steps
-/// included), for a host that applies it elsewhere: sonorad sets the TV's own volume, with its own
-/// limits, and keeps the daemon's stream at full level. An app's 0 is handed on, but the daemon
+/// included), for a host whose own volume is another one: sonorad leaves the TV's where it is and
+/// keeps the daemon's stream at full level. An app's 0 is handed on, but the daemon
 /// goes to 1, as its own 0 is the mute a skip uses. While it is muted for a skip its reports are
 /// its own and are not handed on. Without a follower (Sonora) the app's own volume is
 /// the one the listener sees.
