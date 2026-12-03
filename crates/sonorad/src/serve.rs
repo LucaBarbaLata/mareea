@@ -77,6 +77,14 @@ const MIRROR_ECHO: Duration = Duration::from_secs(3);
 /// The least Soloist is given for the TV's level: Soloist's own 0 is its mute, which silences the
 /// optical out too, while the TV at 0 only silences its speakers.
 const MIRROR_FLOOR: f32 = 0.01;
+/// How often it is looked at whether Soloist's cached songs can be brought back to their limit, which
+/// it goes past by itself (`keep_cache_small`).
+const TRIM_LOOK: Duration = Duration::from_secs(30);
+/// How long nothing has to have played on the TV for that, with the Music app on screen and without.
+const TRIM_QUIET: Duration = Duration::from_secs(5 * 60);
+const TRIM_AWAY: Duration = Duration::from_secs(30);
+/// Past how many megabytes it is done while the TV plays too: the partition has 1.5 GB for them.
+const TRIM_FULL_MB: u64 = 1024;
 /// How long Soloist may be off the device list before this device lists itself again.
 const SOLOIST_GONE: Duration = Duration::from_secs(15);
 /// The name on the account's Spotify Connect device list, unless SONORAD_NAME says otherwise.
@@ -771,6 +779,8 @@ struct App {
     genre_pages: Mutex<HashMap<String, GenrePage>>,
     /// Counts the Music app's comings and goings, so a close waits for the latest one.
     ui_turn: AtomicU64,
+    /// Whether the Music app is off the TV's screen, or closed.
+    ui_away: AtomicBool,
     /// Counts Spotify Connect starts, so a start tried again gives way to a later one.
     start_turn: AtomicU64,
     /// The playlists Spotify keeps the radios read here as, by the song's id.
@@ -1152,6 +1162,35 @@ impl App {
                 listed = true;
                 link.send(Request::Enable(true));
                 log::warn!("connect: Soloist is not signed in, this device is back on the list");
+            }
+        }
+    }
+
+    /// Brings Soloist's cached songs back to their limit once nothing has played on the TV for a
+    /// while, less of it once the Music app is away, and once for each time it goes quiet. While the
+    /// TV plays they are left alone up to `TRIM_FULL_MB` (Luca, 2026-12-02). What another device
+    /// plays does not count: it is not in that cache.
+    async fn keep_cache_small(self: Arc<Self>) {
+        let trim = |over| tokio::task::spawn_blocking(move || soloist::trim_cache(over));
+        let mut quiet: Option<Instant> = None;
+        let mut trimmed = false;
+        loop {
+            tokio::time::sleep(TRIM_LOOK).await;
+            let playing = matches!(self.lock().status.state, "playing" | "loading");
+            if playing {
+                quiet = None;
+                trimmed = false;
+                trim(TRIM_FULL_MB).await.ok();
+                continue;
+            }
+            let since = *quiet.get_or_insert_with(Instant::now);
+            let patience = match self.ui_away.load(Ordering::Acquire) {
+                true => TRIM_AWAY,
+                false => TRIM_QUIET,
+            };
+            if !trimmed && since.elapsed() >= patience {
+                trimmed = true;
+                trim(0).await.ok();
             }
         }
     }
@@ -2543,6 +2582,7 @@ impl App {
     /// while it (or the screen saver over it) is in front, whatever the last word was.
     fn ui_seen(self: &Arc<Self>, shown: bool) {
         let turn = self.ui_turn.fetch_add(1, Ordering::AcqRel) + 1;
+        self.ui_away.store(!shown, Ordering::Release);
         if shown {
             log::info!("ui: the Music app is on screen");
             return;
@@ -2778,6 +2818,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         genres: Mutex::new(None),
         genre_pages: Mutex::new(HashMap::new()),
         ui_turn: AtomicU64::new(0),
+        ui_away: AtomicBool::new(true),
         start_turn: AtomicU64::new(0),
         radios: Mutex::new(HashMap::new()),
         listed: Mutex::new(None),
@@ -2865,6 +2906,10 @@ pub async fn run(session: ProviderSession) -> Result<()> {
                 }
             }
         });
+    }
+
+    if app.soloist {
+        tokio::spawn(app.clone().keep_cache_small());
     }
 
     let autoplay = app.clone();

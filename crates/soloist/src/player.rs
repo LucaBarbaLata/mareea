@@ -52,6 +52,7 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use super::audio::CACHE_MB;
 use super::daemon::{RUNNING, follow, launch, stop};
 use super::wire::{self, Event, Playback, Status};
 use super::{QUALITIES, binary, data, key, paired_account, prefs, recheck};
@@ -59,8 +60,6 @@ use super::{QUALITIES, binary, data, key, paired_account, prefs, recheck};
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const TRACK_PREFIX: &str = "spotify:track:";
-/// The most audio the daemon keeps on disk, in megabytes. It keeps everything without a limit.
-const CACHE_MB: &str = "512";
 /// The files the daemon writes its WebSocket address into once it listens.
 const WS_ADDR: &str = "ws.addr";
 const WS_PORT: &str = "ws.port";
@@ -2004,10 +2003,10 @@ async fn daemon(
         log::warn!("soloist: no api key is stored");
         return End::Unready;
     };
-    let volume = volume.to_string();
+    let (volume, cache) = (volume.to_string(), CACHE_MB.to_string());
     let flags = [
         "--cache-size",
-        CACHE_MB,
+        cache.as_str(),
         "--initial-volume",
         volume.as_str(),
         "--ws",

@@ -17,6 +17,7 @@
 //! reach it without naming a provider.
 
 mod archive;
+mod audio;
 mod binary;
 mod daemon;
 mod pair;
@@ -30,6 +31,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use anyhow::{Context as _, Result};
 use music::{Encoding, Offer, Quality, credentials};
 
+pub use audio::trim_cache;
 pub use binary::{Build, fetch, installed};
 pub use daemon::stopped;
 pub use pair::{Trouble, pair};
