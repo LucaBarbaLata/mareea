@@ -827,6 +827,7 @@
   function listChanged(path) {
     if (path === 'playlists') { if (libraryLoaded) loadLibrary(true); return; }
     delete lists[path];
+    if (path === 'liked') infos = {};
     if (view !== 'detail' || !detail.item || listPath(detail.item) !== path) return;
     var item = detail.item, scroll = $('main').scrollTop, key = focusKey(document.activeElement);
     getList(path).then(function (data) {
@@ -1158,13 +1159,18 @@
   }
 
   var homeAskedAt = -1;
+  // Home that did not load is asked for again by itself, less and less often.
+  var HOME_AGAIN = [3000, 6000, 12000, 30000];
+  var homeTries = 0, homeTimer = null;
   function loadHome() {
+    clearTimeout(homeTimer);
     if (homeAskedAt < 0 && window.performance && performance.timing) homeAskedAt = Date.now() - performance.timing.navigationStart;
     skeleton($('sections'));
     var asked = Date.now();
     return api('home').then(function (sections) {
       var data = Date.now() - asked;
       homeLoaded = true;
+      homeTries = 0;
       var box = $('sections');
       box.innerHTML = '';
       // new rows rise in by themselves under .reveal (replaying the class forced a layout)
@@ -1197,8 +1203,10 @@
       setTimeout(function () { loadGenres(); }, 2500);
       if (!document.activeElement || document.activeElement === document.body) focus($('hero-play'));
     }).catch(function (e) {
-      $('sections').innerHTML = '';
-      if (reachable) toast('Home did not load: ' + e.message);
+      // with sonorad away, its coming back asks (online())
+      if (!reachable) { $('sections').innerHTML = ''; return; }
+      if (!homeTries) toast('Home did not load, trying again: ' + e.message);
+      homeTimer = setTimeout(function () { if (!homeLoaded) loadHome(); }, HOME_AGAIN[Math.min(homeTries++, HOME_AGAIN.length - 1)]);
     });
   }
 
@@ -1381,8 +1389,12 @@
       if (!any) box.appendChild(h('div', { class: 'empty', text: 'Nothing found for "' + q + '".' }));
     }).catch(function (e) {
       if (q !== lastQuery) return;
+      lastQuery = null;   // the same words can be asked again
       box.innerHTML = '';
       box.appendChild(h('div', { class: 'empty', text: 'Search failed: ' + e.message }));
+      var again = h('button', { class: 'pill ghost focusable', text: 'Try again' });
+      again.addEventListener('click', function () { runSearch(q); focus($('search-input')); });
+      box.appendChild(again);
     });
   }
 
@@ -1608,7 +1620,11 @@
     replay(this, 'pop');
     var add = !(status && status.liked);
     delete lists.liked;
-    post('like?saved=' + add).then(function (s) { if (s) toast(add ? 'Added to Liked Songs' : 'Removed from Liked Songs'); });
+    post('like?saved=' + add).then(function (s) {
+      if (!s) return;
+      likedNow(id, add);
+      toast(add ? 'Added to Liked Songs' : 'Removed from Liked Songs');
+    });
   });
   $('p-lyrics-btn').addEventListener('click', function () {
     // night mode has no lyrics: asking for them leaves it
@@ -2097,7 +2113,7 @@
   document.addEventListener('keydown', function (e) {
     var k = e.keyCode;
     var dirs = {}; dirs[KEY.LEFT] = 'left'; dirs[KEY.RIGHT] = 'right'; dirs[KEY.UP] = 'up'; dirs[KEY.DOWN] = 'down';
-    var media = k === KEY.PLAY || k === KEY.PAUSE || k === KEY.FF || k === KEY.RW;
+    var media = k === KEY.PLAY || k === KEY.PAUSE || k === KEY.STOP || k === KEY.FF || k === KEY.RW;
     var active = document.activeElement;
     var typing = active && active.tagName === 'INPUT';
 
@@ -2146,6 +2162,7 @@
       if ((k === KEY.PLAY) && fc && fc.__item && !player.open) { playItem(fc.__item); return; }
       if (k === KEY.FF) post('next');
       else if (k === KEY.RW) post('prev');
+      else if (k === KEY.STOP) { if (running()) post('pause'); }
       else post('toggle');
       return;
     }
@@ -2210,6 +2227,12 @@
   function trackInfo(id) {
     if (!infos[id]) infos[id] = api('track/' + encodeURIComponent(id)).catch(function (e) { delete infos[id]; throw e; });
     return infos[id];
+  }
+
+  // A like made here goes into what the menu was told of the song; one made in another app has the
+  // songs asked about again (listChanged).
+  function likedNow(id, saved) {
+    if (infos[id]) infos[id].then(function (info) { info.liked = saved; }).catch(function () {});
   }
 
   function holdStart(el, mouse) {
@@ -2285,7 +2308,8 @@
 
   function menuMain(keepFocus) {
     var t = menu.track, info = menu.info;
-    var liked = info ? info.liked : !!(status && status.track && status.track.id === t.id && status.liked);
+    // what plays has its heart in the status, whoever set it
+    var liked = status && status.track && status.track.id === t.id ? !!status.liked : !!(info && info.liked);
     var artists = info ? info.artists : [];
     var albumId = (info && info.album_id) || t.album_id;
     var rows = [
@@ -2337,7 +2361,7 @@
     closeMenu();
     post('like?saved=' + saved + '&id=' + encodeURIComponent(t.id)).then(function (s) {
       if (!s) return;
-      if (infos[t.id]) infos[t.id].then(function (info) { info.liked = saved; }).catch(function () {});
+      likedNow(t.id, saved);
       toast(saved ? 'Added to Liked Songs' : 'Removed from Liked Songs');
     });
   }

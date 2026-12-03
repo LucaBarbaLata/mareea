@@ -550,6 +550,7 @@ body.lite .ly.far { filter: none; opacity: .4; }
 .g-head .page-title { margin-top: 6px; }
 #g-sections .section:first-child { margin-top: 10px; }
 .empty { margin-top: 40px; font-size: 26px; color: var(--mist); }
+.empty + .pill { margin: 28px 0 0; }
 
 /* ---------- waiting for sonorad ---------- */
 .offline {
