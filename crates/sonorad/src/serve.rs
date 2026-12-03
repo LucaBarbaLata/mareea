@@ -2,6 +2,7 @@
 //!
 //! GET  /api/me | /api/home | /api/playlists | /api/liked | /api/state
 //! GET  /api/playlist/{id} | /api/album/{id} | /api/search?q=
+//! GET  /api/albums            the saved albums, the latest first; POST /api/album/save?id=&saved=true|false
 //! GET  /api/artist/{id}      top 5 songs, own albums most popular first, how many songs it plays
 //! GET  /api/genres            Spotify's browse categories, for Search while its box is empty
 //! GET  /api/genre/{id}        one category's page: rows of playlists, albums and artists, like Home
@@ -11,6 +12,8 @@
 //! GET  /api/track/{id}        what a song's menu needs: liked, its artists (with pictures), its album
 //! GET  /api/radio/{id}        a song's radio, the song first (played with play?kind=radio&id=&index=)
 //! POST /api/playlist/add?playlist=&id=  a song into one of the listener's playlists (not twice)
+//! POST /api/playlist/remove?playlist=&id=  a song out of one
+//! POST /api/playlist/new?name=&id=  a playlist of the listener's with that song in it
 //! POST /api/play?kind=playlist|album|artist|liked|search|track|radio&id=&q=&index=[&track=][&shuffle=]
 //!                     (radio: a song's; track: the song the UI shows at index, if the list changed)
 //! POST /api/pause | /api/resume | /api/toggle | /api/next | /api/prev
@@ -371,6 +374,15 @@ struct AlbumDto {
     /// album | ep
     kind: &'static str,
     year: i32,
+    cover: Option<String>,
+}
+
+/// A saved album, for the Library.
+#[derive(Clone, PartialEq, Serialize)]
+struct SavedAlbumDto {
+    id: String,
+    name: String,
+    artists: String,
     cover: Option<String>,
 }
 
@@ -771,6 +783,8 @@ struct Inner {
 type Kept = (Instant, Arc<Vec<Track>>);
 /// The library's playlists and when they were last read, or a read of them started.
 type Shelf = (Instant, Arc<Vec<PlaylistDto>>);
+/// The saved albums and when they were last read, or a read of them started.
+type Albums = (Instant, Arc<Vec<SavedAlbumDto>>);
 /// The home feed and when it was last read, or a read of it started.
 type Feed = (Instant, Arc<Vec<SectionDto>>);
 /// The genre list and when it was last read, or a read of it started.
@@ -801,6 +815,8 @@ struct App {
     lists: Mutex<HashMap<String, Kept>>,
     /// The library's playlists, answered at once and read again in the background.
     library: Mutex<Option<Shelf>>,
+    /// The library's saved albums, kept like the playlists.
+    albums: Mutex<Option<Albums>>,
     /// Whether mosaics are being drawn, so only one round runs at a time.
     mosaics: AtomicBool,
     /// The home feed, answered at once and read again in the background now and then.
@@ -2182,6 +2198,79 @@ impl App {
         }
     }
 
+    /// The saved albums, at once when they are kept, as `library` answers the playlists.
+    async fn albums(self: &Arc<Self>) -> Result<Arc<Vec<SavedAlbumDto>>> {
+        let (kept, again) = {
+            let mut albums = locked(&self.albums);
+            match albums.as_mut() {
+                None => (None, false),
+                Some((at, list)) => {
+                    let again = at.elapsed() >= LIST_FRESH;
+                    if again {
+                        *at = Instant::now();
+                    }
+                    (Some(list.clone()), again)
+                }
+            }
+        };
+        let Some(kept) = kept else {
+            return self.read_albums().await;
+        };
+        if again {
+            let app = self.clone();
+            let shown = kept.clone();
+            tokio::spawn(async move { app.albums_again(shown).await });
+        }
+        Ok(kept)
+    }
+
+    /// Reads the saved albums and keeps them, the latest saved first.
+    async fn read_albums(&self) -> Result<Arc<Vec<SavedAlbumDto>>> {
+        let mut albums = self.api.saved_albums().await?;
+        albums.sort_by_key(|album| std::cmp::Reverse(album.added_at.unwrap_or(i64::MIN)));
+        let list = albums.into_iter().map(|album| SavedAlbumDto {
+            id: album.id,
+            name: album.name,
+            artists: album.artists,
+            cover: album.cover,
+        });
+        let list = Arc::new(list.collect::<Vec<_>>());
+        *locked(&self.albums) = Some((Instant::now(), list.clone()));
+        Ok(list)
+    }
+
+    /// Reads the saved albums again; when they differ from `shown`, the UIs are told to ask again.
+    async fn albums_again(&self, shown: Arc<Vec<SavedAlbumDto>>) {
+        match self.read_albums().await {
+            Ok(fresh) if fresh != shown => {
+                log::info!(
+                    "serve: the saved albums changed: {} -> {}",
+                    shown.len(),
+                    fresh.len()
+                );
+                let _ = self.tx.send(r#"{"list":"albums"}"#.to_owned());
+            }
+            Ok(_) => {}
+            Err(error) => log::debug!("serve: cannot read the saved albums again: {error:#}"),
+        }
+    }
+
+    /// What the library calls the playlist `id`.
+    fn playlist_name(&self, id: &str) -> String {
+        locked(&self.library)
+            .as_ref()
+            .and_then(|(_, shelf)| shelf.iter().find(|p| p.id == id).map(|p| p.name.clone()))
+            .unwrap_or_else(|| "this playlist".to_owned())
+    }
+
+    /// Has the library read again in a moment, and the playlist that changed in it.
+    fn library_moved(&self, playlist: Option<String>) {
+        locked(&self.edited)
+            .get_or_insert_default()
+            .extend(playlist);
+        self.editing.notify_one();
+    }
+
     /// Reads again what Spotify says was changed, here or in another app: the playlists that are
     /// kept, and the library, whose cards count their songs. The UIs are told of what differs, so a
     /// page that is up is drawn again. What plays from a playlist stays the queue it started as.
@@ -2210,6 +2299,10 @@ impl App {
             let shown = locked(&self.library).as_ref().map(|(_, list)| list.clone());
             if let Some(shown) = shown {
                 self.library_again(shown).await;
+            }
+            let shown = locked(&self.albums).as_ref().map(|(_, list)| list.clone());
+            if let Some(shown) = shown {
+                self.albums_again(shown).await;
             }
         }
     }
@@ -2356,13 +2449,9 @@ impl App {
             }
             Event::Roster(roster) => self.on_roster(roster).await,
             Event::PlaylistChanged(id) => {
-                locked(&self.edited).get_or_insert_default().insert(id);
-                self.editing.notify_one();
+                self.library_moved(Some(id));
             }
-            Event::LibraryChanged => {
-                locked(&self.edited).get_or_insert_default();
-                self.editing.notify_one();
-            }
+            Event::LibraryChanged => self.library_moved(None),
             _ => {}
         }
     }
@@ -3020,6 +3109,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         lyrics_cache: Mutex::new(HashMap::new()),
         lists: Mutex::new(HashMap::new()),
         library: Mutex::new(None),
+        albums: Mutex::new(None),
         mosaics: AtomicBool::new(false),
         home: Mutex::new(None),
         genres: Mutex::new(None),
@@ -3217,6 +3307,10 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             Ok(genres) => log::info!("serve: read ahead {} genres", genres.len()),
             Err(error) => log::warn!("serve: cannot read the genres ahead: {error:#}"),
         }
+        match liked.read_albums().await {
+            Ok(albums) => log::info!("serve: read ahead {} saved albums", albums.len()),
+            Err(error) => log::warn!("serve: cannot read the saved albums ahead: {error:#}"),
+        }
     });
 
     let ui = std::env::var("SONORAD_UI").unwrap_or_else(|_| "ui".to_owned());
@@ -3229,6 +3323,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         .route("/api/lyrics", get(get_lyrics))
         .route("/api/playlist/{id}", get(playlist_tracks))
         .route("/api/album/{id}", get(album_tracks))
+        .route("/api/album/save", post(album_save))
+        .route("/api/albums", get(albums))
         .route("/api/artist/{id}", get(artist_page))
         .route("/api/search", get(search))
         .route("/api/genres", get(genres))
@@ -3250,6 +3346,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         .route("/api/track/{id}", get(track_info))
         .route("/api/radio/{id}", get(radio_tracks))
         .route("/api/playlist/add", post(playlist_add))
+        .route("/api/playlist/remove", post(playlist_remove))
+        .route("/api/playlist/new", post(playlist_new))
         .route("/api/debug/control", post(debug_control))
         .route("/api/perf/run", post(perf_run))
         .route("/api/perf", post(perf_report))
@@ -3744,7 +3842,7 @@ async fn track_info(State(app): AppState, Path(id): Path<String>) -> ApiResult<T
 }
 
 #[derive(Deserialize)]
-struct PlaylistAddQuery {
+struct PlaylistSongQuery {
     playlist: String,
     id: String,
 }
@@ -3753,17 +3851,9 @@ struct PlaylistAddQuery {
 /// read again, so a page showing it is drawn again with the song.
 async fn playlist_add(
     State(app): AppState,
-    Query(query): Query<PlaylistAddQuery>,
+    Query(query): Query<PlaylistSongQuery>,
 ) -> ApiResult<Status> {
-    let name = locked(&app.library)
-        .as_ref()
-        .and_then(|(_, shelf)| {
-            shelf
-                .iter()
-                .find(|p| p.id == query.playlist)
-                .map(|p| p.name.clone())
-        })
-        .unwrap_or_else(|| "this playlist".to_owned());
+    let name = app.playlist_name(&query.playlist);
     let shown = app.list("playlist", &query.playlist).await?;
     if shown
         .iter()
@@ -3776,6 +3866,79 @@ async fn playlist_add(
         .await?;
     log::info!("serve: added {} to the playlist {name}", query.id);
     app.read_again("playlist", query.playlist, shown);
+    app.library_moved(None);
+    Ok(Json(app.status()))
+}
+
+/// A song out of one of the listener's playlists: the first of it, when it is there more than once.
+async fn playlist_remove(
+    State(app): AppState,
+    Query(query): Query<PlaylistSongQuery>,
+) -> ApiResult<Status> {
+    let shown = app.list("playlist", &query.playlist).await?;
+    app.api
+        .remove_track_from_playlist(&query.playlist, &query.id)
+        .await?;
+    log::info!(
+        "serve: removed {} from the playlist {}",
+        query.id,
+        app.playlist_name(&query.playlist)
+    );
+    app.read_again("playlist", query.playlist, shown);
+    app.library_moved(None);
+    Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+struct PlaylistNewQuery {
+    name: String,
+    /// The song it starts with.
+    id: String,
+}
+
+/// A new playlist of the listener's with one song in it.
+async fn playlist_new(
+    State(app): AppState,
+    Query(query): Query<PlaylistNewQuery>,
+) -> ApiResult<Status> {
+    let name = query.name.trim();
+    if name.is_empty() {
+        return Err(anyhow!("The playlist needs a name").into());
+    }
+    let playlist = app.api.create_playlist(name).await?;
+    log::info!("serve: made the playlist {name}");
+    // there already even if the song does not go in, so the library is read either way
+    let added = app.api.add_track_to_playlist(&playlist, &query.id).await;
+    let shown = locked(&app.library).as_ref().map(|(_, list)| list.clone());
+    if let Some(shown) = shown {
+        let reader = app.clone();
+        tokio::spawn(async move { reader.library_again(shown).await });
+    }
+    if let Err(error) = added {
+        return Err(anyhow!("Made {name}, but the song did not go in: {error:#}").into());
+    }
+    Ok(Json(app.status()))
+}
+
+async fn albums(State(app): AppState) -> ApiResult<Arc<Vec<SavedAlbumDto>>> {
+    Ok(Json(app.albums().await?))
+}
+
+#[derive(Deserialize)]
+struct AlbumSaveQuery {
+    id: String,
+    saved: bool,
+}
+
+/// An album into the Library's saved ones or out of them, which are read again after it.
+async fn album_save(
+    State(app): AppState,
+    Query(query): Query<AlbumSaveQuery>,
+) -> ApiResult<Status> {
+    app.api.set_album_saved(&query.id, query.saved).await?;
+    let shown = locked(&app.albums).as_ref().map(|(_, list)| list.clone());
+    let reader = app.clone();
+    tokio::spawn(async move { reader.albums_again(shown.unwrap_or_default()).await });
     Ok(Json(app.status()))
 }
 

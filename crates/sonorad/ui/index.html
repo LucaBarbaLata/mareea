@@ -84,7 +84,12 @@
   <!-- library -->
   <section id="view-library" class="view hidden">
     <h1 class="page-title">Library</h1>
+    <div id="shelves" class="chips">
+      <button class="chip focusable on" data-shelf="library-grid">Playlists</button>
+      <button class="chip focusable" data-shelf="albums-grid">Albums</button>
+    </div>
     <div id="library-grid" class="grid"></div>
+    <div id="albums-grid" class="grid hidden"></div>
   </section>
 
   <!-- playlist / album / artist / liked -->
@@ -98,6 +103,7 @@
         <div class="d-actions">
           <button id="d-play" class="pill focusable"><i class="icon" style="--i:url(hi/play-solid.svg)"></i><span>Play</span></button>
           <button id="d-shuffle" class="pill ghost focusable"><i class="icon" style="--i:url(hi/shuffle.svg)"></i><span>Shuffle</span></button>
+          <button id="d-save" class="pill ghost focusable hidden"><i id="d-save-icon" class="icon" style="--i:url(hi/heart.svg)"></i><span id="d-save-label">Save</span></button>
         </div>
       </div>
     </div>

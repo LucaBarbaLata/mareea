@@ -317,16 +317,25 @@
     show(prev.view, false);
     stack = keep;
     $('main').scrollTop = prev.scroll;
-    if (prev.focus && usable(prev.focus)) focus(prev.focus, true);
+    var el = refound(prev.focus);
+    if (el && usable(el)) focus(el, true);
     else focusFirst();
     return true;
+  }
+
+  // `el`, or what stands for it now when its page was drawn again meanwhile (a list that changed).
+  function refound(el) {
+    if (!el || el.isConnected) return el;
+    var key = focusKey(el), found = null;
+    each($('view-' + view).querySelectorAll('.focusable'), function (x) { if (!found && focusKey(x) === key) found = x; });
+    return found;
   }
 
   function focusFirst() {
     var first = {
       home: $('hero-play'),
       search: $('search-input'),
-      library: document.querySelector('#library-grid .card'),
+      library: document.querySelector('#' + shelfOn + ' .card') || document.querySelector('.chip.on'),
       detail: $('d-play'),
       genre: document.querySelector('#g-sections .card')
     }[view];
@@ -826,7 +835,7 @@
   // sonorad read a list again and it changed: forget it, and draw it again if its page is up,
   // keeping the scroll and, when its element is still there, the focus
   function listChanged(path) {
-    if (path === 'playlists') { if (libraryLoaded) loadLibrary(true); return; }
+    if (path === 'playlists' || path === 'albums') { loadShelf(path === 'albums' ? 'albums-grid' : 'library-grid', true); return; }
     delete lists[path];
     if (path === 'liked') infos = {};
     if (view !== 'detail' || !detail.item || listPath(detail.item) !== path) return;
@@ -912,6 +921,7 @@
       box.appendChild(ghostRows(8, { thumbs: item.kind !== 'album', album: item.kind !== 'album' }));
     }
     var t0 = Date.now(), ghosts = 0;
+    drawSave();
     if (opts.back) $('main').scrollTop = 0; else show('detail', true);
     focus($('d-play'), !!opts.back);
     ambient(item.cover);
@@ -1231,47 +1241,101 @@
     });
   }
 
-  // ---------- library ----------
-  // Read once in the background after Home (so the tab opens at once) and again when sonorad says
-  // the library changed; ghosts stand in while the first read is out.
-  var libraryLoaded = false, libraryAsk = null;
+  // ---------- library: playlists and saved albums, a shelf each ----------
+  // Both are read once in the background after Home (so the tab opens at once) and again when sonorad
+  // says they changed; ghosts stand in while the first read is out.
   var LIKED = { kind: 'liked', id: '', name: 'Liked Songs', subtitle: 'Playlist', cover: null };
-  function loadLibrary(again) {
-    if ((libraryLoaded && !again) || libraryAsk) return;
-    var grid = $('library-grid');
-    if (!libraryLoaded) {
-      grid.innerHTML = '';
-      grid.appendChild(card(LIKED));
-      for (var i = 0; i < 11; i++) grid.appendChild(h('div', { class: 'card skeleton' }, [h('div', { class: 'art' }), h('div', { class: 'title' })]));
+  var ownLists = {};      // the playlists of the listener's that take songs, by id -> name
+  var savedAlbums = {};   // the saved albums, by id
+  var shelves = {
+    'library-grid': {
+      path: 'playlists', name: 'Playlists', loaded: false, ask: null, lead: [LIKED],
+      items: function (lists) {
+        ownLists = {};
+        return lists.map(function (p) {
+          if (p.editable) ownLists[p.id] = p.name;
+          return { kind: 'playlist', id: p.id, name: p.name, by: p.owner, subtitle: p.owner + (p.track_count ? ', ' + p.track_count + ' songs' : ''), cover: p.cover, covers: p.covers };
+        });
+      }
+    },
+    'albums-grid': {
+      path: 'albums', name: 'Albums', loaded: false, ask: null, lead: [], none: 'No saved albums yet. Open an album and press Save.',
+      items: function (albums) {
+        savedAlbums = {};
+        return albums.map(function (a) {
+          savedAlbums[a.id] = true;
+          return { kind: 'album', id: a.id, name: a.name, subtitle: a.artists, cover: a.cover };
+        });
+      }
     }
-    libraryAsk = api('playlists').then(function (lists) {
-      libraryAsk = null;
-      libraryLoaded = true;
-      drawLibrary(lists);
+  };
+  var shelfOn = 'library-grid';
+
+  function loadShelf(id, again) {
+    var shelf = shelves[id], grid = $(id);
+    if ((shelf.loaded && !again) || shelf.ask) { if (shelf.ask && again) shelf.stale = true; return; }
+    if (!shelf.loaded) {
+      grid.innerHTML = '';
+      shelf.lead.forEach(function (item) { grid.appendChild(card(item)); });
+      for (var i = shelf.lead.length; i < 12; i++) grid.appendChild(h('div', { class: 'card skeleton' }, [h('div', { class: 'art' }), h('div', { class: 'title' })]));
+    }
+    shelf.ask = api(shelf.path).then(function (list) {
+      shelf.ask = null;
+      shelf.loaded = true;
+      drawShelf(grid, shelf, shelf.items(list));
+      if (shelf.stale) { shelf.stale = false; loadShelf(id, true); }
+      drawSave();
     }, function (e) {
-      libraryAsk = null;
-      if (!libraryLoaded) { grid.innerHTML = ''; grid.appendChild(card(LIKED)); }
-      if (view === 'library') toast('Playlists did not load: ' + e.message);
+      shelf.ask = null;
+      if (!shelf.loaded) { grid.innerHTML = ''; shelf.lead.forEach(function (item) { grid.appendChild(card(item)); }); }
+      if (view === 'library' && shelfOn === id) toast(shelf.name + ' did not load: ' + e.message);
     });
   }
 
-  function drawLibrary(lists) {
-    var grid = $('library-grid');
+  function loadLibrary() { Object.keys(shelves).forEach(function (id) { loadShelf(id); }); }
+
+  function drawShelf(grid, shelf, items) {
     var had = document.activeElement;
     var key = had && grid.contains(had) ? focusKey(had) : null;
     var scroll = $('main').scrollTop;
     forgetCards(grid);
     grid.innerHTML = '';
-    grid.appendChild(card(LIKED));
-    lists.forEach(function (p) {
-      grid.appendChild(card({ kind: 'playlist', id: p.id, name: p.name, by: p.owner, subtitle: p.owner + (p.track_count ? ', ' + p.track_count + ' songs' : ''), cover: p.cover, covers: p.covers }, true));
-    });
+    shelf.lead.forEach(function (item) { grid.appendChild(card(item)); });
+    items.forEach(function (item) { grid.appendChild(card(item, true)); });
+    if (!grid.children.length) grid.appendChild(h('div', { class: 'empty', text: shelf.none }));
     if (!key) return;
     var found = null;
     each(grid.children, function (el) { if (!found && focusKey(el) === key) found = el; });
     if (view === 'library') $('main').scrollTop = scroll;
-    if (found) focus(found, true);
+    if (found || view === 'library') focus(found || grid.querySelector('.card') || document.querySelector('.chip.on'), true);
   }
+
+  each(document.querySelectorAll('.chip'), function (chip) {
+    chip.addEventListener('click', function () {
+      shelfOn = chip.getAttribute('data-shelf');
+      each(document.querySelectorAll('.chip'), function (c) { c.classList.toggle('on', c === chip); });
+      Object.keys(shelves).forEach(function (id) { $(id).classList.toggle('hidden', id !== shelfOn); });
+      loadShelf(shelfOn);
+    });
+  });
+
+  // An album's page: into the Library's albums or out of them.
+  function drawSave() {
+    var item = detail.item, album = !!item && item.kind === 'album', saved = album && !!savedAlbums[item.id];
+    $('d-save').classList.toggle('hidden', !album);
+    setText($('d-save-label'), saved ? 'Saved' : 'Save');
+    setIcon($('d-save-icon'), saved ? 'heart-solid' : 'heart');
+  }
+
+  $('d-save').addEventListener('click', function () {
+    var item = detail.item, save = !savedAlbums[item.id];
+    post('album/save?id=' + encodeURIComponent(item.id) + '&saved=' + save).then(function (s) {
+      if (!s) return;
+      if (save) savedAlbums[item.id] = true; else delete savedAlbums[item.id];
+      drawSave();
+      toast(save ? 'Saved to your albums' : 'Removed from your albums');
+    });
+  });
 
   // ---------- genres: Search's tiles while its box is empty, and a genre's own page ----------
   // Read in the background after Home (sonorad keeps them, so it answers at once) or when Search
@@ -1400,7 +1464,7 @@
         box.appendChild(h('div', { class: 'results-title', text: 'Songs' }));
         var list = h('div');
         box.appendChild(list);
-        trackList(list, found.tracks.slice(0, 6), function (i, t, el) {
+        var pick = function (i, t, el) {
           post('play?kind=search&q=' + encodeURIComponent(q) + '&index=' + i + '&track=' + encodeURIComponent(t.id))
             .then(function (s) { if (s) openPlayer(el.querySelector('.thumb')); });
         };
@@ -1617,7 +1681,7 @@
     setTimeout(function () {
       if (!player.open) { el.classList.add('parked'); $('p-fly').style.transform = ''; }
     }, 650);
-    var back = player.returnFocus;
+    var back = refound(player.returnFocus);
     if (back && usable(back, true)) focus(back, true); else focusFirst();
     ambientFocus();
   }
@@ -2049,7 +2113,7 @@
     if (el.classList.contains('card') || el.classList.contains('trk')) {
       el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: behavior });
       if (el.__more) el.__more();
-    } else if (el.closest('#hero') || el.closest('.d-head') || el.closest('.search-box') || el.classList.contains('tab')) {
+    } else if (el.closest('#hero') || el.closest('.d-head') || el.closest('.search-box') || el.closest('.chips') || el.classList.contains('tab')) {
       $('main').scrollTo({ top: 0, behavior: behavior });
     }
   }
@@ -2095,6 +2159,8 @@
   // list, the cards of the same row, the cards of the row above or below. Null: look everywhere.
   function nearby(cur, dir) {
     var vertical = dir === 'up' || dir === 'down';
+    // the Library's shelves lie further left than its tab, and come before the cards under it
+    if (cur.classList.contains('tab')) return dir === 'down' && view === 'library' ? [document.querySelector('.chip.on')] : null;
     if (cur.classList.contains('trk')) {
       if (!vertical) return null;
       var sib = dir === 'down' ? cur.nextElementSibling : cur.previousElementSibling;
@@ -2285,6 +2351,9 @@
     if (!t || !t.id) return;
     menu.track = t;
     menu.from = from;
+    // a song of a playlist of the listener's, on its page, can leave it
+    var page = detail.item;
+    menu.list = $('d-list').contains(from) && page.kind === 'playlist' && ownLists[page.id] !== undefined ? page : null;
     menu.info = null;
     menu.armed = !!fromPointer;
     $('m-art').className = 'm-art';
@@ -2316,9 +2385,16 @@
     var box = $('m-list');
     var had = document.activeElement && box.contains(document.activeElement) ? document.activeElement.__key : null;
     menu.level = level;
+    $('menu').classList.toggle('typing', level === 'new');
     box.innerHTML = '';
     rows.forEach(function (r) {
       if (r.note) { box.appendChild(h('div', { class: 'm-note', text: r.note })); return; }
+      if (r.input !== undefined) {
+        var field = h('input', { class: 'm-input focusable', type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-label': r.label });
+        field.value = r.input;
+        box.appendChild(field);
+        return;
+      }
       var lead = r.thumb !== undefined ? h('i', { class: 'm-thumb' + (r.round ? ' round-art' : '') }) : icon(r.icon);
       if (r.thumb) lead.style.backgroundImage = cssUrl(sized(r.thumb, 'small'));
       var el = h('button', { class: 'm-item focusable' + (r.back ? ' back' : '') }, [lead, h('span', { text: r.label }), r.more ? h('i', { class: 'icon chev', style: '--i:url(hi/chevron-right.svg)' }) : null]);
@@ -2330,8 +2406,9 @@
     });
     var again = null;
     if (keepFocus && had) each(box.children, function (el) { if (!again && el.__key === had) again = el; });
-    var first = again || box.querySelector('.m-item:not(.back)') || box.querySelector('.m-item');
+    var first = again || box.querySelector('.m-input') || box.querySelector('.m-item:not(.back)') || box.querySelector('.m-item');
     if (first) { first.focus({ preventScroll: true }); first.scrollIntoView({ block: 'nearest' }); }
+    if (first && first.tagName === 'INPUT') first.select();   // typing replaces the name offered
     box.scrollTop = again ? box.scrollTop : 0;
   }
 
@@ -2346,8 +2423,9 @@
       { key: 'queue', icon: 'queue-add', label: 'Add to queue', run: function () { queueSong(t, false); } },
       { key: 'like', icon: liked ? 'heart-solid' : 'heart', label: liked ? 'Remove from Liked Songs' : 'Add to Liked Songs', run: function () { likeSong(t, !liked); } },
       { key: 'playlist', icon: 'playlist-add', label: 'Add to playlist', more: true, run: menuPlaylists },
+      menu.list ? { key: 'remove', icon: 'playlist-remove', label: 'Remove from this playlist', run: function () { removeFromPlaylist(t, menu.list); } } : null,
       { key: 'radio', icon: 'radio', label: 'Go to song radio', run: function () { songRadio(t); } }
-    ];
+    ].filter(Boolean);
     if (albumId) rows.push({ key: 'album', icon: 'album', label: 'Go to album', run: function () { goTo({ kind: 'album', id: albumId, name: (info && info.album) || t.album, subtitle: t.artists, cover: (info && info.cover) || t.cover }); } });
     if (artists.length === 1) rows.push({ key: 'artist', icon: 'artist', label: 'Go to artist', run: function () { goTo(artistItem(artists[0])); } });
     if (artists.length > 1) rows.push({ key: 'artist', icon: 'artist', label: 'Go to artists', more: true, run: menuArtists });
@@ -2368,13 +2446,36 @@
     api('playlists').then(function (lists) {
       if (!menu.open || menu.track !== t || menu.level !== 'playlists') return;
       var mine = lists.filter(function (p) { return p.editable; });
-      var rows = [{ icon: 'chevron-right', label: 'Back', back: true, run: function () { menuMain(); } }];
+      var rows = [{ icon: 'chevron-right', label: 'Back', back: true, run: function () { menuMain(); } },
+        { icon: 'add', label: 'New playlist', more: true, run: menuNewPlaylist }];
       mine.forEach(function (p) {
         rows.push({ thumb: p.cover || (p.covers && p.covers[0]) || null, label: p.name, key: p.id, run: function () { addToPlaylist(t, p); } });
       });
-      if (!mine.length) rows.push({ note: 'No playlists of yours to add to.' });
       menuRows(rows, 'playlists');
     }).catch(function (e) { toast('Playlists did not load: ' + e.message); menuMain(); });
+  }
+
+  // A new playlist with the song in it, named after it unless another name is typed.
+  function menuNewPlaylist() {
+    var t = menu.track;
+    menuRows([{ icon: 'chevron-right', label: 'Back', back: true, run: menuPlaylists },
+      { input: t.name, label: 'Name of the playlist' },
+      { icon: 'check', label: 'Create', run: function () { createPlaylist(t, $('m-list').querySelector('.m-input').value.trim()); } }], 'new');
+  }
+
+  function createPlaylist(t, name) {
+    if (!name) { toast('The playlist needs a name'); return; }
+    closeMenu();
+    post('playlist/new?name=' + encodeURIComponent(name) + '&id=' + encodeURIComponent(t.id)).then(function (s) {
+      if (s) toast('Made ' + name + ' with ' + t.name);
+    });
+  }
+
+  function removeFromPlaylist(t, p) {
+    closeMenu();
+    post('playlist/remove?playlist=' + encodeURIComponent(p.id) + '&id=' + encodeURIComponent(t.id)).then(function (s) {
+      if (s) toast('Removed from ' + p.name);
+    });
   }
 
   function queueSong(t, next) {
@@ -2415,14 +2516,17 @@
   }
 
   function menuKey(e, k) {
-    e.preventDefault();
     var box = $('m-list');
-    var items = Array.prototype.slice.call(box.querySelectorAll('.m-item'));
+    var typing = document.activeElement && document.activeElement.classList.contains('m-input');
+    if (typing && [KEY.UP, KEY.DOWN, KEY.ENTER, KEY.BACK, KEY.ESC].indexOf(k) < 0) return;   // the name is typed
+    e.preventDefault();
+    var items = Array.prototype.slice.call(box.querySelectorAll('.m-item, .m-input'));
     var at = items.indexOf(document.activeElement);
     if (k === KEY.BACK || k === KEY.ESC || (k === KEY.LEFT && menu.level !== 'main')) {
-      if (menu.level !== 'main') menuMain(); else closeMenu();
+      if (menu.level === 'new') menuPlaylists(); else if (menu.level !== 'main') menuMain(); else closeMenu();
       return;
     }
+    if (k === KEY.ENTER && typing) { if (!e.repeat) createPlaylist(menu.track, document.activeElement.value.trim()); return; }
     if (k === KEY.UP || k === KEY.DOWN) {
       var next = items[Math.max(0, Math.min(items.length - 1, (at < 0 ? 0 : at + (k === KEY.DOWN ? 1 : -1))))];
       if (next) { next.focus({ preventScroll: true }); next.scrollIntoView({ block: 'nearest' }); }
