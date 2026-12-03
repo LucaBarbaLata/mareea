@@ -1643,7 +1643,7 @@
   // The TV's screen saver: when its 130 s timer runs out, tvpowerd asks its registered clients and
   // a single `ack: false` cancels it. It only takes an answer from the connection that registered,
   // which a luna-send from sonorad never is, so the app registers through its own Luna connection
-  // (PalmServiceBridge) and refuses while something plays and the app is in front.
+  // (PalmServiceBridge) and refuses while something plays in the full-screen player and the app is in front.
   var SAVER = 'luna://com.webos.service.tvpower/power/';
   var SAVER_CLIENT = 'com.lucariki.music';
   var saverBridge = null;   // kept alive: dropping it ends the subscription
@@ -1665,7 +1665,8 @@
         report('ui: screen saver subscription ' + String(raw).slice(0, 160));
         return;
       }
-      var block = running() && !document.hidden;
+      // only over the full-screen player, night mode included: a page left standing is what the saver is for
+      var block = running() && player.open && !document.hidden;
       luna(SAVER + 'responseScreenSaverRequest', { clientName: SAVER_CLIENT, ack: !block, timestamp: String(r.timestamp) }, function (a, rawAnswer) {
         report('ui: screen saver asked, ' + (block ? 'refused' : 'allowed') + ', tvpower said ' + String(rawAnswer).slice(0, 160));
       });

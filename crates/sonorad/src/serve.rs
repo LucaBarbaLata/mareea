@@ -2576,15 +2576,24 @@ impl App {
         log::info!("ui: the Music app left the screen, closing it in 30 s");
         let app = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(CLOSE_AWAY_AFTER).await;
-            if app.ui_turn.load(Ordering::Acquire) != turn {
-                return;
-            }
-            let front = front_app().await.unwrap_or_default();
-            if front == MUSIC_APP || front == SCREEN_SAVER_APP {
-                log::info!("ui: not closing the Music app, {front} is in front");
-                return;
-            }
+            let mut covered = false;
+            let front = loop {
+                tokio::time::sleep(CLOSE_AWAY_AFTER).await;
+                if app.ui_turn.load(Ordering::Acquire) != turn {
+                    return;
+                }
+                let front = front_app().await.unwrap_or_default();
+                if front == MUSIC_APP {
+                    return log::info!("ui: not closing the Music app, it is in front");
+                }
+                if front != SCREEN_SAVER_APP {
+                    break front;
+                }
+                // looked at again, as another app can come after the screen saver
+                if !std::mem::replace(&mut covered, true) {
+                    log::info!("ui: not closing the Music app, the screen saver is over it");
+                }
+            };
             let payload = format!(r#"{{"id":"{MUSIC_APP}"}}"#);
             match crate::luna::call(CLOSE_APP, &payload).await {
                 Ok(()) => {
