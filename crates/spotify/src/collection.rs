@@ -46,6 +46,15 @@ pub async fn track(session: &Session, track_id: &str) -> Result<Track> {
         .context("track metadata is missing")
 }
 
+/// Several tracks in one request, in no order, without the ones Spotify has nothing on.
+pub async fn tracks(session: &Session, track_ids: &[String]) -> Result<Vec<Track>> {
+    let uris: Vec<String> = track_ids
+        .iter()
+        .map(|id| format!("{TRACK_PREFIX}{id}"))
+        .collect();
+    Ok(metadata(session, &uris).await?.into_values().collect())
+}
+
 pub(crate) async fn metadata(session: &Session, uris: &[String]) -> Result<HashMap<String, Track>> {
     let entities = extended(session, uris, ExtensionKind::TRACK_V4)
         .await

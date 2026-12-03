@@ -830,18 +830,38 @@
     delete lists[path];
     if (path === 'liked') infos = {};
     if (view !== 'detail' || !detail.item || listPath(detail.item) !== path) return;
-    var item = detail.item, scroll = $('main').scrollTop, key = focusKey(document.activeElement);
+    var item = detail.item;
     getList(path).then(function (data) {
       if (detail.item !== item) return;
-      var had = document.activeElement;
+      var box = $('d-list'), had = document.activeElement, scroll = $('main').scrollTop;
+      // the row that has the focus, or gets it back once the menu or the player over the page closes
+      var held = [had, menu.open && menu.from, player.open && player.returnFocus].filter(function (el) { return el && box.contains(el); })[0];
+      var key = focusKey(held);
+      if (held && held.__track && item.kind !== 'artist') {
+        // its song may be further up or down now, and the scroll goes with it; gone, the next one has its place
+        var at = placeOf(data, held.__index, held.__track.id);
+        if (at < 0) at = Math.min(held.__index, data.length - 1);
+        else scroll += (at - held.__index) * ROW_STRIDE;
+        key = 'trk:' + at;
+      }
       // as many rows as were drawn, at once, so the scroll and the focused row are there to go back to
-      var drawn = $('d-list').querySelectorAll('.trk').length;
+      var drawn = box.querySelectorAll('.trk').length;
       if (item.kind === 'artist') renderArtist(item, data); else renderTracks(item, data, drawn);
       $('main').scrollTop = scroll;
-      if (key && key.indexOf('trk:') === 0 && $('d-list').__ensure) $('d-list').__ensure(+key.slice(4));
-      if (!had || !had.isConnected) focus(byKey(key) || $('d-play'), true);
+      if (key && key.indexOf('trk:') === 0 && box.__ensure) box.__ensure(+key.slice(4));
+      var now = byKey(key) || $('d-play');
+      if (menu.open && menu.from === held) menu.from = now;
+      if (player.open && player.returnFocus === held) player.returnFocus = now;
+      if (!had || !had.isConnected) focus(now, true);
       report('ui: ' + path + ' changed, drawn again');
     }).catch(function () { /* the page keeps what it shows */ });
+  }
+
+  // Where the song `id` is in `tracks`, the closest to row `i`; -1 when it is gone.
+  function placeOf(tracks, i, id) {
+    var best = -1;
+    tracks.forEach(function (t, k) { if (t.id === id && (best < 0 || Math.abs(k - i) < Math.abs(best - i))) best = k; });
+    return best;
   }
 
   function prefetch(item) {

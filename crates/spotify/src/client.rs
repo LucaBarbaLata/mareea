@@ -107,6 +107,10 @@ impl MusicApi for LibrespotClient {
         collection::track(&self.session, track_id).await
     }
 
+    async fn tracks(&self, track_ids: &[String]) -> Result<Vec<Track>> {
+        collection::tracks(&self.session, track_ids).await
+    }
+
     async fn track_playcount(&self, track_id: &str) -> Result<Option<u64>> {
         pathfinder::track(&self.session, track_id).await
     }

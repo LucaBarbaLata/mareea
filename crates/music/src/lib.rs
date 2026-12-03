@@ -195,6 +195,16 @@ pub trait MusicApi: Send + Sync {
     }
     async fn track(&self, track_id: &str) -> Result<Track>;
 
+    /// Several tracks by id, in no order, without the ones that cannot be read. A provider that
+    /// reads many at once does it in one request. The default reads them one by one.
+    async fn tracks(&self, track_ids: &[String]) -> Result<Vec<Track>> {
+        let mut tracks = Vec::with_capacity(track_ids.len());
+        for track_id in track_ids {
+            tracks.extend(self.track(track_id).await.ok());
+        }
+        Ok(tracks)
+    }
+
     /// Delete a track file from disk (only for local provider)
     async fn delete_track_file(&self, _track_id: &str) -> Result<()> {
         anyhow::bail!("this provider does not support file deletion")

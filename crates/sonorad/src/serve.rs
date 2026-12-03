@@ -151,6 +151,11 @@ const HAND_ON_AFTER: [Duration; 3] = [
 ];
 /// How many songs' radios are remembered as the playlists they are.
 const RADIOS: usize = 200;
+/// How many songs read on their own (another device's queue) are kept; past that all go.
+const SONGS_KEPT: usize = 500;
+/// How long after Spotify says a playlist or the library changed it is read again: an edit of
+/// several songs is said once for each.
+const CHANGE_SETTLE: Duration = Duration::from_secs(1);
 /// How many songs of the queue the UI lists.
 const QUEUE_SHOWN: usize = 60;
 /// With how many tracks left after the current one autoplay adds more (`top_up`). Late, so a
@@ -812,6 +817,12 @@ struct App {
     start_turn: AtomicU64,
     /// The playlists Spotify keeps the radios read here as, by the song's id.
     radios: Mutex<HashMap<String, String>>,
+    /// Songs read on their own, by id (`resolve`).
+    songs: Mutex<HashMap<String, Track>>,
+    /// Set once Spotify says the library changed, with the playlists in it that did, by id, until
+    /// they are read again, and told when it is (`keep_up`).
+    edited: Mutex<Option<HashSet<String>>>,
+    editing: Notify,
     /// What Soloist last listed next, and told when that or the queue changed (`hand_on`).
     listed: Mutex<Option<Listed>>,
     handing: Notify,
@@ -1803,19 +1814,48 @@ impl App {
         }
     }
 
-    /// The track `id` as the queue or a kept list holds it, else read from Spotify.
+    /// The track `id` as it is known here, else read from Spotify.
     async fn find_track(&self, id: &str) -> Result<Track> {
-        let is = |t: &&Track| t.id.as_deref() == Some(id);
-        let queued = self.lock().queue.iter().find(is).cloned();
-        let known = queued.or_else(|| {
-            locked(&self.lists)
-                .values()
-                .find_map(|(_, list)| list.iter().find(is).cloned())
-        });
-        match known {
-            Some(track) => Ok(track),
-            None => self.api.track(id).await,
+        if let Some(track) = self.known(&[id.to_owned()]).remove(id) {
+            return Ok(track);
         }
+        let track = self.api.track(id).await?;
+        self.remember(std::slice::from_ref(&track));
+        Ok(track)
+    }
+
+    /// The tracks of `ids` that the queue, a kept list or the songs lately read hold, by id.
+    fn known(&self, ids: &[String]) -> HashMap<String, Track> {
+        let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut known = HashMap::new();
+        let mut take = |track: &Track| {
+            if let Some(id) = track.id.as_deref()
+                && wanted.contains(id)
+                && !known.contains_key(id)
+            {
+                known.insert(id.to_owned(), track.clone());
+            }
+        };
+        self.lock().queue.iter().for_each(&mut take);
+        locked(&self.songs).values().for_each(&mut take);
+        locked(&self.lists)
+            .values()
+            .flat_map(|(_, list)| list.iter())
+            .for_each(&mut take);
+        known
+    }
+
+    /// Keeps songs read on their own for the next time they are asked for.
+    fn remember(&self, tracks: &[Track]) {
+        let mut songs = locked(&self.songs);
+        if songs.len() + tracks.len() > SONGS_KEPT {
+            songs.clear();
+        }
+        songs.extend(
+            tracks
+                .iter()
+                .filter_map(|track| Some((track.id.clone()?, track.clone()))),
+        );
     }
 
     fn set_repeat(&self, repeat: Repeat) {
@@ -2122,20 +2162,56 @@ impl App {
         if again {
             let app = self.clone();
             let shown = kept.clone();
-            tokio::spawn(async move {
-                match app.read_library().await {
-                    Ok(fresh) => {
-                        if shelf_json(&fresh) != shelf_json(&shown) {
-                            log::info!("serve: the library changed");
-                            let _ = app.tx.send(r#"{"list":"playlists"}"#.to_owned());
-                        }
-                        app.fill_mosaics();
-                    }
-                    Err(error) => log::debug!("serve: cannot read the library again: {error:#}"),
-                }
-            });
+            tokio::spawn(async move { app.library_again(shown).await });
         }
         Ok(kept)
+    }
+
+    /// Reads the library's playlists again; when they differ from `shown`, what the UIs were
+    /// answered, they are told to ask again.
+    async fn library_again(self: &Arc<Self>, shown: Arc<Vec<PlaylistDto>>) {
+        match self.read_library().await {
+            Ok(fresh) => {
+                if shelf_json(&fresh) != shelf_json(&shown) {
+                    log::info!("serve: the library changed");
+                    let _ = self.tx.send(r#"{"list":"playlists"}"#.to_owned());
+                }
+                self.fill_mosaics();
+            }
+            Err(error) => log::debug!("serve: cannot read the library again: {error:#}"),
+        }
+    }
+
+    /// Reads again what Spotify says was changed, here or in another app: the playlists that are
+    /// kept, and the library, whose cards count their songs. The UIs are told of what differs, so a
+    /// page that is up is drawn again. What plays from a playlist stays the queue it started as.
+    async fn keep_up(self: Arc<Self>) {
+        loop {
+            self.editing.notified().await;
+            tokio::time::sleep(CHANGE_SETTLE).await;
+            let Some(edited) = locked(&self.edited).take() else {
+                continue; // read with the change before
+            };
+            for id in edited {
+                let kept = locked(&self.lists)
+                    .get(&list_key("playlist", &id))
+                    .map(|(_, list)| list.clone());
+                match kept {
+                    Some(shown) => self.read_again("playlist", id, shown),
+                    // a UI may still have it from before it went here
+                    None => {
+                        let path = format!("playlist/{id}");
+                        let _ = self
+                            .tx
+                            .send(serde_json::json!({ "list": path }).to_string());
+                    }
+                }
+            }
+            let shown = locked(&self.library).as_ref().map(|(_, list)| list.clone());
+            if let Some(shown) = shown {
+                self.library_again(shown).await;
+            }
+        }
     }
 
     /// Reads the library's playlists and keeps them. What a read could not tell comes from the
@@ -2279,6 +2355,14 @@ impl App {
                 }
             }
             Event::Roster(roster) => self.on_roster(roster).await,
+            Event::PlaylistChanged(id) => {
+                locked(&self.edited).get_or_insert_default().insert(id);
+                self.editing.notify_one();
+            }
+            Event::LibraryChanged => {
+                locked(&self.edited).get_or_insert_default();
+                self.editing.notify_one();
+            }
             _ => {}
         }
     }
@@ -2488,21 +2572,25 @@ impl App {
         Ok(())
     }
 
-    /// Reads tracks by id, in order, leaving out the ones that cannot be read or played.
+    /// The tracks `ids`, in order, leaving out the ones that cannot be read or played. What is not
+    /// known here is read from Spotify in one request.
     async fn resolve(&self, ids: Vec<String>) -> Vec<Track> {
-        let mut reads = tokio::task::JoinSet::new();
-        for (at, id) in ids.into_iter().enumerate() {
-            let api = self.api.clone();
-            reads.spawn(async move { (at, api.track(&id).await) });
-        }
-        let mut found = Vec::new();
-        while let Some(done) = reads.join_next().await {
-            if let Ok((at, Ok(track))) = done {
-                found.push((at, track));
+        let mut known = self.known(&ids);
+        let missing: Vec<String> = ids
+            .iter()
+            .filter(|id| !known.contains_key(*id))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            match self.api.tracks(&missing).await {
+                Ok(tracks) => {
+                    self.remember(&tracks);
+                    known.extend(tracks.into_iter().filter_map(|t| Some((t.id.clone()?, t))));
+                }
+                Err(error) => log::warn!("serve: cannot read {} songs: {error:#}", missing.len()),
             }
         }
-        found.sort_by_key(|(at, _)| *at);
-        playable(found.into_iter().map(|(_, track)| track).collect())
+        playable(ids.iter().filter_map(|id| known.get(id).cloned()).collect())
     }
 
     /// Asks every lyrics source at once and keeps the best sheet, as Sonora ranks them. That a song
@@ -2940,6 +3028,9 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         ui_away: AtomicBool::new(true),
         start_turn: AtomicU64::new(0),
         radios: Mutex::new(HashMap::new()),
+        songs: Mutex::new(HashMap::new()),
+        edited: Mutex::new(None),
+        editing: Notify::new(),
         listed: Mutex::new(None),
         handing: Notify::new(),
         sent_start: Mutex::new(None),
@@ -3022,6 +3113,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         tokio::spawn(app.clone().keep_cache_small());
     }
     tokio::spawn(app.clone().forget_asleep());
+    tokio::spawn(app.clone().keep_up());
 
     let autoplay = app.clone();
     tokio::spawn(async move {
