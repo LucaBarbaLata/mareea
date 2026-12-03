@@ -46,6 +46,7 @@
           <button id="hero-prev" class="round focusable playing-only" aria-label="Previous"><i class="icon" style="--i:url(hi/prev-solid.svg)"></i></button>
           <button id="hero-next" class="round focusable playing-only" aria-label="Next"><i class="icon" style="--i:url(hi/next-solid.svg)"></i></button>
           <button id="hero-open" class="pill ghost focusable playing-only"><i class="icon" style="--i:url(hi/mic.svg)"></i><span>Lyrics</span></button>
+          <button id="hero-here" class="pill ghost focusable hidden"><i class="icon" style="--i:url(hi/device-tv.svg)"></i><span>Play on this TV</span></button>
         </div>
         <div class="hero-progress playing-only">
           <span id="hero-pos" class="time">0:00</span>
@@ -171,12 +172,14 @@
     <div class="p-jam-text"><div class="p-jam-title">Jam</div><div id="p-jam-sub" class="p-jam-sub"></div></div>
   </div>
   <div id="p-where" class="p-where"><i id="p-where-icon" class="icon" style="--i:url(hi/device-phone.svg)"></i><span id="p-where-name"></span></div>
+  <button id="p-here" class="p-here focusable off"><i class="icon" style="--i:url(hi/device-tv.svg)"></i><span>Play on this TV</span></button>
   <div id="p-nmeta" class="p-nmeta">
     <div id="p-ntitle" class="p-ntitle"></div>
     <div id="p-nartist" class="p-nartist"></div>
   </div>
   <div class="p-tools">
     <button id="p-more" class="tool focusable" aria-label="More"><i class="icon" style="--i:url(hi/more.svg)"></i></button>
+    <button id="p-sleep" class="tool focusable" aria-label="Sleep timer"><i class="icon" style="--i:url(hi/timer.svg)"></i><span id="p-sleep-left"></span></button>
     <button id="p-night-btn" class="tool focusable" aria-label="Night mode"><i id="p-night-icon" class="icon" style="--i:url(hi/moon.svg)"></i></button>
     <button id="p-queue-btn" class="tool focusable" aria-label="Queue"><i class="icon" style="--i:url(hi/queue.svg)"></i></button>
     <button id="p-lyrics-btn" class="tool focusable on" aria-label="Lyrics"><i class="icon" style="--i:url(hi/mic.svg)"></i></button>
@@ -190,11 +193,11 @@
   <div class="offline-text">sonorad is not answering on this TV yet. This screen goes away by itself as soon as it does.</div>
 </div>
 
-<!-- a song's menu: hold OK on a song, or the player's "more" -->
+<!-- a song's menu (hold OK on a song, or the player's "more") and the sleep timer's -->
 <div id="menu" class="menu">
   <div class="menu-panel">
     <div class="menu-head">
-      <div id="m-art" class="m-art"></div>
+      <div id="m-art" class="m-art"><i id="m-icon" class="icon"></i></div>
       <div class="m-meta"><div id="m-title" class="m-title"></div><div id="m-sub" class="m-sub"></div></div>
     </div>
     <div id="m-list" class="m-list"></div>

@@ -393,6 +393,7 @@
     updateDock();
     renderPlayer(changed);
     renderWhere();
+    renderSleep();
     var now = id + ':' + playing();
     if (now !== nowKey) { nowKey = now; markNow(); }
     if (changed && id) loadLyrics(id);
@@ -1575,11 +1576,41 @@
   function renderWhere() {
     var r = playing() ? remote() : null;
     player.el.classList.toggle('remote', !!r);
+    $('hero-here').classList.toggle('hidden', !r);
+    $('p-here').classList.toggle('off', !r);
+    // the button that brought the music here goes away under the focus
+    if (!r && document.activeElement === $('hero-here')) focus($('hero-play'), true);
+    if (!r && document.activeElement === $('p-here')) focus($('p-toggle'), true);
     setText($('q-head'), r ? 'Up next on ' + r.device : 'Up next');
     if (!r) return;
     setText($('p-where-name'), (running() ? 'Playing on ' : 'Paused on ') + r.device);
     setIcon($('p-where-icon'), DEVICE_ICONS[r.kind] || 'device-other');
   }
+
+  function playHere() {
+    var r = remote();
+    if (r) post('here').then(function (s) { if (s) toast('Moving the music here from ' + r.device); });
+  }
+  $('hero-here').addEventListener('click', playHere);
+  $('p-here').addEventListener('click', playHere);
+
+  // ---------- the sleep timer: how long is left, beside its button ----------
+  var sleepAt = 0;       // when it is up; 0 without one
+  function renderSleep() {
+    var s = status && status.sleep;
+    sleepAt = s ? Date.now() + s.left_ms : 0;
+    tickSleep();
+  }
+  function sleepText() {
+    if (!sleepAt) return '';
+    var left = sleepAt - Date.now();
+    return left <= 0 ? 'After this song' : left < 60000 ? '1 min' : Math.round(left / 60000) + ' min';
+  }
+  function tickSleep() {
+    setText($('p-sleep-left'), sleepText());
+    $('p-sleep').classList.toggle('timed', !!sleepAt);
+  }
+  setInterval(tickSleep, 5000);
 
   // ---------- Spotify Jam: the people listening along, shown in the player's corner ----------
   var JAM_FACES = 6;
@@ -2360,9 +2391,7 @@
     $('m-art').style.backgroundImage = cssUrl(sized(t.cover, 'medium'));
     $('m-title').textContent = t.name;
     $('m-sub').textContent = t.artists || '';
-    menu.open = true;
-    $('menu').classList.add('open');
-    if (player.open) { wake(); clearTimeout(player.idleTimer); }
+    showMenu();
     menuMain();
     trackInfo(t.id).then(function (info) {
       if (menu.track !== t) return;
@@ -2370,6 +2399,40 @@
       if (menu.level === 'main') menuMain(true);
     }).catch(function () { /* the menu works without: no artist to go to, like as the player knows it */ });
   }
+
+  function showMenu() {
+    menu.open = true;
+    $('menu').classList.add('open');
+    if (player.open) { wake(); clearTimeout(player.idleTimer); }
+  }
+
+  // The sleep timer's sheet: after so many minutes the song that plays is the last one, and at its
+  // end the music stops and the TV turns off.
+  var SLEEP_MINUTES = [15, 30, 45, 60, 90];
+  function openSleep(from) {
+    menu.track = null;
+    menu.list = null;
+    menu.info = null;
+    menu.from = from;
+    menu.armed = true;
+    $('m-art').className = 'm-art drawn';
+    $('m-art').style.backgroundImage = '';
+    setIcon($('m-icon'), 'timer');
+    $('m-title').textContent = 'Sleep timer';
+    $('m-sub').textContent = sleepAt ? (sleepAt > Date.now() ? 'In ' + sleepText() : sleepText()) : 'The music stops and the TV turns off';
+    showMenu();
+    var rows = SLEEP_MINUTES.map(function (min) {
+      return { icon: 'timer', label: min + ' minutes', run: function () { setSleep('min=' + min, 'After ' + min + ' minutes, once the song ends, the TV turns off'); } };
+    });
+    if (!remote() && running()) rows.push({ icon: 'music', label: 'End of this song', run: function () { setSleep('song=true', 'The TV turns off once this song ends'); } });
+    if (sleepAt) rows.unshift({ icon: 'check', label: 'Turn the timer off', run: function () { setSleep('min=0', 'Sleep timer off'); } });
+    menuRows(rows, 'sleep');
+  }
+  function setSleep(query, text) {
+    closeMenu();
+    post('sleep?' + query).then(function (s) { if (s) toast(text); });
+  }
+  $('p-sleep').addEventListener('click', function () { openSleep($('p-sleep')); });
 
   function closeMenu(keepFocus) {
     if (!menu.open) return;
@@ -2522,8 +2585,9 @@
     e.preventDefault();
     var items = Array.prototype.slice.call(box.querySelectorAll('.m-item, .m-input'));
     var at = items.indexOf(document.activeElement);
-    if (k === KEY.BACK || k === KEY.ESC || (k === KEY.LEFT && menu.level !== 'main')) {
-      if (menu.level === 'new') menuPlaylists(); else if (menu.level !== 'main') menuMain(); else closeMenu();
+    var root = menu.level === 'main' || menu.level === 'sleep';
+    if (k === KEY.BACK || k === KEY.ESC || (k === KEY.LEFT && !root)) {
+      if (menu.level === 'new') menuPlaylists(); else if (!root) menuMain(); else closeMenu();
       return;
     }
     if (k === KEY.ENTER && typing) { if (!e.repeat) createPlaylist(menu.track, document.activeElement.value.trim()); return; }

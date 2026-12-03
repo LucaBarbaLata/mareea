@@ -24,6 +24,9 @@
 //! POST /api/perf      (body: text)     what a bench measured, written to the log
 //! POST /api/lag?ms=   tells every open UI how far behind the decoder the speakers are (lyrics sync)
 //! POST /api/ui?shown=true|false  the TV's Music app came on screen or left it (closed after 30 s away)
+//! POST /api/here          moves what plays on another device to this one
+//! POST /api/sleep?min=    stops the music and turns the TV off after so many minutes, once the song
+//!                     that plays then ends (0: not any more); /api/sleep?song=true  once this one ends
 //! GET  /ws  -> status JSON on connect and on every change, {"toast":".."} to show, or {"perf":{..}} to
 //!              start a bench
 //! The TV's volume and the one Spotify's apps show for it are apart: neither moves the other.
@@ -159,6 +162,14 @@ const SONGS_KEPT: usize = 500;
 /// How long after Spotify says a playlist or the library changed it is read again: an edit of
 /// several songs is said once for each.
 const CHANGE_SETTLE: Duration = Duration::from_secs(1);
+/// How long playback asked for from another device may take to come before that is said to have failed.
+const MOVE_PATIENCE: Duration = Duration::from_secs(8);
+/// How long after the song the sleep timer waits for should have ended it is looked at again.
+const SONG_OVER: Duration = Duration::from_secs(5);
+/// How near its start a song that was further in has to be to have started over.
+const REPEATED: Duration = Duration::from_secs(10);
+/// The longest sleep timer, in minutes.
+const SLEEP_MAX: u64 = 12 * 60;
 /// How many songs of the queue the UI lists.
 const QUEUE_SHOWN: usize = 60;
 /// With how many tracks left after the current one autoplay adds more (`top_up`). Late, so a
@@ -638,12 +649,31 @@ struct Status {
     order: u32,
     /// The Spotify Jam the account is in, host first, for the player's corner.
     jam: Option<Vec<JamMemberDto>>,
+    /// The sleep timer, while one is set.
+    sleep: Option<SleepDto>,
     /// Which change this is: every publish counts one up, from the start time in ms, so a UI can
     /// drop a status older than one it drew (a POST's answer coming in after the socket's news).
     seq: u64,
     /// Set while another of the account's devices (a phone) plays: the rest of the status is then
     /// that device's playback, which the transport endpoints steer.
     remote: Option<RemoteDto>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct SleepDto {
+    /// How long until the timer is up; 0 once it waits for the end of the song.
+    left_ms: u64,
+}
+
+/// The sleep timer (Luca, 2026-12-03): once it is up the song that plays is the last one, and at
+/// its end the music stops and the TV is turned off (`fall_asleep`). Night mode has no part in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sleep {
+    /// Waits for this time.
+    At(Instant),
+    /// Waits for the end of the song, which has been this far in: Soloist repeats a song by itself,
+    /// without saying that it ended.
+    Song(Duration),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -767,6 +797,7 @@ struct Inner {
     claimed: bool,
     /// The volume Spotify's apps show for this device, where it is not the one heard (the TV's own).
     listed_volume: Option<f32>,
+    sleep: Option<Sleep>,
     failures: Failures,
     /// Whether the player has nothing of the current song, as it could not be played: Play loads it.
     unloaded: bool,
@@ -829,6 +860,8 @@ struct App {
     ui_turn: AtomicU64,
     /// Whether the Music app is off the TV's screen, or closed.
     ui_away: AtomicBool,
+    /// Whether the screen saver is what it is off the screen for.
+    ui_covered: AtomicBool,
     /// Counts Spotify Connect starts, so a start tried again gives way to a later one.
     start_turn: AtomicU64,
     /// The playlists Spotify keeps the radios read here as, by the song's id.
@@ -1078,11 +1111,11 @@ impl App {
         true
     }
 
-    /// The name of the device that plays elsewhere, while one is shown.
-    fn remote_name(&self) -> Option<String> {
+    /// The device that plays elsewhere, while one is shown.
+    fn remote_device(&self) -> Option<Device> {
         let inner = self.lock();
         let remote = inner.remote.as_ref().filter(|r| r.track.is_some())?;
-        Some(remote.device.name.clone())
+        Some(remote.device.clone())
     }
 
     /// Marks a play started here: the playback shown from elsewhere goes, and reports of it from
@@ -1271,6 +1304,9 @@ impl App {
     /// Loads the queue's current track at `at`, playing or paused.
     fn load_at(&self, inner: &mut Inner, at: Duration, play: bool) -> Result<()> {
         inner.loads += 1;
+        if let Some(Sleep::Song(furthest)) = &mut inner.sleep {
+            *furthest = Duration::ZERO; // another song, which is the last one now
+        }
         inner.failures = Failures::default();
         inner.unloaded = false;
         let Some(track) = inner.queue.get(inner.index).map(dto) else {
@@ -1343,6 +1379,9 @@ impl App {
             inner.status.state = "paused";
             return self.publish(inner);
         }
+        if matches!(inner.sleep, Some(Sleep::Song(_))) {
+            return self.fall_asleep(inner);
+        }
         let last = inner.index + 1 >= inner.queue.len() && inner.repeat == Repeat::Off;
         if inner.failures.count >= FAILURE_LIMIT || last {
             return self.give_up(inner, &name);
@@ -1383,6 +1422,125 @@ impl App {
             1 => format!("{name} could not be played. Press Play to try again"),
             count => format!("{count} songs in a row could not be played. Press Play to try again"),
         });
+    }
+
+    /// Sets the sleep timer, or takes it back.
+    fn set_sleep(self: &Arc<Self>, sleep: Option<Sleep>) {
+        let mut inner = self.lock();
+        inner.sleep = sleep;
+        log::info!("sleep: {sleep:?}");
+        self.publish(&inner);
+        if sleep.is_some() {
+            tokio::spawn(self.clone().watch_sleep(sleep));
+        }
+    }
+
+    /// Waits for the timer, and then looks after the song it waits for: its end is seen by
+    /// `on_event`, unless it was paused, moved to another device or otherwise never came to it.
+    async fn watch_sleep(self: Arc<Self>, mut watched: Option<Sleep>) {
+        loop {
+            let wait = match watched {
+                Some(Sleep::At(at)) => at.saturating_duration_since(Instant::now()),
+                Some(Sleep::Song(_)) => {
+                    let inner = self.lock();
+                    let left = inner
+                        .status
+                        .duration_ms
+                        .saturating_sub(inner.status.position_ms);
+                    Duration::from_millis(left) + SONG_OVER
+                }
+                None => return,
+            };
+            tokio::time::sleep(wait).await;
+            let mut inner = self.lock();
+            let plays =
+                inner.remote.is_none() && matches!(inner.status.state, "playing" | "loading");
+            match inner.sleep {
+                // another timer, with a watch of its own, or none
+                Some(Sleep::At(at)) if watched != Some(Sleep::At(at)) => return,
+                None => return,
+                Some(Sleep::At(_)) if plays => {
+                    log::info!("sleep: the time is up, this song is the last");
+                    let at = Duration::from_millis(inner.status.position_ms);
+                    inner.sleep = Some(Sleep::Song(at));
+                    self.publish(&inner);
+                }
+                Some(Sleep::At(_)) => return self.fall_asleep(&mut inner),
+                // skipped, or taken back in: the one that plays now is the last
+                Some(Sleep::Song(_)) if plays => {}
+                Some(Sleep::Song(_)) => {
+                    log::info!("sleep: the song it waited for stopped, the timer is off");
+                    inner.sleep = None;
+                    return self.publish(&inner);
+                }
+            }
+            watched = inner.sleep;
+        }
+    }
+
+    /// The sleep timer's end: what plays here stops, at the start of the song after it, and the TV is
+    /// turned off if it is the Music app that is watched. What another device plays goes on.
+    fn fall_asleep(self: &Arc<Self>, inner: &mut Inner) {
+        inner.sleep = None;
+        if inner.remote.is_none() && matches!(inner.status.state, "playing" | "loading") {
+            let stays = inner.repeat == Repeat::One;
+            if !stays {
+                inner.index += 1;
+                inner.queued = inner.queued.saturating_sub(1);
+            }
+            if inner.index >= inner.queue.len() {
+                inner.index = 0;
+                inner.queued = 0;
+            }
+            // Soloist is in the next song already, and a load of it, paused, stops it there
+            if let Err(error) = self.load_at(inner, Duration::ZERO, false) {
+                log::warn!("sleep: cannot hold the next song: {error:#}");
+                self.player.pause();
+            }
+        }
+        self.publish(inner);
+        tokio::spawn(self.clone().turn_off());
+    }
+
+    /// Turns the TV off, as the remote does, unless something else than the Music app is on it.
+    async fn turn_off(self: Arc<Self>) {
+        let front = front_app().await.unwrap_or_default();
+        let ours = front == MUSIC_APP
+            || (front == SCREEN_SAVER_APP
+                && (self.ui_covered.load(Ordering::Acquire)
+                    || !self.ui_away.load(Ordering::Acquire)));
+        if !ours {
+            return log::info!("sleep: the music stopped, the TV stays on ({front} is in front)");
+        }
+        match crate::luna::call(POWER_OFF, r#"{"reason":"remoteKey"}"#).await {
+            Ok(()) => log::info!("sleep: the music stopped, the TV is turned off"),
+            Err(error) => log::warn!("sleep: cannot turn the TV off: {error:#}"),
+        }
+    }
+
+    /// Asks for the playback of the device shown to come here, as picking the TV on it does, and
+    /// says so when it did not.
+    fn move_here(self: &Arc<Self>) -> Result<()> {
+        let (Some(link), Some(from)) = (&self.link, self.remote_device()) else {
+            return Err(anyhow!("Nothing plays on another device"));
+        };
+        // Soloist is the TV on the device list while it is signed in
+        let here = match self.soloist && soloist::signed_in() {
+            true => self.soloist_device(),
+            false => None,
+        };
+        let here = here.unwrap_or_else(|| link.device().to_owned());
+        log::info!("connect: moving playback here from {}", from.name);
+        link.send(Request::Transfer(here));
+        let app = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(MOVE_PATIENCE).await;
+            if app.remote_device().is_some_and(|still| still.id == from.id) {
+                log::warn!("connect: the playback of {} did not come here", from.name);
+                app.toast(&format!("Could not move the music from {}", from.name));
+            }
+        });
+        Ok(())
     }
 
     /// Has every UI on screen say `text` for a moment.
@@ -1918,8 +2076,21 @@ impl App {
                 inner.status.state = "paused";
                 inner.status.position_ms = ms(at);
             }
-            PlaybackEvent::Position { at, .. } | PlaybackEvent::Seeked { at, .. } => {
+            PlaybackEvent::Position { at, .. } => {
                 inner.status.position_ms = ms(at);
+                if let Some(Sleep::Song(furthest)) = inner.sleep {
+                    if at < REPEATED && furthest > at + REPEATED {
+                        log::info!("sleep: the song started over, the last one was it");
+                        return self.fall_asleep(&mut inner);
+                    }
+                    inner.sleep = Some(Sleep::Song(furthest.max(at)));
+                }
+            }
+            PlaybackEvent::Seeked { at, .. } => {
+                inner.status.position_ms = ms(at);
+                if matches!(inner.sleep, Some(Sleep::Song(_))) {
+                    inner.sleep = Some(Sleep::Song(at));
+                }
             }
             PlaybackEvent::Length { duration, .. } => {
                 inner.status.duration_ms = ms(duration);
@@ -1928,6 +2099,9 @@ impl App {
             PlaybackEvent::Ended { .. } if inner.remote.is_some() => {
                 log::info!("serve: the song ended as another device took over, nothing plays here");
                 inner.status.state = "paused";
+            }
+            PlaybackEvent::Ended { .. } if matches!(inner.sleep, Some(Sleep::Song(_))) => {
+                return self.fall_asleep(&mut inner);
             }
             PlaybackEvent::Ended { .. } => {
                 // Soloist repeats a track itself, so one that ends was skipped
@@ -2864,6 +3038,7 @@ impl App {
     fn ui_seen(self: &Arc<Self>, shown: bool) {
         let turn = self.ui_turn.fetch_add(1, Ordering::AcqRel) + 1;
         self.ui_away.store(!shown, Ordering::Release);
+        self.ui_covered.store(false, Ordering::Release);
         if shown {
             log::info!("ui: the Music app is on screen");
             return;
@@ -2871,7 +3046,6 @@ impl App {
         log::info!("ui: the Music app left the screen, closing it in 30 s");
         let app = self.clone();
         tokio::spawn(async move {
-            let mut covered = false;
             let front = loop {
                 tokio::time::sleep(CLOSE_AWAY_AFTER).await;
                 if app.ui_turn.load(Ordering::Acquire) != turn {
@@ -2882,10 +3056,11 @@ impl App {
                     return log::info!("ui: not closing the Music app, it is in front");
                 }
                 if front != SCREEN_SAVER_APP {
+                    app.ui_covered.store(false, Ordering::Release);
                     break front;
                 }
                 // looked at again, as another app can come after the screen saver
-                if !std::mem::replace(&mut covered, true) {
+                if !app.ui_covered.swap(true, Ordering::AcqRel) {
                     log::info!("ui: not closing the Music app, the screen saver is over it");
                 }
             };
@@ -2904,6 +3079,12 @@ impl App {
 fn view(inner: &Inner) -> Status {
     let mut status = inner.status.clone();
     status.next = upcoming(inner).map(dto);
+    status.sleep = inner.sleep.map(|sleep| SleepDto {
+        left_ms: match sleep {
+            Sleep::At(at) => ms(at.saturating_duration_since(Instant::now())),
+            Sleep::Song(_) => 0,
+        },
+    });
     let mut hasher = DefaultHasher::new();
     if let Some(remote) = &inner.remote {
         remote.show(&mut status);
@@ -3090,6 +3271,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             context: None,
             claimed: false,
             listed_volume: tv_volume.is_some().then_some(LISTED_VOLUME),
+            sleep: None,
             failures: Failures::default(),
             unloaded: false,
             loads: 0,
@@ -3116,6 +3298,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         genre_pages: Mutex::new(HashMap::new()),
         ui_turn: AtomicU64::new(0),
         ui_away: AtomicBool::new(true),
+        ui_covered: AtomicBool::new(false),
         start_turn: AtomicU64::new(0),
         radios: Mutex::new(HashMap::new()),
         songs: Mutex::new(HashMap::new()),
@@ -3339,6 +3522,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         .route("/api/volume", post(volume))
         .route("/api/shuffle", post(shuffle))
         .route("/api/repeat", post(repeat))
+        .route("/api/here", post(here))
+        .route("/api/sleep", post(sleep))
         .route("/api/like", post(like))
         .route("/api/queue", get(queue))
         .route("/api/jump", post(jump))
@@ -3451,6 +3636,7 @@ async fn front_app() -> Option<String> {
 }
 
 const FOREGROUND: &str = "luna://com.webos.applicationManager/getForegroundAppInfo";
+const POWER_OFF: &str = "luna://com.webos.service.tvpower/power/powerOff";
 const CLOSE_APP: &str = "luna://com.webos.applicationManager/closeByAppId";
 
 async fn playlists(State(app): AppState) -> ApiResult<Vec<PlaylistDto>> {
@@ -3708,6 +3894,39 @@ async fn repeat(State(app): AppState, Query(query): Query<RepeatQuery>) -> ApiRe
     if !app.steer(Command::Repeat(mode.remote())) {
         app.set_repeat(mode);
     }
+    Ok(Json(app.status()))
+}
+
+async fn here(State(app): AppState) -> ApiResult<Status> {
+    app.move_here()?;
+    Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+struct SleepQuery {
+    /// In how many minutes; 0 takes the timer back.
+    min: Option<u64>,
+    /// Once the song that plays ends.
+    song: Option<bool>,
+}
+
+async fn sleep(State(app): AppState, Query(query): Query<SleepQuery>) -> ApiResult<Status> {
+    let sleep = match (query.song == Some(true), query.min.unwrap_or(0)) {
+        (true, _) => {
+            let inner = app.lock();
+            let plays =
+                inner.remote.is_none() && matches!(inner.status.state, "playing" | "loading");
+            if !plays {
+                return Err(anyhow!("Nothing plays on this TV").into());
+            }
+            Some(Sleep::Song(Duration::from_millis(inner.status.position_ms)))
+        }
+        (false, 0) => None,
+        (false, min) => Some(Sleep::At(
+            Instant::now() + Duration::from_secs(min.min(SLEEP_MAX) * 60),
+        )),
+    };
+    app.set_sleep(sleep);
     Ok(Json(app.status()))
 }
 
@@ -4082,8 +4301,8 @@ struct JumpQuery {
 }
 
 async fn jump(State(app): AppState, Query(query): Query<JumpQuery>) -> ApiResult<Status> {
-    if let Some(name) = app.remote_name() {
-        return Err(anyhow!("Pick songs from the queue on {name}").into());
+    if let Some(device) = app.remote_device() {
+        return Err(anyhow!("Pick songs from the queue on {}", device.name).into());
     }
     app.jump(query.index, query.track.as_deref())?;
     Ok(Json(app.status()))
