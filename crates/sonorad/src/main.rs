@@ -24,10 +24,11 @@ mod tv_volume;
 fn main() -> Result<()> {
     // the ALSA route's pacat end runs before anything else starts (see pipe.rs)
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("pacat") {
-        return pipe::pacat(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("pacat") => pipe::pacat(&args[1..]),
+        Some("unmute") => pipe::unmute(args.get(1).map(String::as_str)),
+        _ => run(args),
     }
-    run(args)
 }
 
 #[tokio::main]

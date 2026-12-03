@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["vendor"]
+exclude = ["vendor", "crates/sonorad/librespot-core"]
 
 [workspace.package]
 version = "0.50.3"
@@ -254,13 +254,18 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = [
 
 [patch.crates-io]
 librespot-audio = { git = "https://github.com/sonorahq/librespot", rev = "c3bbdf7faca8b6e36a9fdc6ba3e8b8923e89b893" }
-librespot-core = { git = "https://github.com/sonorahq/librespot", rev = "c3bbdf7faca8b6e36a9fdc6ba3e8b8923e89b893" }
+librespot-core = { path = "crates/sonorad/librespot-core" }
 librespot-metadata = { git = "https://github.com/sonorahq/librespot", rev = "c3bbdf7faca8b6e36a9fdc6ba3e8b8923e89b893" }
 librespot-oauth = { git = "https://github.com/sonorahq/librespot", rev = "c3bbdf7faca8b6e36a9fdc6ba3e8b8923e89b893" }
 librespot-playback = { git = "https://github.com/sonorahq/librespot", rev = "c3bbdf7faca8b6e36a9fdc6ba3e8b8923e89b893" }
 librespot-protocol = { git = "https://github.com/sonorahq/librespot", rev = "c3bbdf7faca8b6e36a9fdc6ba3e8b8923e89b893" }
 rodio = { git = "https://github.com/RustAudio/rodio", rev = "880aaba54b00aead53651ed1ccbdb672d1375a95" }
 opensubsonic = { git = "https://github.com/sonorahq/opensubsonic-rs", rev = "486fe6bec8eb7464e084c21e251d776d6ee48db0" }
+
+# The other librespot crates take librespot-core from their own repository, which has to be the same
+# copy (why there is one: crates/sonorad/librespot-core/README.md).
+[patch."https://github.com/sonorahq/librespot"]
+librespot-core = { path = "crates/sonorad/librespot-core" }
 
 [workspace.lints.clippy]
 redundant_clone = "warn"

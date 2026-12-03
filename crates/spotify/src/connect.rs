@@ -108,6 +108,10 @@ const BACKOFF_LAST: Duration = Duration::from_secs(60);
 /// waits after failing again and again.
 const START_FIRST: Duration = Duration::from_secs(5);
 const START_LAST: Duration = Duration::from_secs(300);
+/// How long after a failed announcement the device is announced again, doubled for each one that
+/// fails up to `START_LAST`. Until one goes through, Spotify tells it nothing about the account's
+/// other devices.
+const ANNOUNCE_AGAIN: Duration = Duration::from_secs(5);
 
 /// Where a Jam's token goes to make a link that opens in Spotify's apps and on the web.
 pub(super) const INVITE: &str = "https://open.spotify.com/socialsession/";
@@ -276,6 +280,9 @@ struct Worker {
     asked_at: Option<Instant>,
     ack_at: Option<Instant>,
     rename_at: Option<Instant>,
+    /// When an announcement that failed is tried again, and how long the try after that waits.
+    announce_at: Option<Instant>,
+    announce_wait: Duration,
     /// The device that has playback on the account, as the last cluster said.
     active_device: String,
     /// The active device's queue as it last reported it, for an edit sent to it.
@@ -334,6 +341,8 @@ impl Worker {
             asked_at: None,
             ack_at: None,
             rename_at: None,
+            announce_at: None,
+            announce_wait: ANNOUNCE_AGAIN,
             active_device: String::new(),
             edited: Edited::default(),
             remote_queue: None,
@@ -380,6 +389,12 @@ impl Worker {
                 () = acknowledge(self.rename_at) => {
                     self.rename_at = None;
                     if self.enabled && self.connected {
+                        self.announce().await;
+                    }
+                }
+                () = acknowledge(self.announce_at) => {
+                    self.announce_at = None;
+                    if (self.enabled || self.observing) && self.connected {
                         self.announce().await;
                     }
                 }
@@ -805,6 +820,7 @@ impl Worker {
     /// and the device can only be announced once it is known.
     async fn connection_id(&mut self, id: String) {
         self.session.set_connection_id(&id);
+        self.announce_wait = ANNOUNCE_AGAIN;
         if self.connected {
             self.out.send(Event::LibraryChanged).ok();
         }
@@ -819,8 +835,13 @@ impl Worker {
 
     async fn announce(&mut self) {
         let Some(cluster) = self.put(PutStateReason::NEW_DEVICE).await else {
+            let again = Instant::now() + self.announce_wait;
+            self.announce_wait = (self.announce_wait * 2).min(START_LAST);
+            self.announce_at = Some(self.blocked_until.map_or(again, |until| until.max(again)));
             return;
         };
+        self.announce_at = None;
+        self.announce_wait = ANNOUNCE_AGAIN;
         self.active_device = cluster.active_device_id.clone();
         let roster = self.roster(&cluster);
         let elsewhere = match roster.elsewhere.is_some() {

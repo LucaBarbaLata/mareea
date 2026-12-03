@@ -127,6 +127,11 @@ const ARTIST_KNOWN: usize = 30;
 /// Spotify takes a moment to move playback, and a report from before would show the phone's song
 /// again.
 const LOCAL_GRACE: Duration = Duration::from_secs(4);
+/// How often it is checked whether the TV slept, and by how much the wall clock has to be ahead of the
+/// monotonic one, which stands still meanwhile, for that. Longer than what has the dealer connect again
+/// (`SUSPENDED` in librespot-core), which brings what plays now.
+const WAKE_LOOK: Duration = Duration::from_secs(2);
+const ASLEEP: Duration = Duration::from_secs(60);
 /// How long the song another device plays may take to read. The Spotify Connect loop waits on it.
 const REMOTE_READ: Duration = Duration::from_secs(3);
 /// How long after a start sent to Soloist the same start coming back is its refusal.
@@ -632,6 +637,8 @@ struct RemoteDto {
 struct Remote {
     device: Device,
     state: Arc<Snapshot>,
+    /// When it was last reported.
+    heard: SystemTime,
     /// The song playing there and the one after it, as read from Spotify.
     track: Option<Track>,
     next: Option<Track>,
@@ -969,6 +976,7 @@ impl App {
         inner.remote = Some(Remote {
             device: elsewhere.device,
             state: elsewhere.state,
+            heard: SystemTime::now(),
             track,
             next,
             liked,
@@ -1191,6 +1199,32 @@ impl App {
             if !trimmed && since.elapsed() >= patience {
                 trimmed = true;
                 trim(0).await.ok();
+            }
+        }
+    }
+
+    /// Drops the playback shown from another device once the TV wakes up. It is from before the TV
+    /// slept (Luca, 2026-12-03: last night's song stood there as playing on the phone), and what plays now
+    /// comes as soon as Spotify is connected again.
+    async fn forget_asleep(self: Arc<Self>) {
+        loop {
+            let (running, wall) = (Instant::now(), SystemTime::now());
+            tokio::time::sleep(WAKE_LOOK).await;
+            let slept = wall
+                .elapsed()
+                .unwrap_or_default()
+                .saturating_sub(running.elapsed());
+            if slept < ASLEEP {
+                continue;
+            }
+            log::info!("serve: the TV slept for {} min", slept.as_secs() / 60);
+            let mut inner = self.lock();
+            if let Some(old) = inner.remote.take_if(|remote| remote.heard <= wall) {
+                log::info!(
+                    "connect: {} played before that, no longer shown",
+                    old.device.name
+                );
+                self.publish(&inner);
             }
         }
     }
@@ -2911,6 +2945,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
     if app.soloist {
         tokio::spawn(app.clone().keep_cache_small());
     }
+    tokio::spawn(app.clone().forget_asleep());
 
     let autoplay = app.clone();
     tokio::spawn(async move {
