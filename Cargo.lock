@@ -7911,7 +7911,7 @@ dependencies = [
 
 [[package]]
 name = "sonorad"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7923,6 +7923,7 @@ dependencies = [
  "lyric-sources",
  "lyrics",
  "music",
+ "qrcodegen",
  "reqwest 0.13.5",
  "rustls",
  "serde",

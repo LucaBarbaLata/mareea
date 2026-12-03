@@ -140,12 +140,12 @@ async fn artist(provider: &SpotifyProvider, name: Option<&str>) -> Result<()> {
     let found = api.search_artists(name).await?;
     let found = found.first().context("no such artist")?;
     let known = vec![music::Track::default(); 30];
-    let (popular, catalogue, songs) = tokio::join!(
-        api.artist_popular_releases(&found.id),
+    let (facts, catalogue, songs) = tokio::join!(
+        api.artist_facts(&found.id),
         api.artist_catalogue(&found.id, &known),
         api.artist_tracks(&found.id)
     );
-    let (popular, releases, songs) = (popular?, catalogue?.albums, songs?);
+    let (popular, releases, songs) = (facts?.popular, catalogue?.albums, songs?);
     println!("{} ({} releases)", found.name, releases.len());
     let show = |what: &str, albums: &[music::Album]| {
         println!("  {what}:");

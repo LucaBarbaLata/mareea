@@ -91,9 +91,11 @@
     <div id="shelves" class="chips">
       <button class="chip focusable on" data-shelf="library-grid">Playlists</button>
       <button class="chip focusable" data-shelf="albums-grid">Albums</button>
+      <button class="chip focusable" data-shelf="artists-grid">Artists</button>
     </div>
     <div id="library-grid" class="grid"></div>
     <div id="albums-grid" class="grid hidden"></div>
+    <div id="artists-grid" class="grid hidden"></div>
   </section>
 
   <!-- settings: the categories, and the rows of the one picked -->
@@ -117,6 +119,7 @@
           <button id="d-play" class="pill focusable"><i class="icon" style="--i:url(hi/play-solid.svg)"></i><span>Play</span></button>
           <button id="d-shuffle" class="pill ghost focusable"><i class="icon" style="--i:url(hi/shuffle.svg)"></i><span>Shuffle</span></button>
           <button id="d-save" class="pill ghost focusable hidden"><i id="d-save-icon" class="icon" style="--i:url(hi/heart.svg)"></i><span id="d-save-label">Save</span></button>
+          <button id="d-radio" class="pill ghost focusable hidden"><i class="icon" style="--i:url(hi/radio.svg)"></i><span>Radio</span></button>
         </div>
       </div>
     </div>
@@ -193,6 +196,7 @@
   <div class="p-tools">
     <button id="p-more" class="tool focusable" aria-label="More"><i class="icon" style="--i:url(hi/more.svg)"></i></button>
     <button id="p-sleep" class="tool focusable" aria-label="Sleep timer"><i class="icon" style="--i:url(hi/timer.svg)"></i><span id="p-sleep-left"></span></button>
+    <button id="p-jam-btn" class="tool focusable" aria-label="Jam"><i class="icon" style="--i:url(hi/jam.svg)"></i></button>
     <button id="p-night-btn" class="tool focusable" aria-label="Night mode"><i id="p-night-icon" class="icon" style="--i:url(hi/moon.svg)"></i></button>
     <button id="p-queue-btn" class="tool focusable" aria-label="Queue"><i class="icon" style="--i:url(hi/queue.svg)"></i></button>
     <button id="p-lyrics-btn" class="tool focusable on" aria-label="Lyrics"><i class="icon" style="--i:url(hi/mic.svg)"></i></button>
@@ -206,7 +210,7 @@
   <div class="offline-text">sonorad is not answering on this TV yet. This screen goes away by itself as soon as it does.</div>
 </div>
 
-<!-- a song's menu (hold OK on a song, or the player's "more") and the sleep timer's -->
+<!-- a song's menu (hold OK on a song, or the player's "more"), the sleep timer's and the Jam's -->
 <div id="menu" class="menu">
   <div class="menu-panel">
     <div class="menu-head">

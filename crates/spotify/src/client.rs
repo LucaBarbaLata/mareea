@@ -7,9 +7,9 @@ use librespot_core::Session;
 use librespot_protocol::playlist4_external::SelectedListContent as RootList;
 use music::connect::Connect;
 use music::{
-    Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, CoverSize, Genre,
-    GenreDetail, GenreItem, GenreSection, HomeFeed, Playlist, PlaylistDetail, RadioSeed,
-    SUGGESTIONS, SavedArtist, Track, UserDetail, UserProfile,
+    Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistFacts, ArtistProfile,
+    CoverSize, Genre, GenreDetail, GenreItem, GenreSection, HomeFeed, Playlist, PlaylistDetail,
+    RadioSeed, SUGGESTIONS, SavedArtist, Track, UserDetail, UserProfile,
 };
 use music::{MediaKind, MusicApi, escape};
 use protobuf::Message as _;
@@ -79,8 +79,8 @@ impl MusicApi for LibrespotClient {
         artists::catalogue(&self.session, artist_id, known.to_vec()).await
     }
 
-    async fn artist_popular_releases(&self, artist_id: &str) -> Result<Vec<Album>> {
-        Ok(pathfinder::artist(&self.session, artist_id).await?.popular)
+    async fn artist_facts(&self, artist_id: &str) -> Result<ArtistFacts> {
+        artists::facts(&self.session, artist_id).await
     }
 
     async fn artist_tracks(&self, artist_id: &str) -> Result<Vec<Track>> {
@@ -190,10 +190,8 @@ impl MusicApi for LibrespotClient {
         Ok((radio::track_radio(&self.session, track_id).await?, None))
     }
 
-    async fn track_radio_playlist(&self, track_id: &str) -> Result<Option<String>> {
-        radio::track_radio_playlist(&self.session, track_id)
-            .await
-            .map(Some)
+    async fn radio_playlist(&self, seed: Option<RadioSeed>, id: &str) -> Result<Option<String>> {
+        radio::playlist(&self.session, seed, id).await.map(Some)
     }
 
     async fn collection_radio(

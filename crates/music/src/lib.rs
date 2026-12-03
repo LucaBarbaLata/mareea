@@ -29,12 +29,12 @@ use async_trait::async_trait;
 use jiff::fmt::temporal::DateTimeParser;
 
 pub use models::{
-    Album, AlbumCatalogue, AlbumDetail, Arrival, Artist, ArtistCatalogue, ArtistProfile, ArtistRef,
-    Contributor, CoverSize, Credit, Found, Genre, GenreDetail, GenreItem, GenreSection, HomeFeed,
-    ImportedPlaylist, Lyrics, LyricsHit, LyricsLane, LyricsLine, LyricsQuery, LyricsWord,
-    PinOutcome, PinTarget, PinTargetKind, Playlist, PlaylistDetail, ReleaseType, RomanizedText,
-    SavedArtist, ScanReport, Track, TrackKey, TrackTags, UserDetail, UserProfile, Voice,
-    WritingSystem,
+    Album, AlbumCatalogue, AlbumDetail, Arrival, Artist, ArtistCatalogue, ArtistFacts,
+    ArtistProfile, ArtistRef, Contributor, CoverSize, Credit, Found, Genre, GenreDetail, GenreItem,
+    GenreSection, HomeFeed, ImportedPlaylist, Lyrics, LyricsHit, LyricsLane, LyricsLine,
+    LyricsQuery, LyricsWord, PinOutcome, PinTarget, PinTargetKind, Playlist, PlaylistDetail,
+    ReleaseType, RomanizedText, SavedArtist, ScanReport, Track, TrackKey, TrackTags, UserDetail,
+    UserProfile, Voice, WritingSystem,
 };
 pub use redact::redact;
 pub use smart::{
@@ -149,10 +149,10 @@ pub trait MusicApi: Send + Sync {
         Ok(ArtistCatalogue::default())
     }
 
-    /// The releases the provider itself lists as the artist's popular ones, the most popular first.
-    /// Empty for one that keeps no such list.
-    async fn artist_popular_releases(&self, _artist_id: &str) -> Result<Vec<Album>> {
-        Ok(Vec::new())
+    /// The artist's popular releases, listeners and biography, as far as the provider has them, in
+    /// one request. `artist` has more and takes longer.
+    async fn artist_facts(&self, _artist_id: &str) -> Result<ArtistFacts> {
+        Ok(ArtistFacts::default())
     }
 
     /// The artist's songs for playback, with popular tracks first when available.
@@ -405,9 +405,10 @@ pub trait MusicApi: Send + Sync {
         from: Option<&str>,
     ) -> Result<(Vec<Track>, Option<String>)>;
 
-    /// The playlist the provider keeps the station seeded by `track_id` as, for one that does.
-    /// Played from it, the station shows on the account's other devices.
-    async fn track_radio_playlist(&self, _track_id: &str) -> Result<Option<String>> {
+    /// The playlist the provider keeps the radio of the track `id` as, or that of the `seed`
+    /// collection `id`, for one that does. Played from it, the radio shows on the account's other
+    /// devices.
+    async fn radio_playlist(&self, _seed: Option<RadioSeed>, _id: &str) -> Result<Option<String>> {
         Ok(None)
     }
 

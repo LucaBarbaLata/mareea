@@ -414,6 +414,7 @@
     if (!playing() && player.open) closePlayer();
     renderJam(s.jam);
     jamNotes(s.jam);
+    if (menu.open && menu.level === 'jam') drawJam(true);
     tryShowPlayer();
     tick();
   }
@@ -845,7 +846,8 @@
   // sonorad read a list again and it changed: forget it, and draw it again if its page is up,
   // keeping the scroll and, when its element is still there, the focus
   function listChanged(path) {
-    if (path === 'playlists' || path === 'albums') { loadShelf(path === 'albums' ? 'albums-grid' : 'library-grid', true); return; }
+    var shelf = { playlists: 'library-grid', albums: 'albums-grid', artists: 'artists-grid' }[path];
+    if (shelf) { loadShelf(shelf, true); return; }
     delete lists[path];
     if (path === 'liked') infos = {};
     if (view !== 'detail' || !detail.item || listPath(detail.item) !== path) return;
@@ -915,7 +917,7 @@
     art.innerHTML = '';
     if (item.kind === 'liked') { art.style.backgroundImage = ''; art.appendChild(icon('heart-solid')); }
     else art.style.backgroundImage = cssUrl(sized(item.cover, 'large'));
-    $('d-kind').textContent = KIND[item.kind] || '';
+    $('d-kind').textContent = item.kind === 'radio' && item.id.indexOf(':') > 0 ? 'Radio' : KIND[item.kind] || '';
     $('d-title').textContent = item.name;
     $('d-sub').textContent = item.kind === 'artist' ? '' : item.by !== undefined ? item.by : item.subtitle || '';
     var box = $('d-list');
@@ -988,7 +990,7 @@
     box.className = 'artist-page';
     detail.tracks = page.top;
     detail.count = page.count;
-    $('d-sub').textContent = songs(page.count);
+    $('d-sub').textContent = songs(page.count) + (page.listeners ? ', ' + people(page.listeners) + ' monthly listeners' : '');
     if (!page.top.length && !page.albums.length) { box.appendChild(h('div', { class: 'empty', text: 'Nothing playable here.' })); return 0; }
     if (page.top.length) {
       box.appendChild(h('div', { class: 'results-title', text: 'Popular' }));
@@ -1007,7 +1009,19 @@
       });
       box.appendChild(grid);
     }
+    if (page.bio) {
+      box.appendChild(h('div', { class: 'results-title', text: 'About' }));
+      var bio = h('button', { class: 'bio focusable' }, [h('span', { text: page.bio })]);
+      bio.addEventListener('click', function () { bio.classList.toggle('open'); focus(bio); });
+      box.appendChild(bio);
+    }
     return page.count;
+  }
+
+  // 1234567 as "1.2 million", 45678 as "45,678".
+  function people(n) {
+    if (n >= 1e6) return (n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace('.0', '') + ' million';
+    return String(n).replace(/\B(?=(\d{3})+$)/g, ',');
   }
 
   // What names a focused element across a redraw of its page, for the Back stack.
@@ -1251,12 +1265,13 @@
     });
   }
 
-  // ---------- library: playlists and saved albums, a shelf each ----------
-  // Both are read once in the background after Home (so the tab opens at once) and again when sonorad
+  // ---------- library: playlists, saved albums and followed artists, a shelf each ----------
+  // They are read once in the background after Home (so the tab opens at once) and again when sonorad
   // says they changed; ghosts stand in while the first read is out.
   var LIKED = { kind: 'liked', id: '', name: 'Liked Songs', subtitle: 'Playlist', cover: null };
   var ownLists = {};      // the playlists of the listener's that take songs, by id -> name
   var savedAlbums = {};   // the saved albums, by id
+  var followed = {};      // the followed artists, by id
   var shelves = {
     'library-grid': {
       path: 'playlists', name: 'Playlists', loaded: false, ask: null, lead: [LIKED],
@@ -1276,6 +1291,13 @@
           savedAlbums[a.id] = true;
           return { kind: 'album', id: a.id, name: a.name, subtitle: a.artists, cover: a.cover };
         });
+      }
+    },
+    'artists-grid': {
+      path: 'artists', name: 'Artists', loaded: false, ask: null, lead: [], none: 'You follow no artists yet. Open one and press Follow.',
+      items: function (artists) {
+        followed = {};
+        return artists.map(function (a) { followed[a.id] = true; return artistItem(a); });
       }
     }
   };
@@ -1329,21 +1351,32 @@
     });
   });
 
-  // An album's page: into the Library's albums or out of them.
+  // An album's page: into the Library's albums or out of them. An artist's: followed or not. Both, and a
+  // playlist's, have a radio.
   function drawSave() {
-    var item = detail.item, album = !!item && item.kind === 'album', saved = album && !!savedAlbums[item.id];
-    $('d-save').classList.toggle('hidden', !album);
-    setText($('d-save-label'), saved ? 'Saved' : 'Save');
-    setIcon($('d-save-icon'), saved ? 'heart-solid' : 'heart');
+    var kind = detail.item ? detail.item.kind : '', id = detail.item && detail.item.id;
+    var saved = kind === 'album' ? !!savedAlbums[id] : !!followed[id];
+    $('d-save').classList.toggle('hidden', kind !== 'album' && kind !== 'artist');
+    setText($('d-save-label'), kind === 'artist' ? (saved ? 'Following' : 'Follow') : saved ? 'Saved' : 'Save');
+    setIcon($('d-save-icon'), kind === 'artist' ? (saved ? 'following' : 'follow') : saved ? 'heart-solid' : 'heart');
+    $('d-radio').classList.toggle('hidden', !RADIO_OF[kind]);
   }
 
+  var RADIO_OF = { album: 'Songs like this album', playlist: 'Songs like this playlist', artist: 'With similar artists' };
+  $('d-radio').addEventListener('click', function () {
+    var item = detail.item;
+    openItem({ kind: 'radio', id: item.kind + ':' + item.id, name: item.name + ' Radio', by: RADIO_OF[item.kind], cover: item.cover });
+  });
+
   $('d-save').addEventListener('click', function () {
-    var item = detail.item, save = !savedAlbums[item.id];
-    post('album/save?id=' + encodeURIComponent(item.id) + '&saved=' + save).then(function (s) {
+    var item = detail.item, artist = item.kind === 'artist', kept = artist ? followed : savedAlbums, save = !kept[item.id];
+    post((artist ? 'artist/follow' : 'album/save') + '?id=' + encodeURIComponent(item.id) + '&saved=' + save).then(function (s) {
       if (!s) return;
-      if (save) savedAlbums[item.id] = true; else delete savedAlbums[item.id];
+      kept = artist ? followed : savedAlbums;   // the shelf may have been read again meanwhile
+      if (save) kept[item.id] = true; else delete kept[item.id];
       drawSave();
-      toast(save ? 'Saved to your albums' : 'Removed from your albums');
+      if (artist) toast(save ? 'Following ' + item.name : 'No longer following ' + item.name);
+      else toast(save ? 'Saved to your albums' : 'Removed from your albums');
     });
   });
 
@@ -1637,18 +1670,21 @@
     if (!members || !members.length) { jamFaces = 0; return; }
     var faces = $('p-jam-faces');
     faces.innerHTML = '';
-    members.slice(0, JAM_FACES).forEach(function (m, i) {
-      var face = h('div', { class: 'p-face' });
-      if (m.image) face.style.backgroundImage = cssUrl(m.image);
-      else { face.textContent = (m.name || '?').charAt(0).toUpperCase(); face.style.backgroundColor = JAM_TINTS[i % JAM_TINTS.length]; }
-      faces.appendChild(face);
-    });
+    members.slice(0, JAM_FACES).forEach(function (m, i) { faces.appendChild(face(m, i)); });
     if (members.length > JAM_FACES) faces.appendChild(h('div', { class: 'p-face more', text: '+' + (members.length - JAM_FACES) }));
     var names = members.map(function (m) { return m.you ? 'You' : m.name.split(' ')[0]; });
     // faces that were not there before pop in
     each(faces.children, function (face, i) { if (i >= jamFaces) face.classList.add('pop'); });
     jamFaces = members.length;
     $('p-jam-sub').textContent = names.length <= 3 ? names.join(', ') : names.slice(0, 2).join(', ') + ' and ' + (names.length - 2) + ' others';
+  }
+
+  // Someone's picture, or their initial on the `i`th tint.
+  function face(m, i) {
+    var el = h('div', { class: 'p-face' });
+    if (m.image) el.style.backgroundImage = cssUrl(m.image);
+    else { el.textContent = (m.name || '?').charAt(0).toUpperCase(); el.style.backgroundColor = JAM_TINTS[i % JAM_TINTS.length]; }
+    return el;
   }
 
   // Someone joined or left: one card at a time, 4.5 s each. The first list seen (start, reconnect)
@@ -1671,6 +1707,7 @@
   }
 
   function nextJamNote() {
+    if (menu.open && menu.level === 'jam') jamQueue = [];   // the sheet lists them, and lies under the card
     if (jamTimer || !jamQueue.length) return;
     var note = jamQueue.shift();
     var face = $('jn-face');
@@ -1990,7 +2027,7 @@
 
   // ---------- lyrics ----------
   var lyricsCache = {};
-  var lyr = { id: null, lines: [], els: [], cur: -2, synced: false };
+  var lyr = { id: null, lines: [], els: [], cur: -2, mid: -2, aimed: false, synced: false };
 
   // A sheet is kept only once every source had its say: with one that did not answer, or sonorad not
   // answering, the song is asked about again while it plays, and the next time it comes up.
@@ -2111,7 +2148,7 @@
         el.classList.toggle('far', d < -1 || d > 2);
         if (TV) { var o = aim.on ? (j === mid ? '1' : Math.abs(j - mid) <= 5 ? '.5' : '.1') : fade(d); if (el.__o !== o) { el.__o = o; el.style.opacity = o; } }
       });
-      var anchor = cur < 0 ? lyr.els[0] : lyr.els[cur];
+      var anchor = mid < 0 ? lyr.els[0] : lyr.els[mid];
       if (anchor) box.style.transform = 'translateY(' + (440 - anchor.offsetTop) + 'px)';
     }
     var el = lyr.els[cur];
@@ -2221,7 +2258,7 @@
     if (!el) return;
     el.focus({ preventScroll: true });
     var behavior = instant ? 'auto' : 'smooth';
-    if (el.classList.contains('card') || el.classList.contains('trk') || el.classList.contains('set-row')) {
+    if (el.classList.contains('card') || el.classList.contains('trk') || el.classList.contains('set-row') || el.classList.contains('bio')) {
       el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: behavior });
       if (el.__more) el.__more();
     } else if (el.closest('#hero') || el.closest('.d-head') || el.closest('.search-box') || el.closest('.chips') || el.closest('.set-cats') || el.closest('#top')) {
@@ -2419,7 +2456,8 @@
   document.addEventListener('mousemove', function () { if (player.open) wake(); });
   document.addEventListener('mouseover', function (e) {
     var el = e.target.closest ? e.target.closest('.focusable') : null;
-    if (el && el !== document.activeElement && usable(el) && el.tagName !== 'INPUT') el.focus({ preventScroll: true });
+    // not the lyrics: they would stop and turn to the line picked just as the pointer reaches for one
+    if (el && el !== document.activeElement && usable(el) && el.tagName !== 'INPUT' && el.id !== 'p-lyrics') el.focus({ preventScroll: true });
   });
 
   // ---------- a song's menu: hold OK (or the pointer's button) on a song, or the player's "more" ----------
@@ -2523,6 +2561,66 @@
   }
   $('p-sleep').addEventListener('click', function () { openSleep($('p-sleep')); });
 
+  // The Jam's sheet: starting one, the code that invites to it with who is in it, and ending it.
+  var jamAsk = null;       // runs while a Jam asked for has not come
+  function openJam(from) {
+    menu.track = null;
+    menu.list = null;
+    menu.info = null;
+    menu.from = from;
+    menu.armed = true;
+    $('m-art').className = 'm-art drawn';
+    $('m-art').style.backgroundImage = '';
+    setIcon($('m-icon'), 'jam');
+    $('m-title').textContent = 'Jam';
+    showMenu();
+    drawJam();
+  }
+
+  var jamDrawn = null;
+  function jamState() {
+    var s = status || {}, others = (s.jam || []).filter(function (m) { return !m.you; });
+    return { link: s.jam_link || null, people: s.jam || [], others: others, inside: !!s.jam_link || others.length > 0 };
+  }
+  function drawJam(changed) {
+    var jam = jamState(), rows = [], key = JSON.stringify([jam.link, jam.people, !!jamAsk]);
+    if (changed && key === jamDrawn) return;
+    jamDrawn = key;
+    if (jam.link) { clearTimeout(jamAsk); jamAsk = null; }
+    $('m-sub').textContent = !jam.inside ? 'Listen together' : !jam.others.length ? 'Nobody has joined yet' : jam.others.length === 1 ? 'You and ' + jam.others[0].name : 'You and ' + jam.others.length + ' others';
+    if (jam.link) {
+      rows.push({ qr: '/api/jam/qr?of=' + encodeURIComponent(jam.link) });
+      rows.push({ note: 'Scan it with a phone to join', center: true });
+    } else if (!jam.inside) {
+      rows.push({ note: 'Friends scan a code with their phone, hear what plays here and add songs to it.' });
+      rows.push(jamAsk ? { note: 'Starting\u2026' } : { key: 'start', icon: 'jam', label: 'Start a Jam', run: startJam });
+    }
+    if (jam.inside) {
+      jam.others.slice(0, 4).forEach(function (m, i) { rows.push({ person: m, at: i + 1 }); });
+      if (jam.others.length > 4) rows.push({ note: 'and ' + (jam.others.length - 4) + ' more' });
+      // the focus waits here, not on what ends it for everyone
+      rows.push({ key: 'done', icon: 'check', label: 'Done', run: function () { closeMenu(); } });
+      rows.push({ key: 'end', icon: 'playlist-remove', label: jam.link ? 'End the Jam' : 'Leave the Jam', run: function () {
+        closeMenu();
+        post('jam/end').then(function (s) { if (s) toast(jam.link ? 'The Jam has ended' : 'You left the Jam'); });
+      } });
+    }
+    menuRows(rows, 'jam', changed);
+  }
+
+  function startJam() {
+    post('jam/start').then(function (s) {
+      if (!s) return;
+      clearTimeout(jamAsk);
+      jamAsk = setTimeout(function () {
+        jamAsk = null;
+        if (menu.open && menu.level === 'jam') drawJam(true);
+      }, 10000);
+      if (menu.open && menu.level === 'jam') drawJam(true);
+    });
+  }
+  $('p-jam-btn').addEventListener('click', function () { openJam($('p-jam-btn')); });
+
   function closeMenu(keepFocus) {
     if (!menu.open) return;
     menu.open = false;
@@ -2540,7 +2638,9 @@
     $('menu').classList.toggle('typing', level === 'new');
     box.innerHTML = '';
     rows.forEach(function (r) {
-      if (r.note) { box.appendChild(h('div', { class: 'm-note', text: r.note })); return; }
+      if (r.note) { box.appendChild(h('div', { class: 'm-note' + (r.center ? ' center' : ''), text: r.note })); return; }
+      if (r.qr) { box.appendChild(h('div', { class: 'm-qr', style: 'background-image:' + cssUrl(r.qr) })); return; }
+      if (r.person) { box.appendChild(h('div', { class: 'm-person' }, [face(r.person, r.at), h('span', { text: r.person.name }), r.person.host ? h('i', { text: 'Host' }) : null])); return; }
       if (r.input !== undefined) {
         var field = h('input', { class: 'm-input focusable', type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-label': r.label });
         field.value = r.input;
@@ -2674,7 +2774,7 @@
     e.preventDefault();
     var items = Array.prototype.slice.call(box.querySelectorAll('.m-item, .m-input'));
     var at = items.indexOf(document.activeElement);
-    var root = menu.level === 'main' || menu.level === 'sleep';
+    var root = menu.level === 'main' || menu.level === 'sleep' || menu.level === 'jam';
     if (k === KEY.BACK || k === KEY.ESC || (k === KEY.LEFT && !root)) {
       if (menu.level === 'new') menuPlaylists(); else if (!root) menuMain(); else closeMenu();
       return;

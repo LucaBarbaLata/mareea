@@ -412,6 +412,17 @@ impl Arrival {
     }
 }
 
+/// What a provider says of an artist besides songs and releases.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArtistFacts {
+    /// The releases the provider itself lists as the artist's popular ones, the most popular first.
+    /// Empty for one that keeps no such list.
+    pub popular: Vec<Album>,
+    pub monthly_listeners: Option<u64>,
+    /// Plain text.
+    pub biography: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ArtistProfile {
     pub name: String,

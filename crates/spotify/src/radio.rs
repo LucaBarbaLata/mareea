@@ -27,17 +27,22 @@ pub async fn track_radio(session: &Session, track_id: &str) -> Result<Vec<Track>
 /// The radio of a whole album, playlist or artist. Spotify builds it through the same endpoint
 /// as a track's, seeded by the collection's uri.
 pub async fn collection_radio(session: &Session, seed: RadioSeed, id: &str) -> Result<Vec<Track>> {
-    let kind = match seed {
-        RadioSeed::Album => "album",
-        RadioSeed::Playlist => "playlist",
-        RadioSeed::Artist => "artist",
-    };
-    seeded(session, &format!("spotify:{kind}:{id}")).await
+    seeded(session, &seed_uri(Some(seed), id)).await
 }
 
-/// The id of the playlist Spotify builds a track's radio as.
-pub async fn track_radio_playlist(session: &Session, track_id: &str) -> Result<String> {
-    playlist_of(session, &format!("{TRACK_PREFIX}{track_id}")).await
+/// The id of the playlist Spotify builds the radio of a track, or of a `seed` collection, as.
+pub async fn playlist(session: &Session, seed: Option<RadioSeed>, id: &str) -> Result<String> {
+    playlist_of(session, &seed_uri(seed, id)).await
+}
+
+fn seed_uri(seed: Option<RadioSeed>, id: &str) -> String {
+    let kind = match seed {
+        None => return format!("{TRACK_PREFIX}{id}"),
+        Some(RadioSeed::Album) => "album",
+        Some(RadioSeed::Playlist) => "playlist",
+        Some(RadioSeed::Artist) => "artist",
+    };
+    format!("spotify:{kind}:{id}")
 }
 
 /// The tracks of the radio playlist Spotify builds from the item at `uri`.

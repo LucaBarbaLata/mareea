@@ -6,7 +6,8 @@ use librespot_protocol::extended_metadata::{BatchedEntityRequest, EntityRequest,
 use librespot_protocol::extension_kind::ExtensionKind;
 use librespot_protocol::metadata::{Artist as ArtistMessage, Image};
 use music::{
-    Album, Artist, ArtistCatalogue, ArtistProfile, ReleaseType, SavedArtist, Track, escape,
+    Album, Artist, ArtistCatalogue, ArtistFacts, ArtistProfile, ReleaseType, SavedArtist, Track,
+    escape,
 };
 use protobuf::{EnumOrUnknown, Message as _};
 
@@ -31,6 +32,17 @@ pub async fn artist(session: &Session, artist_id: &str) -> Result<Artist> {
     }
 
     legacy_artist(session, artist_id).await
+}
+
+/// What the overview says of the artist besides the tracks and the discography, without reading
+/// either.
+pub async fn facts(session: &Session, artist_id: &str) -> Result<ArtistFacts> {
+    let overview = pathfinder::artist(session, artist_id).await?;
+    Ok(ArtistFacts {
+        popular: overview.popular,
+        monthly_listeners: overview.monthly_listeners,
+        biography: readable(overview.biography),
+    })
 }
 
 /// The whole discography and the popular tracks mined from it, which the page fills in once
@@ -110,10 +122,7 @@ async fn overview_artist(session: &Session, overview: pathfinder::Overview) -> R
         name: overview.name,
         cover_large: overview.cover_large,
         banner: overview.banner,
-        biography: overview
-            .biography
-            .map(|biography| plain_text(&biography))
-            .filter(|biography| !biography.is_empty()),
+        biography: readable(overview.biography),
         monthly_listeners: overview.monthly_listeners,
         followers: None,
         top_tracks,
@@ -368,6 +377,13 @@ fn profile_from(artist: &ArtistMessage) -> ArtistProfile {
                 .filter(|text| !text.is_empty())
         }),
     }
+}
+
+/// A biography without its markup, if any of it is left.
+fn readable(biography: Option<String>) -> Option<String> {
+    biography
+        .map(|biography| plain_text(&biography))
+        .filter(|biography| !biography.is_empty())
 }
 
 fn plain_text(html: &str) -> String {

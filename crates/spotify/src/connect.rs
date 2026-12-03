@@ -202,6 +202,10 @@ fn subscribe(session: &Session) -> Result<Subscriptions, Error> {
                 _ => Ok(Incoming::Changes(Vec::new())),
             }
         })?,
+        // the artists the account follows, a set of their own
+        dealer.listen_for("hm://collection/artist/", |_| {
+            Ok(Incoming::Changes(vec![Event::LibraryChanged]))
+        })?,
         dealer.listen_for(JAM_TOPIC, |message| Ok(Incoming::Jam(message)))?,
         dealer.listen_for("hm://playlist/v2/playlist/", |message| {
             let change: PlaylistModificationInfo = Message::from_raw(message)?;
@@ -530,16 +534,24 @@ impl Worker {
     }
 
     /// Starts a group session with this device as the one playing, or finds the one that runs.
-    /// The link to invite others with comes back in the `Event::Jam`.
+    /// While it only watches, the one that plays is the account's active device. The link to
+    /// invite others with comes back in the `Event::Jam`.
     async fn start_jam(&mut self) {
-        if !self.enabled || !self.connected {
-            return log::warn!("connect: cannot start a jam while not listed as a device");
+        let device = match (
+            self.enabled,
+            self.observing && !self.active_device.is_empty(),
+        ) {
+            (true, _) => self.session.device_id(),
+            (false, true) => &self.active_device,
+            (false, false) => "",
+        };
+        if device.is_empty() || !self.connected {
+            log::warn!("connect: cannot start a jam without a device that plays");
+            self.out.send(Event::JamFailed).ok();
+            return;
         }
         // activate is what the desktop app asks for, and what has the session show in the others
-        let endpoint = format!(
-            "{JAM_START}?activate=true&local_device_id={}&type=REMOTE",
-            self.session.device_id()
-        );
+        let endpoint = format!("{JAM_START}?activate=true&local_device_id={device}&type=REMOTE");
         match jam_read(&self.session, &Method::GET, &endpoint).await {
             Ok(Some(read)) => {
                 log::info!("connect: started a jam, link {}", read.jam.link.is_some());
