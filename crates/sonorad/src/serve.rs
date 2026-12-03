@@ -2936,6 +2936,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
                 while let Some(event) = events.recv().await {
                     remote.on_connect(event).await;
                 }
+                start_over("Spotify Connect stopped");
             });
         }
     }
@@ -2955,7 +2956,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         while let Some(event) = events.next().await {
             pump.on_event(event);
         }
-        log::warn!("serve: the playback engine stopped");
+        start_over("the playback engine stopped");
     });
 
     // The home feed first (what a starting UI asks for), then Liked Songs, to show the heart
@@ -3059,6 +3060,13 @@ pub async fn run(session: ProviderSession) -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+/// Ends sonorad, which is started again in 3 s (`tv/61-sonorad`): going on without the engine or
+/// Spotify Connect, it would answer and hear nothing.
+fn start_over(why: &str) -> ! {
+    log::error!("serve: {why}, starting over");
+    std::process::exit(1);
 }
 
 // ---------- handlers ----------
