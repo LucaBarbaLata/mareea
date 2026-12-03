@@ -597,6 +597,8 @@ impl Worker {
             Ok(_) => {
                 self.tell_jam(None);
             }
+            // gone already, as one ended a moment after it started can be
+            Err(error) if error.kind == ErrorKind::NotFound => self.tell_jam(None),
             Err(error) => {
                 log::warn!("connect: cannot leave the jam: {error}");
                 self.leave_failed().await;

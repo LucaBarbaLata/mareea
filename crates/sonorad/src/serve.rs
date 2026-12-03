@@ -172,6 +172,8 @@ const SONGS_KEPT: usize = 500;
 const CHANGE_SETTLE: Duration = Duration::from_secs(1);
 /// How long playback asked for from another device may take to come before that is said to have failed.
 const MOVE_PATIENCE: Duration = Duration::from_secs(8);
+/// How long after a Jam is started here the end of the one before may still be told.
+const JAM_OVERLAP: Duration = Duration::from_secs(4);
 /// How long after the song the sleep timer waits for should have ended it is looked at again.
 const SONG_OVER: Duration = Duration::from_secs(5);
 /// How near its start a song that was further in has to be to have started over.
@@ -805,6 +807,16 @@ struct Failures {
     first: Option<String>,
 }
 
+/// The session Spotify has the account in. It opens one with nobody but the host by itself, and
+/// another the moment one is ended (2026-12-03), so it only counts as a Jam once somebody else is in
+/// it or it was started here.
+#[derive(Default)]
+struct JamSeen {
+    link: Option<String>,
+    /// When it was started here, until it ends.
+    started: Option<Instant>,
+}
+
 struct Inner {
     /// The queue in play order.
     queue: Vec<Track>,
@@ -837,6 +849,7 @@ struct Inner {
     /// The volume Spotify's apps show for this device, where it is not the one heard (the TV's own).
     listed_volume: Option<f32>,
     sleep: Option<Sleep>,
+    jam: JamSeen,
     failures: Failures,
     /// Whether the player has nothing of the current song, as it could not be played: Play loads it.
     unloaded: bool,
@@ -2767,8 +2780,24 @@ impl App {
                     members.as_ref().map_or(0, Vec::len)
                 );
                 let mut inner = self.lock();
+                // the end of the one before can come in just after the start of the next
+                let ended = jam.is_none()
+                    && inner
+                        .jam
+                        .started
+                        .is_some_and(|at| at.elapsed() > JAM_OVERLAP);
+                if ended {
+                    inner.jam.started = None;
+                }
+                inner.jam.link = jam.and_then(|jam| jam.link);
                 inner.status.jam = members;
-                inner.status.jam_link = jam.and_then(|jam| jam.link);
+                show_jam_link(&mut inner);
+                self.publish(&inner);
+            }
+            Event::JamFailed => {
+                let mut inner = self.lock();
+                inner.jam.started = None;
+                show_jam_link(&mut inner);
                 self.publish(&inner);
             }
             Event::JamFailed => self.toast("Could not start a Jam"),
@@ -3452,6 +3481,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             claimed: false,
             listed_volume: tv_volume.is_some().then_some(LISTED_VOLUME),
             sleep: None,
+            jam: JamSeen::default(),
             failures: Failures::default(),
             unloaded: false,
             loads: 0,
@@ -4129,15 +4159,24 @@ async fn jam_start(State(app): AppState) -> ApiResult<Status> {
         .link
         .as_ref()
         .ok_or_else(|| anyhow!("no Spotify Connect"))?;
-    let here = {
-        let inner = app.lock();
-        inner.remote.is_none() && inner.status.state != "idle"
-    };
-    if !here {
-        return Err(anyhow!("Play something on this TV first").into());
+    {
+        let mut inner = app.lock();
+        if inner.remote.is_some() || inner.status.state == "idle" {
+            return Err(anyhow!("Play something on this TV first").into());
+        }
+        inner.jam.started = Some(Instant::now());
+        show_jam_link(&mut inner);
+        app.publish(&inner);
     }
     link.send(Request::Start);
     Ok(Json(app.status()))
+}
+
+/// Has the status carry the link of a session that counts as a Jam (`JamSeen`).
+fn show_jam_link(inner: &mut Inner) {
+    let others = inner.status.jam.iter().flatten().any(|member| !member.you);
+    let counts = others || inner.jam.started.is_some();
+    inner.status.jam_link = inner.jam.link.clone().filter(|_| counts);
 }
 
 /// Ends the Jam for everyone as its host, or leaves it.
@@ -4147,6 +4186,13 @@ async fn jam_end(State(app): AppState) -> ApiResult<Status> {
         .as_ref()
         .ok_or_else(|| anyhow!("no Spotify Connect"))?;
     link.send(Request::Leave);
+    {
+        let mut inner = app.lock();
+        inner.jam.started = None;
+        inner.status.jam = None;
+        show_jam_link(&mut inner);
+        app.publish(&inner);
+    }
     Ok(Json(app.status()))
 }
 
