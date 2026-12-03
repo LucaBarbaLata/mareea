@@ -21,7 +21,8 @@
 //! POST /api/perf      (body: text)     what a bench measured, written to the log
 //! POST /api/lag?ms=   tells every open UI how far behind the decoder the speakers are (lyrics sync)
 //! POST /api/ui?shown=true|false  the TV's Music app came on screen or left it (closed after 30 s away)
-//! GET  /ws  -> status JSON on connect and on every change, or {"perf":{..}} to start a bench
+//! GET  /ws  -> status JSON on connect and on every change, {"toast":".."} to show, or {"perf":{..}} to
+//!              start a bench
 //! The TV's volume and the one Spotify's apps show for it are apart: neither moves the other.
 //! Spotify Connect: the TV shows up on the account's device list as $SONORAD_NAME
 //! (default "LG webOS TV OLED55A13LA"). While another of the account's devices plays (a phone),
@@ -129,6 +130,10 @@ const LOCAL_GRACE: Duration = Duration::from_secs(4);
 /// (`SUSPENDED` in librespot-core), which brings what plays now.
 const WAKE_LOOK: Duration = Duration::from_secs(2);
 const ASLEEP: Duration = Duration::from_secs(60);
+/// How many songs in a row that cannot be played stop the queue (with no network every one of them
+/// fails at once), and how long each waits before the next is tried. As in Sonora.
+const FAILURE_LIMIT: usize = 3;
+const FAILURE_WAIT: Duration = Duration::from_secs(1);
 /// How long the song another device plays may take to read. The Spotify Connect loop waits on it.
 const REMOTE_READ: Duration = Duration::from_secs(3);
 /// How long after a start sent to Soloist the same start coming back is its refusal.
@@ -711,6 +716,14 @@ fn jam_members(jam: &Jam) -> Vec<JamMemberDto> {
     members
 }
 
+/// The songs in a row that could not be played, until one can.
+#[derive(Clone, Default)]
+struct Failures {
+    count: usize,
+    /// The first of them, which Play tries again once the queue stopped.
+    first: Option<String>,
+}
+
 struct Inner {
     /// The queue in play order.
     queue: Vec<Track>,
@@ -737,6 +750,11 @@ struct Inner {
     claimed: bool,
     /// The volume Spotify's apps show for this device, where it is not the one heard (the TV's own).
     listed_volume: Option<f32>,
+    failures: Failures,
+    /// Whether the player has nothing of the current song, as it could not be played: Play loads it.
+    unloaded: bool,
+    /// Counts the loads, so the wait after a failed song gives way to a later one.
+    loads: u64,
     status: Status,
     /// Another device's playback, shown instead of this one's while it lasts.
     remote: Option<Remote>,
@@ -1225,6 +1243,9 @@ impl App {
 
     /// Loads the queue's current track at `at`, playing or paused.
     fn load_at(&self, inner: &mut Inner, at: Duration, play: bool) -> Result<()> {
+        inner.loads += 1;
+        inner.failures = Failures::default();
+        inner.unloaded = false;
         let Some(track) = inner.queue.get(inner.index).map(dto) else {
             inner.status.state = "idle";
             inner.status.position_ms = 0;
@@ -1237,16 +1258,111 @@ impl App {
         } else {
             self.player.load_paused_at(&track.id, at)?;
         }
+        self.draw(inner, track, at, if play { "loading" } else { "paused" });
+        self.line_up(inner);
+        Ok(())
+    }
+
+    /// Makes the queue's current track the one shown, at `at`.
+    fn draw(&self, inner: &mut Inner, track: TrackDto, at: Duration, state: &'static str) {
         inner.status.liked = locked(&self.saved).contains(&track.id);
-        inner.status.state = if play { "loading" } else { "paused" };
+        inner.status.state = state;
         inner.status.position_ms = ms(at);
         inner.status.duration_ms = track.duration_ms;
         inner.status.track = Some(track);
         inner.status.index = inner.index;
         inner.status.queue_len = inner.queue.len();
         self.publish(inner);
-        self.line_up(inner);
+    }
+
+    /// Goes on with what is paused here, or loads it again when it could not be played.
+    fn resume(&self) -> Result<()> {
+        let mut inner = self.lock();
+        if inner.unloaded {
+            return self.load_current(&mut inner);
+        }
+        drop(inner);
+        self.player.play();
         Ok(())
+    }
+
+    fn halt(&self) {
+        let mut inner = self.lock();
+        if inner.unloaded {
+            // between a song that failed and the next: the player has nothing to pause
+            inner.status.state = "paused";
+            self.publish(&inner);
+        }
+        drop(inner);
+        self.player.pause();
+    }
+
+    /// The current song cannot be played: the next one is tried after `FAILURE_WAIT`, and after
+    /// `FAILURE_LIMIT` in a row, or with nothing after it, the queue stops (`give_up`).
+    fn failed(self: &Arc<Self>, inner: &mut Inner) {
+        let Some(track) = inner.queue.get(inner.index).filter(|_| !inner.unloaded) else {
+            return;
+        };
+        let name = track.name.clone();
+        let id = track.id.clone();
+        inner.unloaded = true;
+        inner.failures.count += 1;
+        inner.failures.first = inner.failures.first.take().or(id);
+        log::warn!(
+            "serve: {name} could not be played ({} in a row)",
+            inner.failures.count
+        );
+        if inner.remote.is_some() {
+            inner.status.state = "paused";
+            return self.publish(inner);
+        }
+        let last = inner.index + 1 >= inner.queue.len() && inner.repeat == Repeat::Off;
+        if inner.failures.count >= FAILURE_LIMIT || last {
+            return self.give_up(inner, &name);
+        }
+        self.toast(&format!("Skipping {name}: it could not be played"));
+        inner.status.state = "loading";
+        self.publish(inner);
+        let (app, load) = (self.clone(), inner.loads);
+        tokio::spawn(async move {
+            tokio::time::sleep(FAILURE_WAIT).await;
+            let mut inner = app.lock();
+            let waiting = inner.loads == load && inner.status.state == "loading";
+            if !waiting || inner.remote.is_some() {
+                return;
+            }
+            let failures = inner.failures.clone();
+            if let Err(error) = app.advance(&mut inner, false) {
+                log::warn!("serve: cannot skip a song that failed: {error:#}");
+            }
+            inner.failures = failures;
+        });
+    }
+
+    /// Stops the queue at the first of the songs that failed, for Play to try again.
+    fn give_up(&self, inner: &mut Inner, name: &str) {
+        let failures = std::mem::take(&mut inner.failures);
+        let first = failures
+            .first
+            .and_then(|id| place_of(&inner.queue, inner.index, &id));
+        if let Some(first) = first.filter(|first| *first != inner.index) {
+            inner.index = first;
+            inner.queued = 0;
+        }
+        if let Some(track) = inner.queue.get(inner.index).map(dto) {
+            self.draw(inner, track, Duration::ZERO, "paused");
+        }
+        self.toast(&match failures.count {
+            1 => format!("{name} could not be played. Press Play to try again"),
+            count => format!("{count} songs in a row could not be played. Press Play to try again"),
+        });
+    }
+
+    /// Has every UI on screen say `text` for a moment.
+    fn toast(&self, text: &str) {
+        let _ = self
+            .tx
+            .send(serde_json::json!({ "toast": text }).to_string());
     }
 
     /// Tells the engine which track comes next ("Up next"), so it goes on to it without a gap:
@@ -1339,6 +1455,9 @@ impl App {
         let mut inner = self.lock();
         if forward {
             return self.advance(&mut inner, false);
+        }
+        if inner.index == 0 && inner.unloaded {
+            return self.load_current(&mut inner);
         }
         if inner.status.position_ms > 3_000 || inner.index == 0 {
             self.player.seek(Duration::ZERO);
@@ -1723,7 +1842,7 @@ impl App {
         self.line_up(inner);
     }
 
-    fn on_event(&self, event: PlaybackEvent) {
+    fn on_event(self: &Arc<Self>, event: PlaybackEvent) {
         let mut inner = self.lock();
         let current = inner.status.track.as_ref().map(|t| t.id.clone());
         if let (Some(id), Some(current)) = (event.id(), current.as_deref())
@@ -1734,6 +1853,8 @@ impl App {
         match event {
             PlaybackEvent::Loading { .. } => inner.status.state = "loading",
             PlaybackEvent::Playing { at, .. } => {
+                inner.failures = Failures::default();
+                inner.unloaded = false;
                 inner.status.state = "playing";
                 inner.status.position_ms = ms(at);
             }
@@ -1767,12 +1888,7 @@ impl App {
                 }
                 return;
             }
-            PlaybackEvent::Unavailable { .. } => {
-                if let Err(error) = self.advance(&mut inner, false) {
-                    log::warn!("serve: cannot skip an unavailable track: {error:#}");
-                }
-                return;
-            }
+            PlaybackEvent::Unavailable { .. } => return self.failed(&mut inner),
             _ => return,
         }
         self.publish(&inner);
@@ -2172,12 +2288,14 @@ impl App {
         match command {
             Command::Play => {
                 let resumed_here = !std::mem::replace(&mut self.lock().claimed, true);
-                self.player.play();
+                if let Err(error) = self.resume() {
+                    log::warn!("connect: play: {error:#}");
+                }
                 if resumed_here {
                     self.show_player();
                 }
             }
-            Command::Pause => self.player.pause(),
+            Command::Pause => self.halt(),
             Command::Next => self
                 .step(true)
                 .unwrap_or_else(|e| log::warn!("connect: next: {e:#}")),
@@ -2238,7 +2356,7 @@ impl App {
                 // the device that took over is (as far as can be told) Soloist starting to play
                 // what this one asked for, so the music goes on
                 if !self.soloist {
-                    self.player.pause();
+                    self.halt();
                 }
                 let mut inner = self.lock();
                 inner.claimed = false;
@@ -2795,6 +2913,9 @@ pub async fn run(session: ProviderSession) -> Result<()> {
             context: None,
             claimed: false,
             listed_volume: tv_volume.is_some().then_some(LISTED_VOLUME),
+            failures: Failures::default(),
+            unloaded: false,
+            loads: 0,
             status: Status {
                 state: "idle",
                 // the TV says its own in a moment; until then nothing may be counted from a full one
@@ -3303,14 +3424,14 @@ async fn play(State(app): AppState, Query(query): Query<PlayQuery>) -> ApiResult
 
 async fn pause(State(app): AppState) -> ApiResult<Status> {
     if !app.steer(Command::Pause) {
-        app.player.pause();
+        app.halt();
     }
     Ok(Json(app.status()))
 }
 
 async fn resume(State(app): AppState) -> ApiResult<Status> {
     if !app.steer(Command::Play) {
-        app.player.play();
+        app.resume()?;
     }
     Ok(Json(app.status()))
 }
@@ -3323,8 +3444,8 @@ async fn toggle(State(app): AppState) -> ApiResult<Status> {
     };
     if !app.steer(command) {
         match playing {
-            true => app.player.pause(),
-            false => app.player.play(),
+            true => app.halt(),
+            false => app.resume()?,
         }
     }
     Ok(Json(app.status()))

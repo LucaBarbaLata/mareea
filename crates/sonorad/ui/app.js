@@ -132,12 +132,12 @@
   }
 
   var toastTimer = null;
-  function toast(text) {
+  function toast(text, ms) {
     var t = $('toast');
     t.textContent = text;
     t.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 3200);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, ms || 3200);
   }
 
   function tickClock() {
@@ -570,6 +570,7 @@
       // a play started from another device opens the player only while the app is on screen
       else if (msg && msg.open === 'player') { if (!document.hidden) showPlayer(); }
       else if (msg && msg.list) listChanged(msg.list);
+      else if (msg && msg.toast) toast(msg.toast, 6000);
       else if (msg && typeof msg.lag === 'number') { LAG = msg.lag; lyr.cur = -2; report('ui: lag now ' + LAG + ' ms'); }
       else render(msg);
     };
@@ -1618,7 +1619,7 @@
   });
   $('p-like').addEventListener('click', function () {
     replay(this, 'pop');
-    var add = !(status && status.liked);
+    var add = !(status && status.liked), id = currentId();
     delete lists.liked;
     post('like?saved=' + add).then(function (s) {
       if (!s) return;
@@ -1869,10 +1870,7 @@
       if (sheet.again) { none(sheet); return; }
       lyricsCache[id] = sheet;
       if (currentId() === id) renderLyrics(sheet);
-    }).catch(function () {
-      lyricsCache[id] = { id: id, synced: false, lines: [], plain: null };
-      if (currentId() === id) renderLyrics(lyricsCache[id]);
-    });
+    }, function () { none({ id: id, synced: false, lines: [], plain: null }); });
   }
 
   // Lines as they are drawn: instrumental breaks of 6 s or more become a row of dots.
