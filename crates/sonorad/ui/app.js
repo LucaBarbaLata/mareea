@@ -3352,14 +3352,19 @@
       setTimeout(done, most);
     });
   }
+  // the first cards' covers, whether drawn as <img> or as a background
   function firstCovers() {
-    var imgs = Array.prototype.slice.call($('sections').querySelectorAll('img'), 0, FIRST_COVERS);
-    return Promise.all(imgs.map(function (img) {
-      return img.complete ? null : new Promise(function (done) {
-        img.addEventListener('load', done);
-        img.addEventListener('error', done);
-        setTimeout(done, COVERS_WAIT);
-      });
+    var arts = Array.prototype.slice.call($('sections').querySelectorAll('.card img, .card .art'), 0, FIRST_COVERS);
+    return Promise.all(arts.map(function (el) {
+      if (el.tagName === 'IMG') {
+        return el.complete ? null : new Promise(function (done) {
+          el.addEventListener('load', done);
+          el.addEventListener('error', done);
+          setTimeout(done, COVERS_WAIT);
+        });
+      }
+      var m = /url\(["']?([^"')]+)/.exec(el.style.backgroundImage || '');
+      return loaded(m && m[1], COVERS_WAIT);
     }));
   }
   function splashReady() {
