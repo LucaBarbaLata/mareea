@@ -129,16 +129,17 @@ Until Soloist is paired, Music Lite plays through librespot.
 ## How it works
 
 ```text
- launch ─▶ loader (splash) ─▶ Homebrew Channel exec ─▶ bin/start.sh ─▶ sonorad
-                                                                        │ Spotify (librespot), Soloist, lyrics,
-                                                                        │ Spotify Connect, the TV's volume
- Home ◀── the page sonorad serves on :8961 (same splash, then the app) ◀┘
+ launch ─▶ the app's page (ui/index.html): the splash's way in, then the glow
+              │ app.js ─▶ Homebrew Channel exec ─▶ bin/start.sh ─▶ sonorad on 127.0.0.1:8961
+              │                                                    │ Spotify (librespot), Soloist, lyrics,
+              │                                                    │ Spotify Connect, the TV's volume
+ Home ◀───────┴──────────── API and WebSocket ◀────────────────────┘
  leave ─▶ the music stops, sonorad ends, and Soloist and its PulseAudio with it
 ```
 
 - **sonorad** (`crates/sonorad`) is Sonora's Spotify backend without a window: an HTTP and WebSocket API on
-  `127.0.0.1:8961` and the TV's web UI. It ends once the app leaves the screen (the screen saver does not count) or no
-  page of it stays connected.
+  `127.0.0.1:8961`, which the app's own page talks to. It ends once the app leaves the screen (the screen saver does
+  not count) or no page of it stays connected. It serves the same UI to a laptop on the network too.
 - **Soloist** plays into a private PulseAudio, as webOS's own (an LG fork of PulseAudio 9) drops every client but LG's
   libpulse; LG's `pacat` carries it over. A small shim keeps Soloist's stream at full level, so the TV's own volume is
   the one that moves.
