@@ -114,16 +114,20 @@ pub(crate) fn command(program: &Path) -> Command {
 /// Starts `program` through the loader and library path the Nix package bakes in, since a NixOS
 /// without nix-ld has nothing at the loader path the binary names. Every other build starts it
 /// directly. The program then sees the loader as `/proc/self/exe`, which only costs it the crash
-/// handler it never starts anyway.
+/// handler it never starts anyway. The same variables set when the program runs win over the
+/// ones it was built with, for a host that carries its own runtime wherever it is installed.
 #[cfg(target_os = "linux")]
 fn loaded(program: &Path) -> Command {
     const LOADER: Option<&str> = option_env!("SONORA_SOLOIST_LOADER");
     const LIBRARIES: Option<&str> = option_env!("SONORA_SOLOIST_LIBRARIES");
-    let Some(loader) = LOADER else {
+    let given = |name: &str, built: Option<&str>| {
+        std::env::var_os(name).or_else(|| built.map(std::ffi::OsString::from))
+    };
+    let Some(loader) = given("SONORA_SOLOIST_LOADER", LOADER) else {
         return Command::new(program);
     };
     let mut command = Command::new(loader);
-    if let Some(libraries) = LIBRARIES {
+    if let Some(libraries) = given("SONORA_SOLOIST_LIBRARIES", LIBRARIES) {
         command.arg("--library-path").arg(libraries);
     }
     command.arg("--argv0").arg(program).arg(program);
