@@ -116,7 +116,7 @@
     $('offline').classList.toggle('hidden', ok);
     if (ok && !homeLoaded) loadHome();
     if (!ok) reviveSoon();
-    splashSay(ok ? 'Loading your music' : 'Waiting for the music service');
+    splashSay(ok ? '' : 'Waiting for the music service');
   }
 
   // sonorad lives only while the app does, and bin/start.sh starts it again a few times when it
@@ -3322,11 +3322,12 @@
   }
 
   // ---------- the splash (splash.css), from the launch until Home is drawn under it ----------
-  // The loader draws the same one, so Music Lite shows it from the launch on. It goes once Home, the
-  // fonts, the hero's picture and the first covers are there (each waited for a little at most), or
+  // The loader draws the same one, so Music Lite shows it from the launch on (splash.js runs its way
+  // in). It goes once Home, the fonts, the hero's picture and the first covers are there (each waited
+  // for a little at most), never before the logo and its name are in (SPLASH_MIN from the launch), or
   // after SPLASH_MAX whatever came, and the app comes in under it (body.entering in app.css).
   // Only in the TV app: a page opened on a laptop or by a test starts without it.
-  var SPLASH_MIN = 900, SPLASH_MAX = 15000, ART_WAIT = 2500, COVERS_WAIT = 1500, FIRST_COVERS = 7;
+  var SPLASH_MIN = 2000, SPLASH_MAX = 15000, ART_WAIT = 2500, COVERS_WAIT = 1500, FIRST_COVERS = 7;
   var splashOn = false, homeDrawnAt = 0;
   function splashSay(text) {
     var el = $('splash-text');

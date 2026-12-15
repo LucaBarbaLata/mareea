@@ -1,9 +1,13 @@
 /* The splash: what Music Lite shows from the launch until Home is drawn under it, then the way in.
    The loader (webos/app/index.html, from the app's folder) and sonorad's page (index.html) both draw
-   it from this file with the same markup, so the hand-over between the two pages does not show.
-   The logo is the app's icon redrawn: warm light on near-black and the notes in white.
-   Transform and opacity only, and no blur: the TV's GPU is short of fill rate.
-   Chromium 79: no flex gap, no inset. */
+   it from this file with the same markup, and splash.js resumes it where the loader was, so the
+   hand-over between the two pages does not show (Luca, 2026-12-15: a logo lockup with a soft light
+   behind it; and a way in when the app opens, and a way out once it has loaded). The light behind
+   opens up and the icon pops in alone in the middle, the name comes out of it to the right while the
+   icon moves left (`.open`), then a glow breathes on both until Home is ready (`.glow`). The ways in
+   fill only backwards, so the way out's transitions still move the same properties afterwards.
+   Transform and opacity only, and no filter: the glows are shadows painted once, and only their
+   opacity moves, as the TV's GPU is short of fill rate. Chromium 79: no flex gap, no inset. */
 @font-face { font-family: Inter; src: url(fonts/Inter-Medium.woff2) format('woff2'); font-weight: 500; }
 @font-face { font-family: Inter; src: url(fonts/Inter-Bold.woff2) format('woff2'); font-weight: 700; }
 
@@ -13,44 +17,76 @@
   background: #000; color: #f5f5f7; font-family: Inter, system-ui, sans-serif;
   transition: opacity .7s cubic-bezier(.2, .8, .2, 1) .18s;
 }
-/* the light the logo throws around it: one gradient, drawn once */
+.splash.instant, .splash.instant * { transition: none !important; }
+
+/* the soft light behind the lockup, drawn once */
 .splash-glow {
-  position: absolute; left: 50%; top: 50%; width: 1200px; height: 1200px; margin: -700px 0 0 -600px;
-  background: radial-gradient(closest-side, rgba(226, 70, 128, .2), rgba(124, 70, 214, .08) 58%, rgba(0, 0, 0, 0));
+  position: absolute; left: 50%; top: 50%; width: 1700px; height: 1100px; margin: -550px 0 0 -850px;
+  background: radial-gradient(closest-side, rgba(226, 70, 128, .2), rgba(124, 70, 214, .08) 55%, rgba(0, 0, 0, 0));
+  animation: splashBloom 1.4s cubic-bezier(.2, .8, .2, 1) backwards;
   transition: opacity .6s ease, transform 1s cubic-bezier(.2, .8, .2, 1);
 }
-.splash-center {
-  position: relative; display: flex; flex-direction: column; align-items: center; margin-top: -40px;
+
+.splash-lockup {
+  position: relative; display: flex; align-items: center;
   transition: opacity .45s ease, transform .8s cubic-bezier(.2, .8, .2, 1);
 }
-.splash-logo {
-  position: relative; width: 196px; height: 196px; border-radius: 46px; overflow: hidden;
-  background:
-    radial-gradient(circle at 16% 34%, rgba(255, 146, 64, .95), rgba(255, 146, 64, 0) 46%),
-    radial-gradient(circle at 88% 10%, rgba(124, 70, 214, .95), rgba(124, 70, 214, 0) 50%),
-    radial-gradient(circle at 74% 62%, rgba(232, 46, 122, .92), rgba(232, 46, 122, 0) 52%),
-    radial-gradient(circle at 34% 106%, rgba(160, 32, 96, .85), rgba(160, 32, 96, 0) 56%),
-    #1b0c1a;
-  box-shadow: 0 30px 80px rgba(0, 0, 0, .6), inset 0 0 0 1px rgba(255, 255, 255, .08);
-  animation: splashBreathe 2.4s ease-in-out infinite;
+/* the icon: centred alone at first (splash.js sets --shift to half the name's width), then in its place */
+.splash-mark {
+  position: relative; z-index: 2; flex: none; width: 168px; height: 168px;
+  transform: translateX(var(--shift, 0px));
+  transition: transform 1s cubic-bezier(.65, 0, .25, 1);
 }
-.splash-logo svg { position: absolute; top: 42px; left: 42px; width: 112px; height: 112px; }
-.splash-title { margin-top: 46px; font-size: 64px; font-weight: 700; letter-spacing: -.025em; line-height: 1.1; }
-/* the loading motion: the app's own now-playing bars, a little bigger */
-.splash-eq { display: flex; align-items: flex-end; height: 34px; margin-top: 52px; }
-.splash-eq i {
-  width: 6px; height: 34px; margin: 0 4px; border-radius: 3px; background: rgba(245, 245, 247, .9);
-  transform-origin: 50% 100%; transform: scaleY(.25); animation: splashEq 1.1s ease-in-out infinite;
+.splash.open .splash-mark { transform: none; }
+.splash-logo { position: relative; width: 168px; height: 168px; animation: splashIconIn .8s cubic-bezier(.34, 1.4, .64, 1) backwards; }
+.splash-logo svg { display: block; width: 168px; height: 168px; }
+
+/* the name comes out from under the icon: its box starts at the icon's edge, moves with it and
+   clips the name until it is out */
+.splash-word {
+  overflow: hidden; padding: 40px 0; margin: -40px 0;
+  transform: translateX(var(--shift, 0px));
+  transition: transform 1s cubic-bezier(.65, 0, .25, 1);
 }
+.splash.open .splash-word { transform: none; }
+.splash.glow .splash-word { overflow: visible; }
+.splash-name {
+  position: relative; padding-left: 40px; white-space: nowrap;
+  font-size: 104px; font-weight: 700; letter-spacing: -.03em; line-height: 1.1;
+  opacity: 0; transform: translateX(-100%);
+  transition: transform 1s cubic-bezier(.65, 0, .25, 1), opacity .6s ease .1s;
+}
+.splash.open .splash-name { opacity: 1; transform: none; }
+.splash-name b { font-weight: 500; color: rgba(245, 245, 247, .62); }
+
+/* the glows: the shadows are painted once, and only their opacity breathes */
+.splash-shine {
+  position: absolute; top: 0; left: 40px; color: transparent; pointer-events: none;
+  text-shadow: 0 0 22px rgba(255, 196, 220, .8), 0 0 54px rgba(232, 46, 122, .55), 0 0 110px rgba(124, 70, 214, .35);
+  opacity: 0;
+}
+.splash-shine b { color: transparent; }
+.splash-halo {
+  position: absolute; top: 0; left: 0; width: 168px; height: 168px; border-radius: 40px;
+  box-shadow: 0 0 50px 6px rgba(229, 54, 111, .55), 0 0 110px 24px rgba(255, 122, 89, .28), 0 0 170px 44px rgba(110, 59, 219, .24);
+  opacity: 0;
+}
+.splash.open .splash-shine, .splash.open .splash-halo { opacity: .25; transition: opacity .8s ease .3s; }
+.splash.glow .splash-shine, .splash.glow .splash-halo { animation: splashBreath 2.4s ease-in-out infinite; }
+
+/* said only when something is wrong */
 .splash-text {
-  min-height: 34px; max-width: 1100px; margin-top: 24px; text-align: center;
+  position: absolute; left: 0; right: 0; top: 50%; margin-top: 150px; padding: 0 200px; text-align: center;
   font-size: 26px; font-weight: 500; color: rgba(245, 245, 247, .62);
 }
-@keyframes splashBreathe { 50% { transform: scale(1.035); } }
-@keyframes splashEq { 0%, 100% { transform: scaleY(.25); } 50% { transform: scaleY(1); } }
 
-/* the way out: the logo and its words come towards the viewer and go, the black lifts off the app */
+@keyframes splashBloom { from { opacity: 0; transform: scale(.6); } }
+@keyframes splashIconIn { 0% { opacity: 0; transform: scale(.55); } 45% { opacity: 1; } }
+@keyframes splashBreath { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+
+/* the way out: the lockup comes towards the viewer and goes, the black lifts off the app */
 .splash.out { opacity: 0; pointer-events: none; }
-.splash.out .splash-center { opacity: 0; transform: scale(1.08); }
+.splash.out .splash-lockup { opacity: 0; transform: scale(1.08); }
 .splash.out .splash-glow { opacity: 0; transform: scale(1.3); }
-.splash.out .splash-logo, .splash.out .splash-eq i { animation-play-state: paused; }
+.splash.out .splash-text { opacity: 0; }
+.splash.out .splash-shine, .splash.out .splash-halo { animation-play-state: paused; }
