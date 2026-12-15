@@ -1,272 +1,175 @@
 <div align="center">
 
-<img src="./.github/readme-icon.svg" alt="" width="60" height="60">
+<img src="./crates/sonorad/ui/logo.svg" alt="" width="72" height="72">
 
-<h1>Sonora</h1>
+<h1>Music Lite</h1>
 
 <p align="center">
-  <a href="https://sonorahq.org/changelog">Changelog</a>
+  <a href="#installation">Install</a>
   ·
-  <a href="https://sonorahq.org/docs">Docs</a>
+  <a href="#how-it-works">How it works</a>
   ·
-  <a href="https://sonorahq.org/docs/roadmap">Roadmap</a>
+  <a href="./crates/sonorad/CLAUDE.md">Notes</a>
   ·
-  <a href="https://sonorahq.org/faq">FAQ</a>
+  <a href="https://github.com/sonorahq/sonora">Sonora</a>
 </p>
 
-[![Build](https://img.shields.io/github/actions/workflow/status/sonorahq/sonora/release.yml?style=flat-square&label=build)](https://github.com/sonorahq/sonora/actions/workflows/release.yml)
-[![License](https://img.shields.io/github/license/sonorahq/sonora?style=flat-square&label=license&cacheSeconds=3600)](./COPYING)
-![Installs](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fsonora-stats.nolight.dev%2Fcount&query=%24.count&label=Installs&color=blue&style=flat-square)
-\
-[![Discord](https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/a8N8Tx23rV)
-[![Matrix](https://img.shields.io/badge/Matrix-000000?style=for-the-badge&logo=matrix&logoColor=white)](https://matrix.to/#/#sonora:nolight.dev)
-[![Support us](https://img.shields.io/badge/Support_us-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/R5A72AGYNZ)
+![webOS](https://img.shields.io/badge/webOS-6-A50034?style=flat-square)
+![Lossless](https://img.shields.io/badge/audio-lossless_FLAC-e5366f?style=flat-square)
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](./COPYING)
+[![Built on Sonora](https://img.shields.io/badge/built_on-Sonora-6e3bdb?style=flat-square)](https://github.com/sonorahq/sonora)
 
-### A native, familiar music streaming client
+### Spotify on an LG TV, the way it should feel
 
-Stream from your favorite services and play local files — all in one **native** app.
+A lossless, remote-first music app for rooted LG webOS TVs, built on [Sonora](https://github.com/sonorahq/sonora)'s
+Rust backend. It runs only while it is open.
 </div>
 
 <div align="center">
     <table>
       <tr>
         <td colspan="2">
-          <img width="1556" height="967" alt="image" src="https://github.com/user-attachments/assets/c797cb19-9631-45b0-91b6-695f28f4143d" />
+          <img width="1920" height="1080" alt="Home" src="./crates/sonorad/docs/home.jpg" />
         </td>
       </tr>
       <tr>
         <td width="50%">
-          <img width="1555" height="966" alt="image" src="https://github.com/user-attachments/assets/b556bcd0-2823-485f-83f3-41e1099fdc45" />
+          <img width="1920" height="1080" alt="The full-screen player with synced lyrics" src="./crates/sonorad/docs/player.jpg" />
         </td>
         <td width="50%">
-          <img width="1555" height="966" alt="image" src="https://github.com/user-attachments/assets/f27400ab-9264-4d82-9a70-e0a60e0c3a5f" />
+          <img width="1920" height="1080" alt="Search, with Spotify's genres" src="./crates/sonorad/docs/search.jpg" />
+        </td>
+      </tr>
+      <tr>
+        <td width="50%">
+          <img width="1920" height="1080" alt="An album's page" src="./crates/sonorad/docs/album.jpg" />
+        </td>
+        <td width="50%">
+          <img width="1920" height="1080" alt="The splash while the app starts" src="./crates/sonorad/docs/splash.jpg" />
         </td>
       </tr>
     </table>
 </div>
 <div align="center">
     <sub>
-      Adaptive themes are optional. Everything is (or will be) customizable.
+      As the TV draws it, at 1920×1080. The song in the player is made up, words and artwork included.
     </sub>
 </div>
 
 > [!IMPORTANT]
-> **Sonora is not a piracy tool.**
+> **Music Lite is not a piracy tool.**
 >
-> Sonora is not a platform for obtaining or sharing copyrighted material. We will not implement any functions that can be used to export decrypted streams, DRM licenses, content keys, or to convert protected streams into media files.
->
-> Sonora is not designed to circumvent subscriptions or other restrictions put in place by music streaming platforms. If the service demands that you have a valid subscription in order to play back their tracks, so will Sonora.
->
-> Features aimed at ripping, downloading, distributing, or gaining access to protected streaming content are out of scope for the project.
+> It plays what your Spotify account may play, through Spotify's own players: Soloist, which Spotify publishes for
+> developers, and librespot. It needs Spotify Premium, never saves or exports a stream, and ships no Spotify program:
+> Soloist is fetched from Spotify for you, as Spotify's documentation says.
+
+## Features
+
+- **Home, Search and Library**: Spotify's home feed, search with its genres, your playlists, saved albums and followed
+  artists, and pages for albums, playlists, artists and genres.
+- **Lossless**: FLAC through Spotify's Soloist, or 320 kbps through librespot until Soloist is set up.
+- **A full-screen player** with synced lyrics, word by word where the source has it, from Spotify, Apple Music,
+  Musixmatch and LRCLIB, moved onto Spotify's own timing. Pick a line to play from it.
+- **Spotify Connect while the app is open**: the TV is on your phone's device list, shuffle, repeat and the queue stay
+  the same in Spotify's apps, what your phone plays shows up and can be steered from the TV, *Play on this TV* moves
+  it over, and a Jam starts from a QR code.
+- **Radio** of a song, album, playlist or artist, and autoplay when the queue runs out.
+- **Made for the couch**: the D-pad and the Magic Remote's pointer, a song's menu on a held OK, a night mode that dims
+  the whole screen, a sleep timer that turns the TV off, a volume slider that never takes the TV to full, and no screen
+  saver over the player.
+- **Nothing in the background**: the app starts its backend when it opens and ends it when you leave. Closed, it takes
+  no memory, no CPU and no place on your phone's device list.
+
+## Requirements
+
+- An LG TV with webOS 6 (made on an OLED55A13LA, webOS 6.5.3), **rooted**, with
+  [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel).
+- Spotify Premium.
+- For lossless: a Soloist API key from [Spotify's developer dashboard](https://developer.spotify.com/dashboard/soloist).
 
 ## Installation
 
-### macOS
+### Build
 
-Install with [Brew](https://brew.sh/):
-
-```sh
-brew install --cask nolight132/tap/sonora
-```
-
-After installing (thanks Apple):
+On Linux (or WSL), for the TV's armv7 soft-float userland with glibc 2.28:
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/Sonora.app
+rustup target add armv7-unknown-linux-gnueabi
+cargo install --locked cargo-zigbuild
+python3 -m venv ~/.venvs/zig && ~/.venvs/zig/bin/pip install ziglang
+. crates/sonorad/tools/webos-env.sh
+cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28
 ```
 
-Or install the [disk image](https://github.com/sonorahq/sonora/releases/latest), which updates itself.
+The ALSA bindings need the TV's `libasound.so.2` in `~/webos-sysroot` with a `pkgconfig/alsa.pc`; the
+[notes](./crates/sonorad/CLAUDE.md#dev-machine) have the details. The IPK also carries Soloist's runtime (Ubuntu's
+armhf libraries and PulseAudio), which goes in `crates/sonorad/webos/runtime/`: `tools/soloist/` rebuilds it.
 
-### Linux
-
-#### Arch
-
-Install from the AUR with your AUR helper of choice:
+### Install on the TV
 
 ```sh
-yay -S sonora-bin
+crates/sonorad/deploy.sh 192.168.0.16
 ```
 
-Or:
+It builds the IPK (`webos/build_ipk.py`) and installs it through Homebrew Channel. *Music Lite* then shows up in the
+TV's app list.
+
+### Sign in and set up Soloist
+
+Once, over SSH on the TV:
 
 ```sh
-yay -S sonora
+A=/media/developer/apps/usr/palm/applications/com.lucariki.musiclite
+sh $A/bin/cli.sh login           # Spotify's sign-in: follow what it prints
+sh $A/bin/cli.sh soloist pair    # then pick the TV in the Spotify app
 ```
 
-#### Flatpak
+Until Soloist is paired, Music Lite plays through librespot.
 
-```sh
-flatpak install --user https://sonorahq.github.io/sonora/sonora.flatpakref
+## How it works
+
+```text
+ launch ─▶ loader (splash) ─▶ Homebrew Channel exec ─▶ bin/start.sh ─▶ sonorad
+                                                                        │ Spotify (librespot), Soloist, lyrics,
+                                                                        │ Spotify Connect, the TV's volume
+ Home ◀── the page sonorad serves on :8961 (same splash, then the app) ◀┘
+ leave ─▶ the music stops, sonorad ends, and Soloist and its PulseAudio with it
 ```
 
-#### Snap
+- **sonorad** (`crates/sonorad`) is Sonora's Spotify backend without a window: an HTTP and WebSocket API on
+  `127.0.0.1:8961` and the TV's web UI. It ends once the app leaves the screen (the screen saver does not count) or no
+  page of it stays connected.
+- **Soloist** plays into a private PulseAudio, as webOS's own (an LG fork of PulseAudio 9) drops every client but LG's
+  libpulse; LG's `pacat` carries it over. A small shim keeps Soloist's stream at full level, so the TV's own volume is
+  the one that moves.
+- **The UI** (`crates/sonorad/ui`) is plain HTML, CSS and JavaScript for the TV's Chromium 79, and moves only
+  transforms and opacity, as the TV's GPU is short of fill rate.
+- Every launch writes one `startup:` line to `/tmp/musiclite.log` with the time of each step.
 
-Install from the [Snap Store](https://snapcraft.io/sonora): 
+## Development
 
-```sh
-sudo snap install sonora
-```
+| Path | What it is |
+| --- | --- |
+| `crates/sonorad/src` | the backend: `serve.rs` (API, queue, Connect, the app's lifetime), `tv_volume.rs`, `luna.rs` |
+| `crates/sonorad/ui` | the TV's UI, the splash and the logo (`logo.svg`) |
+| `crates/sonorad/webos` | the app: loader, `bin/start.sh`, Soloist's scripts, `build_ipk.py`, `render_icons.py` |
+| `crates/sonorad/tools` | `uitest.py` (the UI in headless Chromium, read-only), `readme_shots.py`, `volguard.sh` |
+| `crates/sonorad/CLAUDE.md` | the notes: every decision, measurement and test so far |
 
-#### AppImage
-
-Download from the [latest release](https://github.com/sonorahq/sonora/releases/latest), make it executable and run
-it:
-
-```sh
-chmod +x sonora-*.AppImage
-./sonora-*.AppImage
-```
-
-#### Other distributions
-
-Some distributions package Sonora themselves. [Repology](https://repology.org/project/sonora/versions) lists them.
-
-[![Packaging status](https://repology.org/badge/vertical-allrepos/sonora.svg)](https://repology.org/project/sonora/versions)
-
-### Nix
-
-Pick a channel with the input's ref and install `inputs.sonora.packages.${system}.default`:
-
-```nix
-inputs.sonora.url = "github:sonorahq/sonora/stable";   # the latest release
-inputs.sonora.url = "github:sonorahq/sonora/nightly";  # the nightly
-inputs.sonora.url = "github:sonorahq/sonora";          # main
-```
-
-Every channel is built for x86_64-linux and aarch64-linux and pushed to a binary cache, and `stable` only moves to a
-release once its build is there. Trust the cache and Nix downloads Sonora instead of compiling it:
-
-```nix
-nix.settings = {
-  extra-substituters = [ "https://sonora.cachix.org" ];
-  extra-trusted-public-keys = [ "sonora.cachix.org-1:qbPeDsvZPbwUWHpQS5Oe0bjz5oHAVscHem+MCzwrc9Q=" ];
-};
-```
-
-Building from source on macOS needs Xcode added to the Nix store, because the shaders compile with Apple's Metal compiler.
-
-Configuration with NixOS or Home Manager is provided by the module under `programs.sonora`.
-
-```nix
-{ inputs, ... }: {
-  imports = [ inputs.sonora.nixosModules.default ]; # NixOS
-  # imports = [ inputs.sonora.homeModules.default ]; # Home Manager
-  programs.sonora = {
-    enable = true;
-    settings = {
-      provider = "youtube";
-      gapless = true;
-      appearance.theme = "dark";
-    };
-  };
-}
-```
-
-### Windows
-
-#### WinGet
-
-Install with [WinGet](https://github.com/microsoft/winget-cli), which comes with Windows 10 and 11:
-
-```powershell
-winget install SonoraHQ.Sonora
-```
-
-#### Installer
-
-Download and run the [installer](https://github.com/sonorahq/sonora/releases/latest/download/Sonora-Setup.exe),
-or the [ARM installer](https://github.com/sonorahq/sonora/releases/latest/download/Sonora-Setup-arm64.exe)
-on Windows on ARM.
-
-#### Portable
-
-Download the latest `windows-msvc.exe` for your architecture from [Releases](https://github.com/sonorahq/sonora/releases/latest).
-
-### Nightly
-
-[Nightly builds](https://github.com/sonorahq/sonora/releases/tag/nightly-build) are available.
-
-```sh
-brew install --cask nolight132/tap/sonora-nightly
-yay -S sonora-nightly-bin
-nix run github:sonorahq/sonora/nightly
-```
-
-## Community
-
-Feel free to join our [Discord](https://discord.gg/a8N8Tx23rV) server and [Matrix](https://matrix.to/#/#sonora:nolight.dev) space.
-Discord is the primary one, but we do have a Matrix bridge.
-
-## Translations
-
-<!-- i18n:start -->
-
-| Language | Translated | Coverage |
-| --- | --- | --- |
-| English (`en-US`) | 1395/1395 | 100% |
-| Deutsch (`de`) | 1021/1395 | 73% |
-| Español (`es`) | 1019/1395 | 73% |
-| Français (`fr`) | 1021/1395 | 73% |
-| Italiano (`it`) | 1019/1395 | 73% |
-| Bahasa Indonesia (`id`) | 1322/1395 | 95% |
-| 日本語 (`ja`) | 1019/1395 | 73% |
-| 한국어 (`ko`) | 1385/1395 | 99% |
-| Русский (`ru`) | 1138/1395 | 82% |
-| Українська (`uk`) | 1022/1395 | 73% |
-| Polski (`pl`) | 1022/1395 | 73% |
-| Čeština (`cs`) | 1019/1395 | 73% |
-| Português (Brasil) (`pt-BR`) | 1332/1395 | 95% |
-| Português (Portugal) (`pt-PT`) | 1019/1395 | 73% |
-| 简体中文 (`zh-CN`) | 1019/1395 | 73% |
-| Türkçe (`tr`) | 1328/1395 | 95% |
-| Shqip (`sq`) | 1019/1395 | 73% |
-| Tiếng Việt (`vi`) | 1240/1395 | 89% |
-
-<!-- i18n:end -->
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=sonorahq%2Fsonora&type=date&logscale=&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=sonorahq/sonora&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=sonorahq/sonora&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=sonorahq/sonora&type=date&legend=top-left" />
- </picture>
-</a>
+Everything else is [Sonora](https://github.com/sonorahq/sonora), the native desktop client this is built on.
 
 ## Credits
 
-Sonora is built with the help of some incredible open-source projects, including:
-
-- [Zed](https://github.com/zed-industries/zed) — a wonderful editor (~~ab~~)used by all core team members. Conveniently provides `gpui` — their native Rust rendering stack.
-- [librespot](https://github.com/librespot-org/librespot) — Spotify playback and library integration.
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — certain YouTube ideas implemented in [ytmusic-rs](https://github.com/sonorahq/ytmusic-rs) :)
-
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by
-[SignPath Foundation](https://signpath.org).
-
-The Windows executable and installer are built by GitHub Actions from this repository and signed
-through SignPath.
-
-- Reviewers: members of sonorahq
-- Approvers: [@nolight132](https://github.com/nolight132)
+- [Sonora](https://github.com/sonorahq/sonora): the Spotify backend, lyrics and Soloist support this is built on.
+- [librespot](https://github.com/librespot-org/librespot): Spotify's protocol, playback and Connect.
+- [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel) and the webOS Brew community.
+- [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1), [Hugeicons](https://hugeicons.com) (MIT) and
+  [Lucide](https://lucide.dev) (ISC) in the UI; PulseAudio and its libraries from Ubuntu in Soloist's runtime.
 
 ## License
 
-Copyright (C) 2026 Sonora Contributors.
+Music Lite is free software, released under the [GNU General Public License version 3 or later](COPYING), as Sonora
+is.
 
-Sonora is free software, released under the [GNU General Public License version
-3 or later](COPYING).
-
-Sonora is an unofficial client and is not affiliated with, endorsed by, or
-sponsored by Spotify AB.
-
-The binary also embeds the [Inter](https://github.com/rsms/inter) typeface (SIL
-Open Font License 1.1) and four interchangeable icon sets:
-[Lucide](https://lucide.dev) (ISC), [Iconoir](https://iconoir.com) (MIT),
-[Remix Icon](https://remixicon.com) 4.8.0 (Apache 2.0) and the
-[Solar](https://www.figma.com/community/file/1166831539721848736) Linear set
-(CC BY 4.0, by 480 Design). Each pack keeps its licence beside its files in
-`assets/icons`. [`docs/THIRD-PARTY.md`](docs/THIRD-PARTY.md) lists every bundled dependency.
+It is an unofficial client, not affiliated with, endorsed by or sponsored by Spotify AB or LG Electronics. Spotify is
+a trademark of Spotify AB.
