@@ -5,7 +5,15 @@
   var KEY = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, BACK: 461, ESC: 27,
               PLAY: 415, PAUSE: 19, STOP: 413, FF: 417, RW: 412 };
   var params = location.search;
-  var IN_APP = /[?&]app\b/.test(params);
+  // In the TV app this page comes from the app's folder (file://) and reaches sonorad on the
+  // loopback; a laptop or a test gets it from sonorad itself. ?app makes a served page act as the app.
+  var FROM_APP = location.protocol === 'file:';
+  var IN_APP = FROM_APP || /[?&]app\b/.test(params);
+  var API = FROM_APP ? 'http://127.0.0.1:8961' : '';
+  // The icons are CSS masks, which newer engines fetch with CORS, and a page from the app's folder
+  // may not be allowed its own files that way: there they come from sonorad (open to any origin),
+  // once it answers (iconsFromSonorad). The fonts and the splash stay the folder's own.
+  var ICONS = FROM_APP ? API + '/hi/' : 'hi/';
   // The TV app this page runs in: it carries sonorad, and its bin/start.sh starts it.
   var APP_ID = 'com.lucariki.musiclite';
   var START = 'sh /media/developer/apps/usr/palm/applications/' + APP_ID + '/bin/start.sh';
@@ -76,11 +84,11 @@
 
   function each(list, fn) { Array.prototype.forEach.call(list, fn); }
   function cssUrl(url) { return url ? 'url("' + String(url).replace(/"/g, '%22') + '")' : 'none'; }
-  function icon(name) { return h('i', { class: 'icon', style: '--i:url(hi/' + name + '.svg)' }); }
+  function icon(name) { return h('i', { class: 'icon', style: '--i:url(' + ICONS + name + '.svg)' }); }
   function setIcon(el, name) {
     if (el.__icon === name) return;
     el.__icon = name;
-    el.style.setProperty('--i', 'url(hi/' + name + '.svg)');
+    el.style.setProperty('--i', 'url(' + ICONS + name + '.svg)');
   }
   // Text written only when it changed: the same text written again still replaces the text node,
   // which lays out and repaints its box. Every status (about one a second while playing) rewrote the
@@ -139,7 +147,7 @@
   // `timing`, when given, gets how long the answer took to start (wait) and to read and parse (parse).
   function api(path, timing) {
     var t0 = Date.now(), t1 = 0;
-    return fetch('/api/' + path).then(function (r) {
+    return fetch(API + '/api/' + path).then(function (r) {
       online(true);
       t1 = Date.now();
       if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); });
@@ -152,7 +160,7 @@
   }
 
   function post(path) {
-    return fetch('/api/' + path, { method: 'POST' }).then(function (r) {
+    return fetch(API + '/api/' + path, { method: 'POST' }).then(function (r) {
       online(true);
       if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); });
       return r.json();
@@ -602,7 +610,7 @@
 
   function connect() {
     var ws;
-    try { ws = new WebSocket('ws://' + location.host + '/ws'); }
+    try { ws = new WebSocket('ws://' + (FROM_APP ? '127.0.0.1:8961' : location.host) + '/ws'); }
     catch (e) { setTimeout(connect, 3000); return; }
     ws.onopen = function () { online(true); };
     ws.onmessage = function (m) {
@@ -2613,7 +2621,7 @@
     if (jam.link) { clearTimeout(jamAsk); jamAsk = null; }
     $('m-sub').textContent = !jam.inside ? 'Listen together' : !jam.others.length ? 'Nobody has joined yet' : jam.others.length === 1 ? 'You and ' + jam.others[0].name : 'You and ' + jam.others.length + ' others';
     if (jam.link) {
-      rows.push({ qr: '/api/jam/qr?of=' + encodeURIComponent(jam.link) });
+      rows.push({ qr: API + '/api/jam/qr?of=' + encodeURIComponent(jam.link) });
       rows.push({ note: 'Scan it with a phone to join', center: true });
     } else if (!jam.inside) {
       rows.push({ note: 'Friends scan a code with their phone, hear what plays here and add songs to it.' });
@@ -2673,7 +2681,7 @@
       }
       var lead = r.thumb !== undefined ? h('i', { class: 'm-thumb' + (r.round ? ' round-art' : '') }) : icon(r.icon);
       if (r.thumb) lead.style.backgroundImage = cssUrl(sized(r.thumb, 'small'));
-      var el = h('button', { class: 'm-item focusable' + (r.back ? ' back' : '') }, [lead, h('span', { text: r.label }), r.more ? h('i', { class: 'icon chev', style: '--i:url(hi/chevron-right.svg)' }) : null]);
+      var el = h('button', { class: 'm-item focusable' + (r.back ? ' back' : '') }, [lead, h('span', { text: r.label }), r.more ? h('i', { class: 'icon chev', style: '--i:url(' + ICONS + 'chevron-right.svg)' }) : null]);
       el.__key = r.key || r.label;
       el.__back = !!r.back;
       el.__more = !!r.more;
@@ -2927,9 +2935,9 @@
     if (row.run) { value.textContent = row.text; return; }
     if (!row.options && !row.step) { value.appendChild(h('span', { class: 'switch' + (set[row.key] ? ' on' : '') })); return; }
     var at = place(row), text = row.step ? row.text(set[row.key]) : at < 0 ? String(set[row.key]) : row.options[at][1];
-    value.appendChild(h('i', { class: 'icon' + (canNudge(row, -1) ? '' : ' end'), style: '--i:url(hi/chevron-right.svg)' }));
+    value.appendChild(h('i', { class: 'icon' + (canNudge(row, -1) ? '' : ' end'), style: '--i:url(' + ICONS + 'chevron-right.svg)' }));
     value.appendChild(h('span', { text: text }));
-    value.appendChild(h('i', { class: 'icon' + (canNudge(row, 1) ? '' : ' end'), style: '--i:url(hi/chevron-right.svg)' }));
+    value.appendChild(h('i', { class: 'icon' + (canNudge(row, 1) ? '' : ' end'), style: '--i:url(' + ICONS + 'chevron-right.svg)' }));
   }
 
   function place(row) {
@@ -2963,7 +2971,7 @@
     changeTimer = setTimeout(function () {
       var sent = JSON.stringify(changes);
       changes = {};
-      fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sent }).then(function (r) {
+      fetch(API + '/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sent }).then(function (r) {
         if (!r.ok) return r.text().then(function (t) { throw new Error(t); });
       }).catch(function (e) {
         toast('Not saved: ' + e.message);
@@ -2995,7 +3003,7 @@
 
   function clearCache() {
     toast('Clearing\u2026');
-    fetch('/api/cache/clear', { method: 'POST' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (c) {
+    fetch(API + '/api/cache/clear', { method: 'POST' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (c) {
       toast(c.freed_mb ? 'Cleared ' + gigabytes(c.freed_mb) : 'Nothing to clear');
       loadAbout();
     }).catch(function (e) { toast('Could not clear them: ' + e.message); });
@@ -3058,7 +3066,7 @@
     })();
   }
 
-  function report(text) { fetch('/api/perf', { method: 'POST', body: text }).catch(function () {}); }
+  function report(text) { fetch(API + '/api/perf', { method: 'POST', body: text }).catch(function () {}); }
 
   // There is no inspector on the TV: script errors land in sonorad's log.
   window.addEventListener('error', function (e) {
@@ -3312,7 +3320,7 @@
   // ---------- the TV app's comings and goings: once it leaves the screen, sonorad stops the ----------
   // music, closes the app and ends; the screen saver over it is no leave.
   function tellShown() {
-    var url = '/api/ui?shown=' + !document.hidden;
+    var url = API + '/api/ui?shown=' + !document.hidden;
     if (navigator.sendBeacon && document.hidden) navigator.sendBeacon(url);
     else fetch(url, { method: 'POST' }).catch(function () { online(false); });
   }
@@ -3372,8 +3380,7 @@
     var art = $('hero').__art;
     var fonts = document.fonts && document.fonts.ready ? document.fonts.ready : null;
     Promise.all([fonts, loaded(art ? sized(art, 'large') : null, ART_WAIT), firstCovers()]).then(function () {
-      var launched = bootTimes() ? bootTimes().launched : 0;
-      var wait = launched ? Math.max(0, SPLASH_MIN - (Date.now() - launched)) : 0;
+      var wait = Math.max(0, SPLASH_MIN - (Date.now() - launchedAt));
       setTimeout(function () { afterFrame(function () { splashOut('Home ready'); }); }, wait);
     });
   }
@@ -3391,28 +3398,81 @@
     }, 1400);
     startupReport(why);
   }
-  // the loader's times (see webos/app/index.html): the launch, Homebrew Channel's answer, sonorad's
-  // first answer, and whether it ran already
-  function bootTimes() {
-    var m = /[?&]boot=(\d+)\.(\d+)\.(\d+)\.(\d)/.exec(params);
-    return m ? { launched: +m[1], exec: +m[2], up: +m[3], running: m[4] === '1' } : null;
-  }
+  // One line per launch in /tmp/musiclite.log: when app.js came (splash.js loads it once the glow
+  // breathes), Homebrew Channel answered, sonorad answered, Home was drawn and the splash went, and
+  // how smooth the way in was (splash.js counts its frames).
+  var launchedAt = (window.performance && performance.timing && performance.timing.navigationStart) || Date.now();
+  var scriptAt = Date.now(), execAt = 0, upAt = 0, ranAlready = false;
   function startupReport(why) {
-    var b = bootTimes(), pt = window.performance && performance.timing;
-    if (!b || !pt) return;
-    function at(t) { return t ? ((t - b.launched) / 1000).toFixed(2) + ' s' : '-'; }
-    report('startup: ' + (b.running ? 'sonorad ran already, ' : '') + 'Homebrew Channel answered ' + at(b.exec) +
-      ', sonorad answered ' + at(b.up) + ', its page asked ' + at(pt.navigationStart) + ', home drawn ' + at(homeDrawnAt) +
-      ', splash gone ' + at(Date.now()) + ' after the launch (' + why + ')');
+    function at(t) { return t ? ((t - launchedAt) / 1000).toFixed(2) + ' s' : '-'; }
+    var intro = window.splashIntro;
+    report('startup: ' + (ranAlready ? 'sonorad ran already, ' : '') + 'app.js ' + at(scriptAt) + ', Homebrew Channel answered ' + at(execAt) +
+      ', sonorad answered ' + at(upAt) + ', home drawn ' + at(homeDrawnAt) + ', splash gone ' + at(Date.now()) + ' after the launch (' + why + ')' +
+      (intro && intro.frames ? '; way in: ' + intro.frames + ' frames, longest ' + intro.longest + ' ms' : ''));
+  }
+
+  // ---------- sonorad, started by the app ----------
+  // bin/start.sh runs as root through Homebrew Channel and does nothing while sonorad runs, so it is
+  // asked at once and the page looks every POLL ms until sonorad answers, then starts (begin).
+  var POLL = 150, START_AGAIN = 30000, SLOW = 40000;
+  var startedAt = 0;
+  function startSonorad() {
+    startedAt = Date.now();
+    var bridge = luna('luna://org.webosbrew.hbchannel.service/exec', { command: START }, function (reply, raw) {
+      if (reply.returnValue === false) {
+        splashSay('Homebrew Channel could not start sonorad: ' + (reply.errorText || raw) + '. Is the TV still rooted?');
+        return;
+      }
+      if (!execAt) execAt = Date.now();
+    });
+    if (!bridge && FROM_APP) splashSay('This TV gives the app no Luna bridge, so it cannot start sonorad.');
+  }
+  function untilAnswering(then, first) {
+    var x = new XMLHttpRequest();
+    x.open('GET', API + '/api/state');
+    x.timeout = 1500;
+    x.onload = function () {
+      if (x.status !== 200) { again(); return; }
+      upAt = Date.now();
+      ranAlready = !!first;
+      then();
+    };
+    x.onerror = x.ontimeout = again;
+    x.send();
+    function again() {
+      var now = Date.now();
+      if (now - startedAt > START_AGAIN) startSonorad();
+      if (now - launchedAt > SLOW) splashSay('sonorad has not answered for ' + Math.round((now - launchedAt) / 1000) + ' seconds. See /tmp/musiclite.log on the TV.');
+      setTimeout(function () { untilAnswering(then, false); }, POLL);
+    }
+  }
+  // the icons index.html names, from sonorad instead of the app's folder (see ICONS)
+  function iconsFromSonorad() {
+    if (!FROM_APP) return;
+    each(document.querySelectorAll('[style*="url(hi/"]'), function (el) {
+      el.setAttribute('style', el.getAttribute('style').replace(/url\(hi\//g, 'url(' + ICONS));
+    });
+  }
+  function begin() {
+    iconsFromSonorad();
+    api('state').then(render).catch(function () { /* the socket brings it */ });
+    if (IN_APP) tellShown();
+    connect();
+    loadHome();
   }
 
   // ---------- start ----------
+  // the page under the splash is laid out only now (body.booting in app.css): nothing of it was drawn
+  // while the way in ran
+  document.body.classList.remove('booting');
   splashBegin();
   if (/[?&]open=player\b/.test(params) || launchedForPlayer()) wantPlayer = Date.now();
   if (IN_APP) guardScreenSaver();
   setTv(/[?&]tv\b/.test(params) || (!/[?&]notv\b/.test(params) && (IN_APP || /Web0S|webOS/i.test(navigator.userAgent))));
-  api('state').then(render).catch(function () { /* the socket brings it */ });
-  if (IN_APP) tellShown();
-  connect();
-  loadHome();
+  if (IN_APP) {
+    startSonorad();
+    untilAnswering(begin, true);
+  } else {
+    begin();
+  }
 })();

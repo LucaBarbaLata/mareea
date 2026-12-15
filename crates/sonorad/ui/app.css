@@ -214,6 +214,8 @@ body.player-open .eq i, body.hero-away .hero .eq i, body.player-open .trk.now .n
 /* the way in from the splash (splash.css): Home is drawn under it but held back, and comes up as the
    black lifts: the top bar down, the hero up, then the rows rise (their .reveal, held by rows-wait) */
 body.splashing #top, body.splashing #hero { opacity: 0; }
+/* nothing of the app is laid out or drawn until app.js runs (splash.js loads it after the way in) */
+body.booting > :not(#splash) { display: none; }
 body.rows-wait #sections.reveal .section { animation-play-state: paused; }
 body.entering #top { animation: enterTop .8s var(--ease) .25s both; }
 body.entering #hero { animation: enterHero .9s var(--ease) .32s both; }

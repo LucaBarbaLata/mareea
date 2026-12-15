@@ -1,7 +1,8 @@
 # Builds build/com.lucariki.musiclite_<version>_all.ipk: the whole Music Lite app, which carries
 # sonorad and starts it itself (bin/start.sh), so nothing of it runs while the app is closed.
 # Run from this folder after building sonorad for the TV: python3 build_ipk.py
-#   app/       the loader, bin/start.sh, the ALSA route and Soloist's scripts and configs
+#   app/       appinfo.json (main: ui/index.html), the icons, bin/start.sh, the ALSA route and Soloist's
+#              scripts and configs
 #   ../ui/     the page sonorad serves, as ui/
 #   runtime/   Soloist's runtime (rt/, pa/, shim/), not in git: copy it from a TV that has it
 #              (/media/developer/sonorad/soloist) or build it with tools/soloist

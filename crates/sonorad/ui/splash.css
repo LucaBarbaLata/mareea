@@ -1,9 +1,8 @@
 /* The splash: what Music Lite shows from the launch until Home is drawn under it, then the way in.
-   The loader (webos/app/index.html, from the app's folder) and sonorad's page (index.html) both draw
-   it from this file with the same markup, and splash.js resumes it where the loader was, so the
-   hand-over between the two pages does not show (Luca, 2026-12-15: a logo lockup with a soft light
-   behind it; and a way in when the app opens, and a way out once it has loaded). The light behind
-   opens up and the icon pops in alone in the middle, the name comes out of it to the right while the
+   index.html draws it first thing (the TV app opens that page from its own folder) and splash.js
+   runs it, then loads the app (Luca, 2026-12-15: a logo lockup with a soft light
+   behind it; and a way in when the app opens, and a way out once it has loaded). The icon pops in
+   alone in the middle with its halo, the name comes out of it to the right while the
    icon moves left (`.open`), then a glow breathes on both until Home is ready (`.glow`). The ways in
    fill only backwards, so the way out's transitions still move the same properties afterwards.
    Transform and opacity only, and no filter: the glows are shadows painted once, and only their

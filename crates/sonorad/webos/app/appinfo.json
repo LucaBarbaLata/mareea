@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "vendor": "lucariki",
   "type": "web",
-  "main": "index.html",
+  "main": "ui/index.html",
   "title": "Music Lite",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",

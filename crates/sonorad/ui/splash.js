@@ -1,17 +1,30 @@
-// Runs the splash (splash.css) from the app's launch: the icon pops in alone in the middle, at
-// OPEN_AT the name comes out of it to the right (`.open`), at GLOW_AT the glow starts breathing
-// (`.glow`). The loader and sonorad's page both run it, timed from the launch (the loader's own
-// start, or `boot=` in the page's address), so the page goes on where the loader was: a stage
-// already past is put in place at once. The way in counts its frames into window.splashIntro.
-// Runs right after the splash's markup, before the first paint. Chromium 79.
-// Next (Luca, 2026-12-15): one page from the IPK, and app.js loaded only once the glow breathes.
+// Runs the splash (splash.css) from the app's launch, and only then the app: the icon pops in alone
+// in the middle, at OPEN_AT the name comes out of it to the right (`.open`), at GLOW_AT the glow
+// starts breathing (`.glow`), and at LOAD_AT app.js is loaded, which starts sonorad and draws Home
+// under the splash (Luca, 2026-12-15: "start loading once the opening animation is over and the
+// loading glow comes"), so nothing competes with the way in on the TV. The page is the app's own
+// (file://), so there is no hand-over to another page either. Outside the TV app (a laptop, a test)
+// there is no splash and app.js comes at once. The way in counts its frames into
+// window.splashIntro, which app.js logs. Runs right after the splash's markup, before the first
+// paint. Chromium 79.
 (function () {
-  var OPEN_AT = 700, GLOW_AT = 1650, BREATH = 2400;
+  var OPEN_AT = 700, GLOW_AT = 1650, LOAD_AT = GLOW_AT, BREATH = 2400;
   var splash = document.getElementById('splash');
-  if (!splash) return;
-  var m = /[?&]boot=(\d+)/.exec(location.search);
+  var inApp = location.protocol === 'file:' || /[?&]app\b/.test(location.search);
   var t = window.performance && performance.timing;
-  var launched = m ? +m[1] : (t && t.navigationStart) || Date.now();
+  var launched = (t && t.navigationStart) || Date.now();
+
+  // app.js once the page is parsed (a script added from here would otherwise run before it is)
+  function load() {
+    function add() {
+      var script = document.createElement('script');
+      script.src = 'app.js';
+      document.body.appendChild(script);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', add);
+    else add();
+  }
+  if (!splash || !inApp) { load(); return; }
 
   var gone = Math.max(0, Date.now() - launched);
   var word = splash.querySelector('.splash-word');
@@ -47,11 +60,12 @@
     var glows = splash.querySelectorAll('.splash-shine, .splash-halo');
     for (var j = 0; j < glows.length; j++) glows[j].style.animationDelay = Math.min(0, phase) + 'ms';
   }
-  // a stage still to come at its time; one already past (the page after the loader) in place at once
+  // a stage still to come at its time; one already past (a page opened late) in place at once
   function at(when, fn) {
     if (gone >= when) instantly(fn);
     else setTimeout(fn, when - gone);
   }
   at(OPEN_AT, function () { splash.classList.add('open'); });
   at(GLOW_AT, function () { breathe(); splash.classList.add('glow'); });
+  setTimeout(load, Math.max(0, LOAD_AT - gone));
 })();
