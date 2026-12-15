@@ -34,6 +34,12 @@ mkdir -p "$D" && chmod 700 "$D"
 cp "$A/asoundrc" "$D/.asoundrc"
 # the Spotify credentials only for root: librespot warns when anyone else could read them
 [ -d "$D/.local" ] && chmod -R go-rwx "$D/.local" 2>/dev/null
+# Soloist's PulseAudio starts beside Spotify's sign-in rather than after it, when Soloist is paired
+# and switched on (soloist/src/lib.rs: settings/Users/*-user, no "off"); run.sh then finds it up
+S=$D/.local/share/sonora/accounts/spotify/soloist
+if ls -d "$S/data/settings/Users/"*-user >/dev/null 2>&1 && [ ! -f "$S/off" ]; then
+  setsid "$A/soloist/pa.sh" </dev/null >/dev/null 2>&1 &
+fi
 
 # a session of its own: nothing that ends Homebrew Channel's service takes it along
 setsid nohup sh -c '

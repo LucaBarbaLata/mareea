@@ -922,6 +922,10 @@ struct App {
     genres: Mutex<Option<Genres>>,
     /// Genre pages lately opened, by genre id.
     genre_pages: Mutex<HashMap<String, GenrePage>>,
+    /// Held while the home feed or the genres are read from Spotify, so a look that comes meanwhile
+    /// (the UI's first one, while the read-ahead reads) takes that read's answer instead of a second.
+    home_reading: tokio::sync::Mutex<()>,
+    genres_reading: tokio::sync::Mutex<()>,
     /// Counts the Music app's comings and goings, so a close waits for the latest one.
     ui_turn: AtomicU64,
     /// Whether the Music app is off the TV's screen, or closed.
@@ -1269,7 +1273,9 @@ impl App {
                 listed = false;
                 link.send(Request::Observe);
                 log::info!(
-                    "connect: Soloist is on the device list as the TV, this device only watches"
+                    "connect: Soloist is on the device list as the TV, this device only watches \
+                     ({} ms after the start)",
+                    since_start()
                 );
             } else if !listed && down_since.is_some_and(|since| since.elapsed() >= SOLOIST_GONE) {
                 listed = true;
@@ -3160,8 +3166,15 @@ impl App {
         Ok(kept)
     }
 
-    /// Reads the home feed and keeps it.
+    /// Reads the home feed and keeps it, or waits for the read under way and takes its answer.
     async fn read_home(&self) -> Result<Arc<Vec<SectionDto>>> {
+        let asked = Instant::now();
+        let _reading = self.home_reading.lock().await;
+        if let Some((at, kept)) = locked(&self.home).as_ref()
+            && *at >= asked
+        {
+            return Ok(kept.clone());
+        }
         let feed = self.api.home().await?;
         let sections = Arc::new(sections(&feed.sections));
         *locked(&self.home) = Some((Instant::now(), sections.clone()));
@@ -3188,6 +3201,13 @@ impl App {
     /// Reads the browse categories and keeps them. An empty answer is not kept, so the next
     /// look asks again.
     async fn read_genres(&self) -> Result<Arc<Vec<ItemDto>>> {
+        let asked = Instant::now();
+        let _reading = self.genres_reading.lock().await;
+        if let Some((at, kept)) = locked(&self.genres).as_ref()
+            && *at >= asked
+        {
+            return Ok(kept.clone());
+        }
         let list: Vec<ItemDto> = self
             .api
             .genres()
@@ -3570,6 +3590,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         home: Mutex::new(None),
         genres: Mutex::new(None),
         genre_pages: Mutex::new(HashMap::new()),
+        home_reading: tokio::sync::Mutex::new(()),
+        genres_reading: tokio::sync::Mutex::new(()),
         ui_turn: AtomicU64::new(0),
         ui_away: AtomicBool::new(true),
         ui_covered: AtomicBool::new(false),
@@ -3839,6 +3861,10 @@ pub async fn run(session: ProviderSession) -> Result<()> {
     let bind = std::env::var("SONORAD_BIND").unwrap_or_else(|_| "127.0.0.1:8961".to_owned());
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     println!("sonorad: listening on http://{bind}");
+    log::info!(
+        "serve: answering {} ms after the start, Spotify's sign-in included",
+        since_start()
+    );
     axum::serve(
         listener,
         router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -3949,6 +3975,13 @@ async fn front_app() -> Option<String> {
     let answer = crate::luna::ask(FOREGROUND, "{}").await.ok()?;
     let value: serde_json::Value = serde_json::from_str(answer.trim()).ok()?;
     value.get("appId")?.as_str().map(str::to_owned)
+}
+
+/// How long ago sonorad started, in milliseconds.
+fn since_start() -> u128 {
+    crate::STARTED
+        .get()
+        .map_or(0, |started| started.elapsed().as_millis())
 }
 
 const FOREGROUND: &str = "luna://com.webos.applicationManager/getForegroundAppInfo";

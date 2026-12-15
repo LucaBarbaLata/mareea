@@ -2,8 +2,8 @@
 //! Step 2: sign in once, probe the catalog, play search results through Sonora's engine.
 
 use std::io::Write as _;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use music::equalizer::{Curve, EqualizerWriter};
@@ -23,7 +23,11 @@ mod sheets;
 mod solo;
 mod tv_volume;
 
+/// When the process started, for the startup times `serve` logs.
+pub static STARTED: OnceLock<Instant> = OnceLock::new();
+
 fn main() -> Result<()> {
+    STARTED.get_or_init(Instant::now);
     // the ALSA route's pacat end runs before anything else starts (see pipe.rs)
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {

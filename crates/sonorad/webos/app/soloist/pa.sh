@@ -22,9 +22,22 @@ if [ "$1" = stop ]; then
   exit 0
 fi
 
+# waits up to 10 s for the socket, a tenth of a second at a time where sleep takes fractions
+socket() {
+  i=0
+  while [ ! -S "$R/native" ] && [ $i -lt 100 ]; do
+    sleep 0.1 2>/dev/null || { sleep 1; i=$((i+9)); }
+    i=$((i+1))
+  done
+  [ -S "$R/native" ]
+}
+
 mkdir -p "$R" && chmod 700 "$R"
-if [ -f "$R/pa.pid" ] && kill -0 "$(cat "$R/pa.pid")" 2>/dev/null && [ -S "$R/native" ]; then
-  exit 0
+# running, or still starting: bin/start.sh starts it beside Spotify's sign-in, run.sh asks again later
+if [ -f "$R/pa.pid" ] && kill -0 "$(cat "$R/pa.pid")" 2>/dev/null; then
+  socket && exit 0
+  echo "pa.sh: the private PulseAudio runs but has no socket, see $L" >&2
+  exit 1
 fi
 [ -f "$L" ] && [ "$(wc -c <"$L")" -gt 262144 ] && : >"$L"
 rm -f "$R/native" "$R/out"
@@ -38,9 +51,7 @@ env -u PULSE_SERVER -u PULSE_COOKIE -u XDG_RUNTIME_DIR \
 PA=$!
 echo "$PA" >"$R/pa.pid"
 
-i=0
-while [ ! -S "$R/native" ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
-[ -S "$R/native" ] || { echo "pa.sh: the private PulseAudio did not start, see $L" >&2; exit 1; }
+socket || { echo "pa.sh: the private PulseAudio did not start, see $L" >&2; exit 1; }
 
 # the FIFO into webOS's PulseAudio, for as long as the private one runs (pacat again if it ends)
 nohup sh -c "while kill -0 $PA 2>/dev/null; do
