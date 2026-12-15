@@ -27,7 +27,7 @@
 //! POST /api/perf      (body: text)     what a bench measured, written to the log
 //! GET  /api/settings  what the Settings page shows; POST with {"<name>": <value>} changes some of it
 //! GET  /api/about     versions, the TV, memory and disk; POST /api/cache/clear  Soloist's kept songs
-//! POST /api/ui?shown=true|false  the TV's Music app came on screen or left it (closed after 30 s away)
+//! POST /api/ui?shown=true|false  the TV's Music app came on screen or left it (left, sonorad ends)
 //! POST /api/here          moves what plays on another device to this one
 //! POST /api/sleep?min=    stops the music and turns the TV off after so many minutes, once the song
 //!                     that plays then ends (0: not any more); /api/sleep?song=true  once this one ends
@@ -39,6 +39,8 @@
 //! the status is that playback (`remote` names the device), and pause, resume, toggle, next,
 //! prev, seek, shuffle, repeat and queue/add steer that device instead of this one.
 //! Anything else is served from $SONORAD_UI (default ./ui).
+//! It lives only as long as the Music Lite app: the app starts it (`bin/start.sh`), and it stops the
+//! music and ends once the app leaves the screen or no page of it stays connected (`App::quit`).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -92,9 +94,8 @@ const SLIDER_LEAP: f32 = 0.1;
 /// How often it is looked at whether Soloist's cached songs can be brought back to their limit, which
 /// it goes past by itself (`keep_cache_small`).
 const TRIM_LOOK: Duration = Duration::from_secs(30);
-/// How long nothing has to have played on the TV for that, with the Music app on screen and without.
+/// How long nothing has to have played on the TV for that. It is done at the end in any case.
 const TRIM_QUIET: Duration = Duration::from_secs(5 * 60);
-const TRIM_AWAY: Duration = Duration::from_secs(30);
 /// Past how many megabytes it is done while the TV plays too: the partition has 1.5 GB for them.
 const TRIM_FULL_MB: u64 = 1024;
 /// How long Soloist may be off the device list before this device lists itself again.
@@ -124,12 +125,24 @@ const GENRE_FRESH: Duration = Duration::from_secs(10 * 60);
 const GENRES_KEPT: usize = 12;
 /// How many lyrics sheets are kept; the oldest goes first.
 const LYRICS_KEPT: usize = 50;
-/// The TV's Music app.
-const MUSIC_APP: &str = "com.lucariki.music";
+/// The TV's Music Lite app, which carries sonorad and starts it (`bin/start.sh`).
+const MUSIC_APP: &str = "com.lucariki.musiclite";
 /// What is in front instead of the Music app without the app having been left.
 const SCREEN_SAVER_APP: &str = "com.webos.app.screensaver";
-/// How long the Music app may stay off the screen before it is closed to free its memory.
-const CLOSE_AWAY_AFTER: Duration = Duration::from_secs(30);
+/// How long the app may be off the screen before the music stops and sonorad ends: long enough
+/// for the application manager to name what came in front.
+const LEAVE_GRACE: Duration = Duration::from_secs(2);
+/// How often it is looked at again while the screen saver is over the app.
+const COVERED_LOOK: Duration = Duration::from_secs(5);
+/// How long a starting sonorad waits for the app's page to connect, and how long it goes on once
+/// none is connected (the app crashed, or was closed without a word), before it ends.
+const FIRST_CONNECT: Duration = Duration::from_secs(60);
+const ALONE_AFTER: Duration = Duration::from_secs(20);
+const ALONE_LOOK: Duration = Duration::from_secs(5);
+/// How long the pause and the leave from the device list get to go out before sonorad ends.
+const QUIT_FLUSH: Duration = Duration::from_millis(1200);
+/// How long trimming Soloist's cached songs may hold up the end.
+const QUIT_TRIM: Duration = Duration::from_secs(5);
 /// The songs at the top of an artist page.
 const ARTIST_TOP: usize = 5;
 /// How many songs the catalogue is told an artist page already ranks: as many as it ranks itself,
@@ -915,6 +928,8 @@ struct App {
     ui_away: AtomicBool,
     /// Whether the screen saver is what it is off the screen for.
     ui_covered: AtomicBool,
+    /// Set once sonorad is on its way out (`quit`).
+    quitting: AtomicBool,
     /// Counts Spotify Connect starts, so a start tried again gives way to a later one.
     start_turn: AtomicU64,
     /// The playlists Spotify keeps the radios read here as, by the song's id.
@@ -1265,9 +1280,9 @@ impl App {
     }
 
     /// Brings Soloist's cached songs back to their limit once nothing has played on the TV for a
-    /// while, less of it once the Music app is away, and once for each time it goes quiet. While the
-    /// TV plays they are left alone up to `TRIM_FULL_MB` (Luca, 2026-12-02). What another device
-    /// plays does not count: it is not in that cache.
+    /// while, once for each time it goes quiet, and at the end (`quit`). While the TV plays they are
+    /// left alone up to `TRIM_FULL_MB` (Luca, 2026-12-02). What another device plays does not
+    /// count: it is not in that cache.
     async fn keep_cache_small(self: Arc<Self>) {
         let trim = |over| tokio::task::spawn_blocking(move || soloist::trim_cache(over));
         let mut quiet: Option<Instant> = None;
@@ -1282,11 +1297,7 @@ impl App {
                 continue;
             }
             let since = *quiet.get_or_insert_with(Instant::now);
-            let patience = match self.ui_away.load(Ordering::Acquire) {
-                true => TRIM_AWAY,
-                false => TRIM_QUIET,
-            };
-            if !trimmed && since.elapsed() >= patience {
+            if !trimmed && since.elapsed() >= TRIM_QUIET {
                 trimmed = true;
                 trim(0).await.ok();
             }
@@ -3217,9 +3228,9 @@ impl App {
         Ok(page)
     }
 
-    /// The Music app came on screen or left it. Left for `CLOSE_AWAY_AFTER`, it is closed so
-    /// WebAppMgr frees its memory; coming back before that keeps it as it was. It is not closed
-    /// while it (or the screen saver over it) is in front, whatever the last word was.
+    /// The Music app came on screen or left it. Left for `LEAVE_GRACE`, the music stops and
+    /// sonorad ends (`quit`): nothing of the app goes on once it is gone (Luca, 2026-12-15). The
+    /// screen saver over it is not a leave, so the music goes on under it until another app comes.
     fn ui_seen(self: &Arc<Self>, shown: bool) {
         let turn = self.ui_turn.fetch_add(1, Ordering::AcqRel) + 1;
         self.ui_away.store(!shown, Ordering::Release);
@@ -3228,17 +3239,18 @@ impl App {
             log::info!("ui: the Music app is on screen");
             return;
         }
-        log::info!("ui: the Music app left the screen, closing it in 30 s");
+        log::info!("ui: the Music app left the screen");
         let app = self.clone();
         tokio::spawn(async move {
+            let mut wait = LEAVE_GRACE;
             let front = loop {
-                tokio::time::sleep(CLOSE_AWAY_AFTER).await;
+                tokio::time::sleep(wait).await;
                 if app.ui_turn.load(Ordering::Acquire) != turn {
                     return;
                 }
                 let front = front_app().await.unwrap_or_default();
                 if front == MUSIC_APP {
-                    return log::info!("ui: not closing the Music app, it is in front");
+                    return log::info!("ui: the Music app is in front again");
                 }
                 if front != SCREEN_SAVER_APP {
                     app.ui_covered.store(false, Ordering::Release);
@@ -3246,17 +3258,67 @@ impl App {
                 }
                 // looked at again, as another app can come after the screen saver
                 if !app.ui_covered.swap(true, Ordering::AcqRel) {
-                    log::info!("ui: not closing the Music app, the screen saver is over it");
+                    log::info!("ui: the screen saver is over the Music app, the music goes on");
                 }
+                wait = COVERED_LOOK;
             };
-            let payload = format!(r#"{{"id":"{MUSIC_APP}"}}"#);
-            match crate::luna::call(CLOSE_APP, &payload).await {
-                Ok(()) => {
-                    log::info!("ui: closed the Music app after 30 s away (in front: {front})")
-                }
-                Err(error) => log::warn!("ui: cannot close the Music app: {error:#}"),
-            }
+            let front = match front.is_empty() {
+                true => "nothing".to_owned(),
+                false => front,
+            };
+            app.quit(&format!("the Music app left the screen for {front}"))
+                .await;
         });
+    }
+
+    /// Ends sonorad once no page of the app has been connected for a while: the app crashed, or
+    /// was closed without saying so. A page on another device on the network counts too.
+    async fn stay_with_app(self: Arc<Self>) {
+        let mut alone = Some(Instant::now());
+        let mut patience = FIRST_CONNECT;
+        loop {
+            tokio::time::sleep(ALONE_LOOK).await;
+            if self.tx.receiver_count() > 0 {
+                alone = None;
+                patience = ALONE_AFTER;
+                continue;
+            }
+            let since = *alone.get_or_insert_with(Instant::now);
+            if since.elapsed() >= patience {
+                return self.quit("no page of the Music app is connected").await;
+            }
+        }
+    }
+
+    /// Stops what plays on the TV, takes this device off the account's device list, closes the
+    /// app if it still runs and ends sonorad with 0, which `bin/start.sh` takes as the end:
+    /// Soloist ends with it and the script stops its PulseAudio. What another device plays goes
+    /// on. Only the first call does anything.
+    async fn quit(self: Arc<Self>, why: &str) {
+        if self.quitting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        log::info!("serve: {why}, stopping the music and ending");
+        self.halt();
+        if let Some(link) = &self.link {
+            link.send(Request::Enable(false));
+        }
+        tokio::time::sleep(QUIT_FLUSH).await;
+        // the next launch then starts sonorad again, where a page kept in the background would not
+        let payload = format!(r#"{{"id":"{MUSIC_APP}"}}"#);
+        if let Err(error) = crate::luna::call(CLOSE_APP, &payload).await {
+            log::debug!("serve: cannot close the Music app: {error:#}");
+        }
+        if self.soloist {
+            let trim = tokio::task::spawn_blocking(|| soloist::trim_cache(0));
+            if tokio::time::timeout(QUIT_TRIM, trim).await.is_err() {
+                log::warn!(
+                    "serve: trimming Soloist's cached songs took too long, left for next time"
+                );
+            }
+        }
+        log::info!("serve: ended");
+        std::process::exit(0);
     }
 }
 
@@ -3511,6 +3573,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         ui_turn: AtomicU64::new(0),
         ui_away: AtomicBool::new(true),
         ui_covered: AtomicBool::new(false),
+        quitting: AtomicBool::new(false),
         start_turn: AtomicU64::new(0),
         radios: Mutex::new(HashMap::new()),
         songs: Mutex::new(HashMap::new()),
@@ -3601,6 +3664,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         tokio::spawn(app.clone().keep_cache_small());
     }
     tokio::spawn(app.clone().forget_asleep());
+    tokio::spawn(app.clone().stay_with_app());
     tokio::spawn(app.clone().keep_up());
 
     let autoplay = app.clone();
@@ -3772,7 +3836,7 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         ))
         .with_state(app);
 
-    let bind = std::env::var("SONORAD_BIND").unwrap_or_else(|_| "127.0.0.1:8960".to_owned());
+    let bind = std::env::var("SONORAD_BIND").unwrap_or_else(|_| "127.0.0.1:8961".to_owned());
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     println!("sonorad: listening on http://{bind}");
     axum::serve(
@@ -3783,8 +3847,8 @@ pub async fn run(session: ProviderSession) -> Result<()> {
     Ok(())
 }
 
-/// Ends sonorad, which is started again in 3 s (`tv/61-sonorad`): going on without the engine or
-/// Spotify Connect, it would answer and hear nothing.
+/// Ends sonorad with 1, which `bin/start.sh` starts again a few times while the app is open: going
+/// on without the engine or Spotify Connect, it would answer and hear nothing.
 fn start_over(why: &str) -> ! {
     log::error!("serve: {why}, starting over");
     std::process::exit(1);

@@ -8,8 +8,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 const SYSTEM: &str = "luna://com.webos.service.tv.systemproperty/getSystemInfo";
-/// The Music app on the TV, which only loads the page sonorad serves.
-const LOADER: &str = "/media/developer/apps/usr/palm/applications/com.lucariki.music/appinfo.json";
+/// The Music Lite app on the TV, which carries sonorad and starts it.
+const LOADER: &str =
+    "/media/developer/apps/usr/palm/applications/com.lucariki.musiclite/appinfo.json";
 const MB: u64 = 1 << 20;
 
 #[derive(Serialize)]

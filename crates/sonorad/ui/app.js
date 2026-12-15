@@ -6,6 +6,9 @@
               PLAY: 415, PAUSE: 19, STOP: 413, FF: 417, RW: 412 };
   var params = location.search;
   var IN_APP = /[?&]app\b/.test(params);
+  // The TV app this page runs in: it carries sonorad, and its bin/start.sh starts it.
+  var APP_ID = 'com.lucariki.musiclite';
+  var START = 'sh /media/developer/apps/usr/palm/applications/' + APP_ID + '/bin/start.sh';
   if (/[?&]lite\b/.test(params)) document.body.classList.add('lite');
   // The TV (Chromium 79 on a Mali GPU) gets a cheaper look: no blur, no backdrop-filter, no masks,
   // instant scrolling, an ambient painted from a few cover colours. ?tv forces it, ?notv turns it off.
@@ -112,6 +115,24 @@
     reachable = ok;
     $('offline').classList.toggle('hidden', ok);
     if (ok && !homeLoaded) loadHome();
+    if (!ok) reviveSoon();
+  }
+
+  // sonorad lives only while the app does, and bin/start.sh starts it again a few times when it
+  // stops by itself. Past that, or once it ended while this page stayed open, the page on screen
+  // starts it through Homebrew Channel (start.sh does nothing while it runs).
+  var REVIVE_AFTER = 8000, REVIVE_AGAIN = 30000;
+  var reviving = null;
+  function reviveSoon() {
+    if (!IN_APP || reviving) return;
+    reviving = setTimeout(function () {
+      reviving = null;
+      if (reachable !== false) return;
+      if (document.hidden) { reviveSoon(); return; }
+      report('ui: sonorad is not answering, starting it again');
+      luna('luna://org.webosbrew.hbchannel.service/exec', { command: START }, function () {});
+      reviving = setTimeout(function () { reviving = null; if (reachable === false) reviveSoon(); }, REVIVE_AGAIN);
+    }, REVIVE_AFTER);
   }
 
   // `timing`, when given, gets how long the answer took to start (wait) and to read and parse (parse).
@@ -1838,7 +1859,7 @@
   // which a luna-send from sonorad never is, so the app registers through its own Luna connection
   // (PalmServiceBridge) and refuses while something plays in the full-screen player and the app is in front.
   var SAVER = 'luna://com.webos.service.tvpower/power/';
-  var SAVER_CLIENT = 'com.lucariki.music';
+  var SAVER_CLIENT = APP_ID;
   var saverBridge = null;   // kept alive: dropping it ends the subscription
   function luna(uri, params, onReply) {
     if (typeof window.PalmServiceBridge !== 'function') return null;
@@ -3285,12 +3306,12 @@
     if (on !== scrolled) { scrolled = on; document.body.classList.toggle('scrolled', on); }
   }, { passive: true });
 
-  // ---------- the TV app's comings and goings: sonorad closes it after 30 s off the screen ----------
-  // so WebAppMgr frees its memory; coming back before that finds it as it was.
+  // ---------- the TV app's comings and goings: once it leaves the screen, sonorad stops the ----------
+  // music, closes the app and ends; the screen saver over it is no leave.
   function tellShown() {
     var url = '/api/ui?shown=' + !document.hidden;
     if (navigator.sendBeacon && document.hidden) navigator.sendBeacon(url);
-    else fetch(url, { method: 'POST' }).catch(function () {});
+    else fetch(url, { method: 'POST' }).catch(function () { online(false); });
   }
   if (IN_APP) {
     document.addEventListener('visibilitychange', tellShown);

@@ -1,10 +1,10 @@
 {
-  "id": "com.lucariki.music",
-  "version": "1.0.1",
+  "id": "com.lucariki.musiclite",
+  "version": "0.0.0",
   "vendor": "lucariki",
   "type": "web",
   "main": "index.html",
-  "title": "Music",
+  "title": "Music Lite",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
   "bgColor": "#000000",

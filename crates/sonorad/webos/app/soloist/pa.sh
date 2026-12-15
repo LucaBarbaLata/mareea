@@ -3,11 +3,24 @@
 # LG fork) drops every client that is not LG's own libpulse when it creates a stream, and Soloist's
 # libpulse 16 is not LG's, so Soloist gets a stock PulseAudio 16.1 (Ubuntu 24.04 armhf, through the
 # Soloist runtime in rt/) whose only sink writes into a FIFO; LG's pacat (`sonorad pacat`) reads that
-# into webOS's PulseAudio, the same way sonorad's own output gets there. Log: /tmp/sonorad-pa.log
-D=/media/developer/sonorad/soloist
-R=/tmp/sonorad-pa
-L=/tmp/sonorad-pa.log
-SONORAD=/media/developer/sonorad/sonorad
+# into webOS's PulseAudio, the same way sonorad's own output gets there. Log: /tmp/musiclite-pa.log
+# `pa.sh stop` ends all of it: bin/start.sh does that once sonorad has ended, as nothing of the app
+# is to outlive it. Its own folder and paths are apart from the old Music app's (/tmp/sonorad-pa),
+# so the two never share a PulseAudio.
+D=$(cd "${0%/*}" && pwd)
+R=/tmp/musiclite-pa
+L=/tmp/musiclite-pa.log
+SONORAD=$(cd "$D/../bin" && pwd)/sonorad
+
+if [ "$1" = stop ]; then
+  # the loop first, so it starts no pacat again; pacat could wait on the FIFO for good
+  for what in reader pacat pa; do
+    [ -f "$R/$what.pid" ] && kill "$(cat "$R/$what.pid")" 2>/dev/null
+    rm -f "$R/$what.pid"
+  done
+  rm -f "$R/native" "$R/out"
+  exit 0
+fi
 
 mkdir -p "$R" && chmod 700 "$R"
 if [ -f "$R/pa.pid" ] && kill -0 "$(cat "$R/pa.pid")" 2>/dev/null && [ -S "$R/native" ]; then
@@ -31,7 +44,9 @@ while [ ! -S "$R/native" ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
 
 # the FIFO into webOS's PulseAudio, for as long as the private one runs (pacat again if it ends)
 nohup sh -c "while kill -0 $PA 2>/dev/null; do
-  $SONORAD pacat --raw --format=s16le --rate=44100 --channels=2 --latency-msec=150 --client-name=Soloist <$R/out
+  $SONORAD pacat --raw --format=s16le --rate=44100 --channels=2 --latency-msec=150 --client-name=Soloist <$R/out &
+  echo \$! >$R/pacat.pid
+  wait \$!
   sleep 1
 done" </dev/null >>"$L" 2>&1 &
 echo "$!" >"$R/reader.pid"

@@ -1,13 +1,15 @@
 #!/bin/sh
-# Puts sonorad, its UI, its autostart and the Music app on the TV.
+# Installs the Music Lite app on the TV: one IPK with sonorad, its UI and Soloist's runtime, which
+# runs only while the app is open (bin/start.sh). The old Music app and its sonorad in
+# /media/developer/sonorad are never touched; at the first install their Spotify sign-in, Soloist's
+# key and the Soloist program are copied into Music Lite's data (/media/developer/musiclite).
 # Build first (from ~/sonora):
 #   cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28
 # Then: ./deploy.sh [tv-address|tv] [all|ui]
 #   tv-address  default 192.168.0.16 ("tv" means the default too)
-#   ui          swaps only the web UI: sonorad keeps running, the music does not stop
-# The Music app (IPK) is installed through Homebrew Channel only when its version changed
-# (FORCE_IPK=1 installs it anyway); appInstallService/dev/install does nothing on this TV.
-# If the Music app is in front, it is relaunched so it loads the new UI.
+#   ui          swaps only the web UI inside the installed app
+# The IPK goes in through Homebrew Channel, from a one-off HTTP server on the TV's loopback (node).
+# If Music Lite is in front, it is relaunched so it starts the new build.
 set -e
 case "${1:-tv}" in
   tv) TV=192.168.0.16 ;;
@@ -15,102 +17,88 @@ case "${1:-tv}" in
 esac
 MODE="${2:-all}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-BIN="$HERE/../../target/armv7-unknown-linux-gnueabi/release/sonorad"
 
 [ -f "$HERE/ui/fonts/Inter-Regular.woff2" ] || { echo "ui/fonts is missing the WOFF2 subsets of Inter: see \"Fonts\" in CLAUDE.md"; exit 1; }
-tar czf /tmp/sonorad-ui.tgz -C "$HERE" ui
-
 if [ "$MODE" = ui ]; then
+  tar czf /tmp/musiclite-ui.tgz -C "$HERE" ui
   echo "copying the UI to $TV"
-  scp -O -q /tmp/sonorad-ui.tgz "root@$TV:/tmp/"
-  FILES=""
-  IPK=""
+  scp -O -q /tmp/musiclite-ui.tgz "root@$TV:/tmp/"
+  rm -f /tmp/musiclite-ui.tgz
+  IPK=none
 else
-  [ -f "$BIN" ] || { echo "no binary at $BIN, build it first"; exit 1; }
-  # rebuild the IPK when its sources are newer than the last one built
-  IPK="$(ls "$HERE"/tv/com.lucariki.music_*_all.ipk 2>/dev/null | sort -V | tail -1)"
-  if [ -z "$IPK" ] || [ -n "$(find "$HERE/webos/app" "$HERE/webos/build_ipk.py" -newer "$IPK" 2>/dev/null)" ]; then
-    (cd "$HERE/webos" && python3 build_ipk.py >/dev/null)
-    IPK="$(ls "$HERE"/tv/com.lucariki.music_*_all.ipk | sort -V | tail -1)"
-  fi
-  echo "copying to $TV"
-  scp -O -q "$BIN" /tmp/sonorad-ui.tgz "$HERE/tv/61-sonorad" "$HERE/tv/asoundrc" "$IPK" "root@$TV:/tmp/"
+  IPK="$(cd "$HERE/webos" && python3 build_ipk.py | cut -d' ' -f1)"
+  echo "copying $(basename "$IPK") to $TV"
+  scp -O -q "$IPK" "root@$TV:/tmp/"
+  IPK="$(basename "$IPK")"
 fi
-rm -f /tmp/sonorad-ui.tgz
 
-ssh "root@$TV" MODE="$MODE" IPK="$(basename "${IPK:-none}")" FORCE_IPK="$FORCE_IPK" 'sh -s' <<'REMOTE'
+ssh "root@$TV" MODE="$MODE" IPK="$IPK" TV="$TV" 'sh -s' <<'REMOTE'
 set -e
-D=/media/developer/sonorad
-APP=com.lucariki.music
-mkdir -p "$D"
+APP=com.lucariki.musiclite
+A=/media/developer/apps/usr/palm/applications/$APP
+D=/media/developer/musiclite
+OLD=/media/developer/sonorad/.local/share
 luna() { luna-send -n 1 "$@" </dev/null 2>/dev/null; }
-answering() {
-  i=0
-  while [ $i -lt 30 ]; do
-    curl -fs http://127.0.0.1:8960/api/state >/dev/null 2>&1 && return 0
-    sleep 1; i=$((i+1))
-  done
-  return 1
-}
 FRONT=$(luna luna://com.webos.applicationManager/getForegroundAppInfo '{}' | sed -n 's/.*"appId": *"\([^"]*\)".*/\1/p')
 
-# UI
-rm -rf "$D/ui.new" && mkdir "$D/ui.new" && tar xzf /tmp/sonorad-ui.tgz -C "$D/ui.new"
-rm -rf "$D/ui" && mv "$D/ui.new/ui" "$D/ui" && rm -rf "$D/ui.new" /tmp/sonorad-ui.tgz
-
-if [ "$MODE" != ui ]; then
-  # binary: rename over the old one, which works even while it runs
-  cp /tmp/sonorad "$D/sonorad.new" && chmod 755 "$D/sonorad.new" && mv -f "$D/sonorad.new" "$D/sonorad"
-  rm -f /tmp/sonorad
-
-  # audio route and autostart
-  mv -f /tmp/asoundrc "$D/.asoundrc"
-  cp /tmp/61-sonorad /var/lib/webosbrew/init.d/61-sonorad && chmod 755 /var/lib/webosbrew/init.d/61-sonorad
-  rm -f /tmp/61-sonorad
-
-  # (re)start: the autostart loop brings sonorad back by itself with the new binary
-  if [ -f /tmp/sonorad-loop.pid ] && kill -0 "$(cat /tmp/sonorad-loop.pid)" 2>/dev/null; then
-    killall sonorad 2>/dev/null || true
-    echo "sonorad: restarting with the new build"
-  else
-    killall sonorad 2>/dev/null || true
-    /var/lib/webosbrew/init.d/61-sonorad
-    echo "sonorad: started"
+if [ "$MODE" = ui ]; then
+  [ -d "$A" ] || { echo "Music Lite is not installed yet: deploy it whole first"; exit 1; }
+  rm -rf /tmp/musiclite-ui && mkdir /tmp/musiclite-ui && tar xzf /tmp/musiclite-ui.tgz -C /tmp/musiclite-ui
+  rm -rf "$A/ui" && mv /tmp/musiclite-ui/ui "$A/ui" && rm -rf /tmp/musiclite-ui /tmp/musiclite-ui.tgz
+  echo "Music Lite: UI swapped"
+else
+  # the first time: the old Music app's sign-in, but not its device ids, so the two are apart on
+  # the account's device list; Soloist is paired again for Music Lite (bin/cli.sh soloist pair)
+  NEW=$D/.local/share/sonora
+  if [ ! -f "$NEW/accounts/spotify/credentials.json" ] && [ -f "$OLD/sonora/accounts/spotify/credentials.json" ]; then
+    mkdir -p "$NEW/accounts/spotify/soloist"
+    cp "$OLD/sonora/accounts/spotify/credentials.json" "$NEW/accounts/spotify/"
+    [ -f "$OLD/sonora/accounts/spotify/soloist/key" ] && cp "$OLD/sonora/accounts/spotify/soloist/key" "$NEW/accounts/spotify/soloist/"
+    [ -d "$OLD/sonora/soloist" ] && cp -r "$OLD/sonora/soloist" "$NEW/"
+    chmod 700 "$D" && chmod -R go-rwx "$D/.local"
+    echo "Music Lite: Spotify sign-in, Soloist's key and program copied from the Music app"
   fi
-  sleep 4
-  if answering; then echo "sonorad: answering on :8960"; else echo "sonorad: not answering, see: tail -f /tmp/sonorad.log"; exit 1; fi
 
-  # the Music app, through Homebrew Channel from a URL sonorad serves, when its version changed
-  WANT=$(echo "$IPK" | sed -n 's/.*_\([0-9][0-9.]*\)_all\.ipk$/\1/p')
-  HAVE=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "/media/developer/apps/usr/palm/applications/$APP/appinfo.json" 2>/dev/null)
-  if [ "$WANT" != "$HAVE" ] || [ -n "$FORCE_IPK" ]; then
-    mv -f "/tmp/$IPK" "$D/ui/music.ipk"
-    H=$(sha256sum "$D/ui/music.ipk" | cut -d' ' -f1)
-    luna-send -w 120000 -i luna://org.webosbrew.hbchannel.service/install \
-      "{\"ipkUrl\":\"http://127.0.0.1:8960/music.ipk\",\"ipkHash\":\"$H\",\"subscribe\":true}" </dev/null >/tmp/music-ipk.log 2>&1 &
-    P=$!
-    i=0
-    while [ $i -lt 120 ] && ! grep -q -E '"finished": *true|"returnValue": *false' /tmp/music-ipk.log; do sleep 1; i=$((i+1)); done
-    kill $P 2>/dev/null || true
-    if grep -q '"finished": *true' /tmp/music-ipk.log; then
-      echo "Music: ${HAVE:-nothing} -> $WANT installed"
-    else
-      echo "Music: install failed:"; cat /tmp/music-ipk.log
-    fi
-    rm -f "$D/ui/music.ipk" /tmp/music-ipk.log
+  # Homebrew Channel takes an http URL: a one-off server on the loopback hands it the file
+  H=$(sha256sum "/tmp/$IPK" | cut -d' ' -f1)
+  node -e '
+    var fs = require("fs"), file = process.argv[1];
+    var server = require("http").createServer(function (q, r) {
+      r.writeHead(200, { "Content-Length": fs.statSync(file).size });
+      fs.createReadStream(file).pipe(r);
+    }).listen(0, "127.0.0.1", function () { console.log(server.address().port); });
+    setTimeout(function () { process.exit(0); }, 180000);
+  ' "/tmp/$IPK" >/tmp/musiclite-serve.port 2>&1 &
+  SERVER=$!
+  i=0
+  while [ $i -lt 20 ] && ! grep -q '^[0-9]' /tmp/musiclite-serve.port; do sleep 1; i=$((i+1)); done
+  PORT=$(head -1 /tmp/musiclite-serve.port)
+  luna-send -w 170000 -i luna://org.webosbrew.hbchannel.service/install \
+    "{\"ipkUrl\":\"http://127.0.0.1:$PORT/$IPK\",\"ipkHash\":\"$H\",\"subscribe\":true}" </dev/null >/tmp/musiclite-ipk.log 2>&1 &
+  P=$!
+  i=0
+  while [ $i -lt 170 ] && ! grep -q -E '"finished": *true|"returnValue": *false' /tmp/musiclite-ipk.log; do sleep 1; i=$((i+1)); done
+  kill $P $SERVER 2>/dev/null || true
+  if grep -q '"finished": *true' /tmp/musiclite-ipk.log; then
+    echo "Music Lite: $(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$A/appinfo.json") installed"
   else
-    echo "Music: $HAVE already installed"
-    rm -f "/tmp/$IPK"
+    echo "Music Lite: install failed:"; cat /tmp/musiclite-ipk.log
   fi
+  rm -f "/tmp/$IPK" /tmp/musiclite-ipk.log /tmp/musiclite-serve.port
+  ls -d "$NEW/accounts/spotify/soloist/data/settings/Users/"*-user >/dev/null 2>&1 ||
+    echo "Music Lite: Soloist is not paired yet, it plays through librespot until: sh $A/bin/cli.sh soloist pair"
 fi
 
-# a Music app in front keeps its old page until it is launched again
+# a running app keeps its old sonorad and page until it is launched again: closed, sonorad ends
+# by itself (the watcher's folder goes with it), and the launch starts the new one
 if [ "$FRONT" = "$APP" ]; then
   luna luna://com.webos.applicationManager/closeByAppId "{\"id\":\"$APP\"}" >/dev/null || true
-  sleep 2
+  i=0
+  while [ -d /tmp/musiclite.run ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
   luna luna://com.webos.applicationManager/launch "{\"id\":\"$APP\"}" >/dev/null || true
-  echo "Music: relaunched with the new UI"
+  echo "Music Lite: relaunched"
 fi
+[ -f "$D/token" ] && echo "from the laptop, while the app is open: http://$TV:8961/?token=$(cat "$D/token")"
+true
 REMOTE
-
-echo "done. Open it from the TV's app list (Music), or from the laptop: http://$TV:8960/"
+echo done

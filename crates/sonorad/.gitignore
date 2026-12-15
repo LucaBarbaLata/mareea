@@ -1,3 +1,6 @@
 # built by webos/build_ipk.py
-tv/*.ipk
 webos/build/
+# the old Music app's IPKs, from the soloist and tv branches
+tv/*.ipk
+# the Soloist runtime the IPK carries (rt/, pa/, shim/), copied from the TV or built with tools/soloist
+webos/runtime/

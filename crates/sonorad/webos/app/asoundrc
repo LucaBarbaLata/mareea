@@ -2,6 +2,8 @@
 # The Rust PulseAudio client does not work with webOS's PulseAudio 9, libpulse (pacat) does.
 # `sonorad pacat` shrinks the pipe to one page first (the null slave never paces the writer, so a
 # 64 kB pipe stayed full: 370 ms), then runs pacat; what is heard lags by about --latency-msec + 50 ms.
+# This is librespot's way out, when Soloist is not set up; bin/start.sh copies it to sonorad's
+# $HOME/.asoundrc at every start.
 pcm.!default {
   type plug
   slave { pcm "pacatpipe"; format S16_LE; rate 44100; channels 2 }
@@ -9,6 +11,6 @@ pcm.!default {
 pcm.pacatpipe {
   type file
   slave.pcm "null"
-  file "| /media/developer/sonorad/sonorad pacat --raw --format=s16le --rate=44100 --channels=2 --latency-msec=150"
+  file "| /media/developer/apps/usr/palm/applications/com.lucariki.musiclite/bin/sonorad pacat --raw --format=s16le --rate=44100 --channels=2 --latency-msec=150"
   format "raw"
 }

@@ -1,0 +1,70 @@
+#!/bin/sh
+# Starts Music Lite's sonorad for the app that is opening, unless it runs already, and returns at
+# once: the app runs it as root through Homebrew Channel's exec, which waits for it to end.
+#   sh /media/developer/apps/usr/palm/applications/com.lucariki.musiclite/bin/start.sh
+# Nothing of the app runs while it is closed. sonorad stops the music and ends with 0 once the app
+# leaves the screen (or no page of it stays connected); the watcher started here then stops
+# Soloist's PulseAudio, whatever is left of Soloist, and itself. sonorad ending any other way (the
+# engine or Spotify Connect stopped, a crash) is started again, three times in a row at most.
+# Its data (Spotify's sign-in, Soloist, the settings, the cache) is in /media/developer/musiclite,
+# which outlives a reinstall. Logs: /tmp/musiclite.log, /tmp/musiclite-pa.log. A file named debug
+# there has sonorad and soloist log at debug level.
+A=$(cd "${0%/*}/.." && pwd)
+D=/media/developer/musiclite
+RUN=/tmp/musiclite.run
+L=/tmp/musiclite.log
+NAME=${SONORAD_NAME:-LG webOS TV (Music Lite)}
+
+# one watcher at a time; a folder is made or not in one step, where a pid file is not
+if ! mkdir "$RUN" 2>/dev/null; then
+  pid=$(cat "$RUN/pid" 2>/dev/null)
+  [ -z "$pid" ] && sleep 1 && pid=$(cat "$RUN/pid" 2>/dev/null)
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    exit 0
+  fi
+  # left by a watcher that was killed
+  rm -rf "$RUN"
+  mkdir "$RUN" 2>/dev/null || exit 0
+fi
+
+# an install may not keep the modes
+chmod 755 "$A/bin/sonorad" "$A/soloist/run.sh" "$A/soloist/pa.sh" "$A/soloist/rt/ld-linux-armhf.so.3" \
+  "$A/soloist/pa/pulseaudio" "$A/soloist/pa/pacat" "$A/soloist/pa/pactl" 2>/dev/null
+mkdir -p "$D" && chmod 700 "$D"
+cp "$A/asoundrc" "$D/.asoundrc"
+# the Spotify credentials only for root: librespot warns when anyone else could read them
+[ -d "$D/.local" ] && chmod -R go-rwx "$D/.local" 2>/dev/null
+
+# a session of its own: nothing that ends Homebrew Channel's service takes it along
+setsid nohup sh -c '
+  A=$1 D=$2 L=$3 RUN=$4 NAME=$5
+  cd "$D" || exit 1
+  unset PULSE_SERVER PULSE_RUNTIME_PATH XDG_RUNTIME_DIR
+  LOG="info,symphonia_format_ogg=warn,symphonia_core=warn"
+  [ -f "$D/debug" ] && LOG="$LOG,soloist=debug,sonorad=debug"
+  tries=0
+  while true; do
+    [ -f "$L" ] && [ "$(wc -c <"$L")" -gt 1048576 ] && : >"$L"
+    began=$(date +%s)
+    HOME="$D" SONORA_KEEP_STREAM=1 SONORAD_BIND=0.0.0.0:8961 SONORAD_UI="$A/ui" SONORAD_NAME="$NAME" \
+      SONORA_SOLOIST_LOADER="$A/soloist/run.sh" SONORA_SOLOIST_LIBRARIES="$A/soloist/rt" RUST_LOG="$LOG" \
+      "$A/bin/sonorad" serve >>"$L" 2>&1
+    code=$?
+    [ "$code" = 0 ] && break
+    [ $(($(date +%s) - began)) -gt 120 ] && tries=0
+    tries=$((tries + 1))
+    if [ "$tries" -ge 3 ]; then
+      echo "start.sh: sonorad ended with $code three times in a row, giving up" >>"$L"
+      break
+    fi
+    echo "start.sh: sonorad ended with $code, starting it again" >>"$L"
+    sleep 2
+  done
+  "$A/soloist/pa.sh" stop
+  # Soloist ends with sonorad (the soloist crate ties it to it); this is for one that did not
+  pkill -f "$A/soloist/rt/ld-linux-armhf.so.3" 2>/dev/null
+  echo "start.sh: ended" >>"$L"
+  rm -rf "$RUN"
+' start.sh "$A" "$D" "$L" "$RUN" "$NAME" </dev/null >/dev/null 2>&1 &
+echo "$!" >"$RUN/pid"
+exit 0

@@ -2,9 +2,10 @@
 /api/ (play, pause, like...) is refused before it leaves the page, so nothing plays on the TV.
 
     pip install playwright && playwright install chromium-headless-shell
-    SONORAD_TOKEN=$(ssh root@192.168.0.16 cat /media/developer/sonorad/token) python uitest.py <screenshot dir>
+    SONORAD_TOKEN=$(ssh root@192.168.0.16 cat /media/developer/musiclite/token) python uitest.py <screenshot dir>
 
-SONORAD_URL changes the TV's address (default http://192.168.0.16:8960/). Needs a home feed with an
+SONORAD_URL changes the TV's address (default http://192.168.0.16:8961/; Music Lite has to be open, or
+its sonorad started with bin/start.sh, which this page then keeps running). Needs a home feed with an
 artist card and the library playlist "muzica romaneasca" (Luca's), as on 2026-11-26."""
 import json
 import re
@@ -14,7 +15,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 import os
-BASE = os.environ.get("SONORAD_URL", "http://192.168.0.16:8960/") + "?tv&token=" + os.environ.get("SONORAD_TOKEN", "")
+BASE = os.environ.get("SONORAD_URL", "http://192.168.0.16:8961/") + "?tv&token=" + os.environ.get("SONORAD_TOKEN", "")
 OUT = sys.argv[1]
 DELAY = 2.0  # seconds the list endpoints are held back, so the ghosts can be photographed
 
