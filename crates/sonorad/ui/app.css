@@ -211,6 +211,15 @@ body.player-open .eq i, body.hero-away .hero .eq i, body.player-open .trk.now .n
 #sections.reveal .section:nth-child(3) { animation-delay: .14s; }
 #sections.reveal .section:nth-child(n+4) { animation-delay: .21s; }
 
+/* the way in from the splash (splash.css): Home is drawn under it but held back, and comes up as the
+   black lifts: the top bar down, the hero up, then the rows rise (their .reveal, held by rows-wait) */
+body.splashing #top, body.splashing #hero { opacity: 0; }
+body.rows-wait #sections.reveal .section { animation-play-state: paused; }
+body.entering #top { animation: enterTop .8s var(--ease) .25s both; }
+body.entering #hero { animation: enterHero .9s var(--ease) .32s both; }
+@keyframes enterTop { from { opacity: 0; transform: translateY(-26px); } }
+@keyframes enterHero { from { opacity: 0; transform: translateY(34px) scale(.97); } }
+
 /* min-width: a long title is cut short instead of widening its card */
 .card { position: relative; flex: 0 0 232px; min-width: 0; margin-right: 32px; text-align: left; }
 .card .art, .card .glow {

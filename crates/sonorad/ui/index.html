@@ -3,14 +3,27 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Music</title>
+<title>Music Lite</title>
 <link rel="preload" href="fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/Inter-Medium.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/Inter-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="splash.css">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<!-- the splash (splash.css): the same markup as in webos/app/index.html, keep the two in step -->
+<div id="splash" class="splash" role="status" aria-live="polite">
+  <div class="splash-glow"></div>
+  <div class="splash-center">
+    <div class="splash-logo"><svg width="112" height="112" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 9.5C7 10.8807 5.88071 12 4.5 12C3.11929 12 2 10.8807 2 9.5C2 8.11929 3.11929 7 4.5 7C5.88071 7 7 8.11929 7 9.5ZM7 9.5V2C7.33333 2.5 7.6 4.6 10 5"/><circle cx="10.5" cy="19.5" r="2.5"/><circle cx="20" cy="18" r="2"/><path d="M13 19.5L13 11C13 10.09 13 9.63502 13.2466 9.35248C13.4932 9.06993 13.9938 9.00163 14.9949 8.86504C18.0085 8.45385 20.2013 7.19797 21.3696 6.42937C21.6498 6.24509 21.7898 6.15295 21.8949 6.20961C22 6.26627 22 6.43179 22 6.76283V17.9259"/><path d="M13 13C17.8 13 21 10.6667 22 10"/></svg></div>
+    <div class="splash-title">Music Lite</div>
+    <div class="splash-eq"><i></i><i></i><i></i><i></i><i></i></div>
+    <div id="splash-text" class="splash-text">Loading your music</div>
+  </div>
+</div>
+<script src="splash.js"></script>
+
 <div id="ambient">
   <div id="amb-a" class="amb"></div>
   <div id="amb-b" class="amb"></div>

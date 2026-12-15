@@ -116,6 +116,7 @@
     $('offline').classList.toggle('hidden', ok);
     if (ok && !homeLoaded) loadHome();
     if (!ok) reviveSoon();
+    splashSay(ok ? 'Loading your music' : 'Waiting for the music service');
   }
 
   // sonorad lives only while the app does, and bin/start.sh starts it again a few times when it
@@ -1259,6 +1260,8 @@
       renderHero(!playing());
       if (!homeShownOnce) {
         homeShownOnce = true;
+        homeDrawnAt = Date.now();
+        splashReady();
         var pt = window.performance && performance.timing;
         var drawn = pt ? Date.now() - pt.navigationStart : -1;
         afterFrame(function () {
@@ -3318,7 +3321,87 @@
     document.addEventListener('webOSRelaunch', tellShown);
   }
 
+  // ---------- the splash (splash.css), from the launch until Home is drawn under it ----------
+  // The loader draws the same one, so Music Lite shows it from the launch on. It goes once Home, the
+  // fonts, the hero's picture and the first covers are there (each waited for a little at most), or
+  // after SPLASH_MAX whatever came, and the app comes in under it (body.entering in app.css).
+  // Only in the TV app: a page opened on a laptop or by a test starts without it.
+  var SPLASH_MIN = 900, SPLASH_MAX = 15000, ART_WAIT = 2500, COVERS_WAIT = 1500, FIRST_COVERS = 7;
+  var splashOn = false, homeDrawnAt = 0;
+  function splashSay(text) {
+    var el = $('splash-text');
+    if (splashOn && el && el.textContent !== text) el.textContent = text;
+  }
+  function splashBegin() {
+    var el = $('splash');
+    if (!el) return;
+    if (!IN_APP) { el.parentNode.removeChild(el); return; }
+    splashOn = true;
+    document.body.classList.add('splashing');
+    document.body.classList.add('rows-wait');
+    setTimeout(function () { splashOut('Home took too long'); }, SPLASH_MAX);
+  }
+  // resolves once `url` is loaded, or could not be, or after `most` ms
+  function loaded(url, most) {
+    return new Promise(function (done) {
+      if (!url) { done(); return; }
+      var img = new Image();
+      img.onload = img.onerror = function () { done(); };
+      img.src = url;
+      setTimeout(done, most);
+    });
+  }
+  function firstCovers() {
+    var imgs = Array.prototype.slice.call($('sections').querySelectorAll('img'), 0, FIRST_COVERS);
+    return Promise.all(imgs.map(function (img) {
+      return img.complete ? null : new Promise(function (done) {
+        img.addEventListener('load', done);
+        img.addEventListener('error', done);
+        setTimeout(done, COVERS_WAIT);
+      });
+    }));
+  }
+  function splashReady() {
+    if (!splashOn) return;
+    var art = $('hero').__art;
+    var fonts = document.fonts && document.fonts.ready ? document.fonts.ready : null;
+    Promise.all([fonts, loaded(art ? sized(art, 'large') : null, ART_WAIT), firstCovers()]).then(function () {
+      var launched = bootTimes() ? bootTimes().launched : 0;
+      var wait = launched ? Math.max(0, SPLASH_MIN - (Date.now() - launched)) : 0;
+      setTimeout(function () { afterFrame(function () { splashOut('Home ready'); }); }, wait);
+    });
+  }
+  function splashOut(why) {
+    if (!splashOn) return;
+    splashOn = false;
+    var el = $('splash'), body = document.body;
+    body.classList.remove('splashing');
+    body.classList.add('entering');
+    el.classList.add('out');
+    setTimeout(function () { body.classList.remove('rows-wait'); }, 380);
+    setTimeout(function () {
+      body.classList.remove('entering');
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, 1400);
+    startupReport(why);
+  }
+  // the loader's times (see webos/app/index.html): the launch, Homebrew Channel's answer, sonorad's
+  // first answer, and whether it ran already
+  function bootTimes() {
+    var m = /[?&]boot=(\d+)\.(\d+)\.(\d+)\.(\d)/.exec(params);
+    return m ? { launched: +m[1], exec: +m[2], up: +m[3], running: m[4] === '1' } : null;
+  }
+  function startupReport(why) {
+    var b = bootTimes(), pt = window.performance && performance.timing;
+    if (!b || !pt) return;
+    function at(t) { return t ? ((t - b.launched) / 1000).toFixed(2) + ' s' : '-'; }
+    report('startup: ' + (b.running ? 'sonorad ran already, ' : '') + 'Homebrew Channel answered ' + at(b.exec) +
+      ', sonorad answered ' + at(b.up) + ', its page asked ' + at(pt.navigationStart) + ', home drawn ' + at(homeDrawnAt) +
+      ', splash gone ' + at(Date.now()) + ' after the launch (' + why + ')');
+  }
+
   // ---------- start ----------
+  splashBegin();
   if (/[?&]open=player\b/.test(params) || launchedForPlayer()) wantPlayer = Date.now();
   if (IN_APP) guardScreenSaver();
   setTv(/[?&]tv\b/.test(params) || (!/[?&]notv\b/.test(params) && (IN_APP || /Web0S|webOS/i.test(navigator.userAgent))));
