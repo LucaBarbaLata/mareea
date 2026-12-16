@@ -229,11 +229,26 @@
   }
 
   function swapAmbient(image) {
+    ambientIn = true;
+    if (ambientDone) { var done = ambientDone; ambientDone = null; done(); }
     var back = amb.front === 'a' ? 'b' : 'a';
     $('amb-' + back).style.backgroundImage = image;
     $('amb-' + back).classList.add('on');
     $('amb-' + amb.front).classList.remove('on');
     amb.front = back;
+  }
+
+  // The splash waits for the first light (a little at most): blurring a cover reads the canvas back
+  // from the GPU, which during the way out waited ~250 ms for it and stalled the page (trace on the
+  // TV, 2026-12-16); under the splash it costs nothing anyone sees, and the light is there as the
+  // black lifts.
+  var ambientIn = false, ambientDone = null;
+  function ambientShown(most) {
+    return new Promise(function (done) {
+      if (ambientIn || tune.noAmbient || !set.ambient) { done(); return; }
+      ambientDone = done;
+      setTimeout(done, most);
+    });
   }
 
   // The desktop layer is 124% of the screen with the cover fitted over it; here it is 160x90 px,
@@ -3331,11 +3346,11 @@
 
   // ---------- the splash (splash.css), from the launch until Home is drawn under it ----------
   // index.html draws it first thing and splash.js runs its way in. It goes once Home, the fonts, the
-  // hero's picture and the first covers are there (each waited for a little at most), never before the
-  // logo and its name are in (SPLASH_MIN from the start of the way in), or after SPLASH_MAX whatever
-  // came, and the app comes in under it (body.entering in app.css).
+  // hero's picture, the first covers and the light are there (each waited for a little at most), never
+  // before the logo and its name are in (SPLASH_MIN from the start of the way in), or after SPLASH_MAX
+  // whatever came, and the app comes in under it (body.entering in app.css).
   // Only in the TV app: a page opened on a laptop or by a test starts without it.
-  var SPLASH_MIN = 2000, SPLASH_MAX = 15000, ART_WAIT = 2500, COVERS_WAIT = 1500, FIRST_COVERS = 7;
+  var SPLASH_MIN = 2000, SPLASH_MAX = 15000, ART_WAIT = 2500, COVERS_WAIT = 1500, FIRST_COVERS = 7, AMBIENT_WAIT = 1500;
   var splashOn = false, homeDrawnAt = 0;
   function splashSay(text) {
     var el = $('splash-text');
@@ -3379,7 +3394,7 @@
     if (!splashOn) return;
     var art = $('hero').__art;
     var fonts = document.fonts && document.fonts.ready ? document.fonts.ready : null;
-    Promise.all([fonts, loaded(art ? sized(art, 'large') : null, ART_WAIT), firstCovers()]).then(function () {
+    Promise.all([fonts, loaded(art ? sized(art, 'large') : null, ART_WAIT), firstCovers(), ambientShown(AMBIENT_WAIT)]).then(function () {
       var intro = window.splashIntro;
       var wait = Math.max(0, SPLASH_MIN - (Date.now() - launchedAt - (intro ? intro.go : 0)));
       setTimeout(function () { afterFrame(function () { splashOut('Home ready'); }); }, wait);
