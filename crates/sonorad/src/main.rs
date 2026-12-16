@@ -21,6 +21,7 @@ mod serve;
 mod settings;
 mod sheets;
 mod solo;
+mod stash;
 mod tv_volume;
 
 /// When the process started, for the startup times `serve` logs.
@@ -54,7 +55,10 @@ async fn run(args: Vec<String>) -> Result<()> {
         "login" => login(&provider).await,
         "probe" => probe(&provider, arg).await,
         "play" => play(&provider, arg).await,
-        "serve" => serve::run(restore(&provider).await?).await,
+        "serve" => {
+            let stashed = serve::read_stash();
+            serve::run(restore(&provider).await?, stashed).await
+        }
         "soloist" => solo::run(arg).await,
         "artist" => artist(&provider, arg).await,
         "lyrics" => {

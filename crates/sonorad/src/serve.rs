@@ -125,6 +125,14 @@ const GENRE_FRESH: Duration = Duration::from_secs(10 * 60);
 const GENRES_KEPT: usize = 12;
 /// How many lyrics sheets are kept; the oldest goes first.
 const LYRICS_KEPT: usize = 50;
+/// How long the first look at the home feed waits for this run's read before it takes the one the
+/// last run stashed: Home changes every day, so the stashed one is only for a slow or failed read.
+const HOME_WAIT: Duration = Duration::from_millis(1500);
+/// How often a running sonorad stashes what it read, when that changed (`stash_now`), so a TV
+/// switched off with the app open loses little.
+const STASH_EVERY: Duration = Duration::from_secs(5 * 60);
+/// How long the end waits for the last stash to be written, beside `QUIT_FLUSH`.
+const STASH_WAIT: Duration = Duration::from_secs(3);
 /// The TV's Music Lite app, which carries sonorad and starts it (`bin/start.sh`).
 const MUSIC_APP: &str = "com.lucariki.musiclite";
 /// What is in front instead of the Music app without the app having been left.
@@ -285,7 +293,7 @@ fn list_key(kind: &str, id: &str) -> String {
     format!("{kind}:{id}")
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct PlaylistDto {
     id: String,
     name: String,
@@ -293,12 +301,13 @@ struct PlaylistDto {
     cover: Option<String>,
     track_count: u32,
     /// Album covers for a playlist without a picture of its own, drawn as a 2x2 mosaic.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     covers: Vec<String>,
     /// Whether the listener can add songs to it (theirs or collaborative).
     editable: bool,
-    /// Whether `owner` is a name: Spotify now and then answers only the account id.
-    #[serde(skip)]
+    /// Whether `owner` is a name: Spotify now and then answers only the account id. The UI gets it
+    /// too, so the stash keeps it.
+    #[serde(default)]
     named: bool,
 }
 
@@ -315,9 +324,14 @@ fn playlist(p: &Playlist) -> PlaylistDto {
     }
 }
 
-#[derive(Clone, Serialize)]
+/// What an `ItemDto` is, as a name: an alias, so serde does not take the field for text borrowed
+/// from what it reads (it goes by the spelling `&str`), and `item_kind` reads it back.
+type ItemKind = &'static str;
+
+#[derive(Clone, Serialize, Deserialize)]
 struct ItemDto {
-    kind: &'static str,
+    #[serde(deserialize_with = "item_kind")]
+    kind: ItemKind,
     id: String,
     name: String,
     subtitle: String,
@@ -364,7 +378,16 @@ fn item(entry: &GenreItem) -> Option<ItemDto> {
     })
 }
 
-#[derive(Clone, Serialize)]
+/// An `ItemDto::kind` read back from the stash, as one of the kinds `item` names.
+fn item_kind<'de, D: serde::Deserializer<'de>>(from: D) -> Result<ItemKind, D::Error> {
+    let kind = String::deserialize(from)?;
+    ["playlist", "album", "artist", "track", "genre"]
+        .into_iter()
+        .find(|known| *known == kind)
+        .ok_or_else(|| serde::de::Error::custom(format!("no card is a {kind}")))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct SectionDto {
     title: String,
     items: Vec<ItemDto>,
@@ -418,7 +441,7 @@ struct AlbumDto {
 }
 
 /// A saved album or a followed artist, for the Library.
-#[derive(Clone, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct SavedDto {
     id: String,
     name: String,
@@ -535,14 +558,14 @@ struct MeDto {
     name: String,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct WordDto {
     s: u64,
     e: u64,
     t: String,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct LaneDto {
     s: u64,
     e: Option<u64>,
@@ -550,7 +573,7 @@ struct LaneDto {
     w: Option<Vec<WordDto>>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct LineDto {
     s: u64,
     e: Option<u64>,
@@ -562,7 +585,7 @@ struct LineDto {
     counter: bool,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct LyricsDto {
     id: String,
     source: Option<String>,
@@ -890,12 +913,42 @@ type GenrePage = (Instant, Arc<GenreDto>);
 /// A lyrics sheet and when it was found.
 type Sheet = (Instant, Arc<LyricsDto>);
 
+/// What a run stashes on disk for the next (`crate::stash`): what it read from Spotify, as the UI
+/// gets it, so the next run answers at once and reads it again behind (`App::unstash`). Lists of
+/// searches, radios and single songs are left out.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stash {
+    home: Option<Arc<Vec<SectionDto>>>,
+    genres: Option<Arc<Vec<ItemDto>>>,
+    library: Option<Arc<Vec<PlaylistDto>>>,
+    albums: Option<Arc<Vec<SavedDto>>>,
+    artists: Option<Arc<Vec<SavedDto>>>,
+    /// Track lists by `list_key`, the latest read first.
+    lists: Vec<(String, Arc<Vec<Track>>)>,
+    /// Lyrics sheets, the latest first.
+    lyrics: Vec<Arc<LyricsDto>>,
+}
+
+/// Starts reading the last run's stash beside Spotify's sign-in, for `run` to take.
+pub fn read_stash() -> std::thread::JoinHandle<Option<crate::stash::Found<Stash>>> {
+    std::thread::spawn(crate::stash::read::<Stash>)
+}
+
 /// Whether the list kept under `key` stays however old it gets and whatever else is read: Liked
 /// Songs, the longest and the most opened. Walking Home had the UI read ahead the lists of the cards
 /// it passed (`prefetch` in app.js), which pushed it out of `LISTS`, and opening it then waited
 /// 1-1.5 s for Spotify (trace on the TV, 2026-12-16). A page still has it read again behind.
 fn lasting(key: &str) -> bool {
     key == "liked:"
+}
+
+/// Whether the list kept under `key` goes in the stash: a collection's, not a search's, a radio's
+/// or a single song's.
+fn stashable(key: &str) -> bool {
+    ["liked:", "playlist:", "album:", "artist:"]
+        .iter()
+        .any(|kind| key.starts_with(kind))
 }
 
 /// What Soloist said comes after `track`: the songs queued by hand, then the rest.
@@ -917,6 +970,13 @@ struct App {
     /// Track lists the UI was shown, by `list_key`, so playing from one starts at once and with
     /// the indexes the UI drew.
     lists: Mutex<HashMap<String, Kept>>,
+    /// The lists the last run stashed, by `list_key`: a page gets one at once while it is read
+    /// again (`page_list`); playing never starts from one.
+    stashed_lists: Mutex<HashMap<String, Arc<Vec<Track>>>>,
+    /// The home feed the last run stashed, for a first look whose read is slow or fails (`home`).
+    stashed_home: Mutex<Option<Arc<Vec<SectionDto>>>>,
+    /// Held while a stash is written, so two writes never meet (`stash_now`).
+    stashing: Mutex<()>,
     /// The library's playlists, answered at once and read again in the background.
     library: Mutex<Option<Shelf>>,
     /// The library's saved albums and followed artists, kept like the playlists.
@@ -2474,12 +2534,28 @@ impl App {
             }
         };
         let Some(kept) = kept else {
-            return self.fetch_list(kind, id).await;
+            return match self.unshelve(kind, id) {
+                // the last run's: answered at once, read again behind, the UIs told if it differs
+                Some(stashed) => {
+                    self.read_again(kind, id.to_owned(), stashed.clone());
+                    Ok(stashed)
+                }
+                None => self.fetch_list(kind, id).await,
+            };
         };
         if again {
             self.read_again(kind, id.to_owned(), kept.clone());
         }
         Ok(kept)
+    }
+
+    /// The list the last run stashed for `kind` and `id`, kept from now on as this run's (so a
+    /// second look meanwhile does not read it again too) until it is read again.
+    fn unshelve(&self, kind: &str, id: &str) -> Option<Arc<Vec<Track>>> {
+        let key = list_key(kind, id);
+        let stashed = locked(&self.stashed_lists).remove(&key)?;
+        locked(&self.lists).insert(key, (Instant::now(), stashed.clone()));
+        Some(stashed)
     }
 
     /// Reads a kept list again in the background; when it differs from `shown`, what the UIs
@@ -2522,6 +2598,7 @@ impl App {
         {
             lists.remove(&oldest);
         }
+        locked(&self.stashed_lists).remove(&key);
         lists.insert(key, (Instant::now(), list.clone()));
         list
     }
@@ -3163,7 +3240,23 @@ impl App {
     /// `HOME_FRESH` old; the UI gets the new one the next time it starts), else a fresh read.
     async fn home(self: &Arc<Self>) -> Result<Arc<Vec<SectionDto>>> {
         let Some((kept, again)) = look(&self.home, HOME_FRESH) else {
-            return self.read_home().await;
+            let Some(stashed) = locked(&self.stashed_home).clone() else {
+                return self.read_home().await;
+            };
+            // the read goes on with the read-ahead's, should this look give up on it
+            return match tokio::time::timeout(HOME_WAIT, self.read_home()).await {
+                Ok(Ok(fresh)) => Ok(fresh),
+                Ok(Err(error)) => {
+                    log::warn!(
+                        "serve: cannot read the home feed, answering the last run's: {error:#}"
+                    );
+                    Ok(stashed)
+                }
+                Err(_) => {
+                    log::info!("serve: the home feed is slow to come, answering the last run's");
+                    Ok(stashed)
+                }
+            };
         };
         if again {
             let app = self.clone();
@@ -3324,6 +3417,135 @@ impl App {
     /// app if it still runs and ends sonorad with 0, which `bin/start.sh` takes as the end:
     /// Soloist ends with it and the script stops its PulseAudio. What another device plays goes
     /// on. Only the first call does anything.
+    /// Takes what the last run stashed, when it was this account's: the home feed and the track
+    /// lists aside, for a UI to get at once while they are read again (`home`, `page_list`); the
+    /// rest as if this run had read it, which the read-ahead then reads again; the liked songs'
+    /// hearts from the stashed Liked Songs until then.
+    fn unstash(&self, found: crate::stash::Found<Stash>) {
+        if found.account != self.me.id {
+            log::info!("stash: the last run's is another account's, left unread");
+            return;
+        }
+        let Stash {
+            home,
+            genres,
+            library,
+            albums,
+            artists,
+            lists,
+            lyrics,
+        } = found.stash;
+        let now = Instant::now();
+        let counts = format!(
+            "home {}, {} genres, {} playlists, {} albums, {} artists, {} lists, {} lyrics",
+            home.is_some(),
+            genres.as_ref().map_or(0, |g| g.len()),
+            library.as_ref().map_or(0, |l| l.len()),
+            albums.as_ref().map_or(0, |a| a.len()),
+            artists.as_ref().map_or(0, |a| a.len()),
+            lists.len(),
+            lyrics.len(),
+        );
+        *locked(&self.stashed_home) = home;
+        *locked(&self.genres) = genres.map(|genres| (now, genres));
+        *locked(&self.library) = library.map(|library| (now, library));
+        *locked(&self.albums) = albums.map(|albums| (now, albums));
+        *locked(&self.artists) = artists.map(|artists| (now, artists));
+        {
+            let mut stashed = locked(&self.stashed_lists);
+            for (key, list) in lists.into_iter().filter(|(key, _)| stashable(key)) {
+                if key == list_key("liked", "") {
+                    *locked(&self.saved) = list.iter().filter_map(|t| t.id.clone()).collect();
+                }
+                stashed.insert(key, list);
+            }
+        }
+        {
+            // the latest first: each a moment older than the one before, for the oldest to go first
+            let mut kept = locked(&self.lyrics_cache);
+            for (age, sheet) in lyrics.into_iter().take(LYRICS_KEPT).enumerate() {
+                let at = now
+                    .checked_sub(Duration::from_millis(age as u64))
+                    .unwrap_or(now);
+                kept.insert(sheet.id.clone(), (at, sheet));
+            }
+        }
+        log::info!(
+            "stash: took the last run's, {} min old, {} kB read in {} ms: {counts}",
+            found.age.as_secs() / 60,
+            found.bytes / 1024,
+            found.took.as_millis(),
+        );
+    }
+
+    /// What this run has read, for the next one: the latest of each, Liked Songs and then the lists
+    /// and the lyrics read lately, as many as are kept.
+    fn stash(&self) -> Stash {
+        let home = locked(&self.home)
+            .as_ref()
+            .map(|(_, home)| home.clone())
+            .or_else(|| locked(&self.stashed_home).clone());
+        let mut read: Vec<(Instant, String, Arc<Vec<Track>>)> = locked(&self.lists)
+            .iter()
+            .filter(|(key, _)| stashable(key))
+            .map(|(key, (at, list))| (*at, key.clone(), list.clone()))
+            .collect();
+        // Liked Songs first, however old (`lasting`), then the latest read
+        read.sort_by_key(|(at, key, _)| (!lasting(key), std::cmp::Reverse(*at)));
+        let mut lists: Vec<(String, Arc<Vec<Track>>)> =
+            read.into_iter().map(|(_, key, list)| (key, list)).collect();
+        for (key, list) in locked(&self.stashed_lists).iter() {
+            if !lists.iter().any(|(read, _)| read == key) {
+                lists.push((key.clone(), list.clone()));
+            }
+        }
+        lists.truncate(LISTS);
+        let mut lyrics: Vec<Sheet> = locked(&self.lyrics_cache).values().cloned().collect();
+        lyrics.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        Stash {
+            home,
+            genres: locked(&self.genres).as_ref().map(|(_, g)| g.clone()),
+            library: locked(&self.library).as_ref().map(|(_, l)| l.clone()),
+            albums: locked(&self.albums).as_ref().map(|(_, a)| a.clone()),
+            artists: locked(&self.artists).as_ref().map(|(_, a)| a.clone()),
+            lists,
+            lyrics: lyrics
+                .into_iter()
+                .take(LYRICS_KEPT)
+                .map(|(_, sheet)| sheet)
+                .collect(),
+        }
+    }
+
+    /// Writes the stash for the next run, unless it is the one written last; one write at a time.
+    async fn stash_now(self: &Arc<Self>, why: &'static str) {
+        let app = self.clone();
+        let writing = tokio::task::spawn_blocking(move || {
+            let _one = locked(&app.stashing);
+            let began = Instant::now();
+            let stash = app.stash();
+            crate::stash::write(&app.me.id, &stash).map(|size| (size, began.elapsed()))
+        });
+        match writing.await {
+            Ok(Ok((Some(size), took))) => log::info!(
+                "stash: kept what was read ({why}), {} kB in {} ms",
+                size / 1024,
+                took.as_millis()
+            ),
+            Ok(Ok((None, _))) => log::debug!("stash: nothing new to keep ({why})"),
+            Ok(Err(error)) => log::warn!("stash: {error:#}"),
+            Err(error) => log::warn!("stash: the write failed: {error}"),
+        }
+    }
+
+    /// Stashes every `STASH_EVERY` what changed, for a TV switched off with the app open.
+    async fn stash_every(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(STASH_EVERY).await;
+            self.stash_now("every few minutes").await;
+        }
+    }
+
     async fn quit(self: Arc<Self>, why: &str) {
         if self.quitting.swap(true, Ordering::AcqRel) {
             return;
@@ -3333,7 +3555,12 @@ impl App {
         if let Some(link) = &self.link {
             link.send(Request::Enable(false));
         }
+        let app = self.clone();
+        let stashing = tokio::spawn(async move { app.stash_now("at the end").await });
         tokio::time::sleep(QUIT_FLUSH).await;
+        if tokio::time::timeout(STASH_WAIT, stashing).await.is_err() {
+            log::warn!("stash: writing it took too long, the next run reads the one before");
+        }
         // the next launch then starts sonorad again, where a page kept in the background would not
         let payload = format!(r#"{{"id":"{MUSIC_APP}"}}"#);
         if let Err(error) = crate::luna::call(CLOSE_APP, &payload).await {
@@ -3538,7 +3765,12 @@ fn reqwest_client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
-pub async fn run(session: ProviderSession) -> Result<()> {
+/// Serves the UI and plays until the Music app is gone. `stashed`: the last run's stash, read
+/// beside the sign-in (`read_stash`).
+pub async fn run(
+    session: ProviderSession,
+    stashed: std::thread::JoinHandle<Option<crate::stash::Found<Stash>>>,
+) -> Result<()> {
     let (tv_volume, mut tv_levels) = match TvVolume::start() {
         Some((volume, levels)) => (Some(volume), Some(levels)),
         None => (None, None),
@@ -3593,6 +3825,9 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         lyric_sources: lyric_sources(),
         lyrics_cache: Mutex::new(HashMap::new()),
         lists: Mutex::new(HashMap::new()),
+        stashed_lists: Mutex::new(HashMap::new()),
+        stashed_home: Mutex::new(None),
+        stashing: Mutex::new(()),
         library: Mutex::new(None),
         albums: Mutex::new(None),
         artists: Mutex::new(None),
@@ -3632,6 +3867,10 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         ),
         soloist: soloist::ready(),
     });
+    if let Some(found) = stashed.join().ok().flatten() {
+        app.unstash(found);
+    }
+    tokio::spawn(app.clone().stash_every());
 
     // With Soloist and the TV's own volume, a volume the phone sets on Soloist stands there and is
     // not followed. Unfollowed, the crate would put its own back, a command that can reach a phone.
@@ -3777,10 +4016,22 @@ pub async fn run(session: ProviderSession) -> Result<()> {
                         liked.publish(&inner);
                     }
                 }
-                liked.keep(list_key("liked", ""), newest_first(list));
+                // a UI may have Liked Songs from the last run's stash already: told if they differ
+                let key = list_key("liked", "");
+                let shown = locked(&liked.lists).get(&key).map(|(_, list)| list.clone());
+                let fresh = liked.keep(key, newest_first(list));
+                if let Some(shown) = shown
+                    && !same_tracks(&fresh, &shown)
+                {
+                    let _ = liked.tx.send(r#"{"list":"liked"}"#.to_owned());
+                }
             }
             Err(error) => log::warn!("serve: cannot read liked songs: {error:#}"),
         }
+        // the last run's, if it stashed them, which a UI may have been answered already
+        let shown = locked(&liked.library)
+            .as_ref()
+            .map(|(_, list)| list.clone());
         let library = match liked.read_library().await {
             Ok(library) => library,
             Err(error) => {
@@ -3788,6 +4039,12 @@ pub async fn run(session: ProviderSession) -> Result<()> {
                 return;
             }
         };
+        if let Some(shown) = shown
+            && shelf_json(&shown) != shelf_json(&library)
+        {
+            log::info!("serve: the library changed since the last run");
+            let _ = liked.tx.send(r#"{"list":"playlists"}"#.to_owned());
+        }
         let mut read = 0;
         for list in library.iter().take(WARM_PLAYLISTS) {
             match liked.fetch_list("playlist", &list.id).await {
@@ -3803,11 +4060,22 @@ pub async fn run(session: ProviderSession) -> Result<()> {
         }
         for what in [Saves::Albums, Saves::Artists] {
             let path = what.path();
+            let shown = locked(liked.saves(what))
+                .as_ref()
+                .map(|(_, list)| list.clone());
             match liked.read_saved(what).await {
-                Ok(list) => log::info!("serve: read ahead {} saved {path}", list.len()),
+                Ok(list) => {
+                    log::info!("serve: read ahead {} saved {path}", list.len());
+                    if shown.is_some_and(|shown| shown != list) {
+                        let _ = liked
+                            .tx
+                            .send(serde_json::json!({ "list": path }).to_string());
+                    }
+                }
                 Err(error) => log::warn!("serve: cannot read the saved {path} ahead: {error:#}"),
             }
         }
+        liked.stash_now("after the read-ahead").await;
     });
 
     let ui = std::env::var("SONORAD_UI").unwrap_or_else(|_| "ui".to_owned());
