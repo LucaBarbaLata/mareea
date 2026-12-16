@@ -890,6 +890,14 @@ type GenrePage = (Instant, Arc<GenreDto>);
 /// A lyrics sheet and when it was found.
 type Sheet = (Instant, Arc<LyricsDto>);
 
+/// Whether the list kept under `key` stays however old it gets and whatever else is read: Liked
+/// Songs, the longest and the most opened. Walking Home had the UI read ahead the lists of the cards
+/// it passed (`prefetch` in app.js), which pushed it out of `LISTS`, and opening it then waited
+/// 1-1.5 s for Spotify (trace on the TV, 2026-12-16). A page still has it read again behind.
+fn lasting(key: &str) -> bool {
+    key == "liked:"
+}
+
 /// What Soloist said comes after `track`: the songs queued by hand, then the rest.
 #[derive(Clone)]
 struct Listed {
@@ -2448,10 +2456,11 @@ impl App {
     /// (`{"list":"<path>"}`, the path the UI asked) to ask again. Nothing kept: a fresh read.
     async fn page_list(self: &Arc<Self>, kind: &'static str, id: &str) -> Result<Arc<Vec<Track>>> {
         let (kept, again) = {
+            let key = list_key(kind, id);
             let mut lists = locked(&self.lists);
             match lists
-                .get_mut(&list_key(kind, id))
-                .filter(|(at, _)| at.elapsed() < LIST_KEEP)
+                .get_mut(&key)
+                .filter(|(at, _)| lasting(&key) || at.elapsed() < LIST_KEEP)
             {
                 None => (None, false),
                 Some((at, list)) => {
@@ -2498,15 +2507,16 @@ impl App {
     }
 
     /// Keeps the playable tracks of `list` under `key`, dropping lapsed lists and, past `LISTS`,
-    /// the oldest one.
+    /// the oldest one; never Liked Songs (`lasting`).
     fn keep(&self, key: String, list: Vec<Track>) -> Arc<Vec<Track>> {
         let list = Arc::new(playable(list));
         let mut lists = locked(&self.lists);
-        lists.retain(|_, (at, _)| at.elapsed() < LIST_KEEP);
+        lists.retain(|key, (at, _)| lasting(key) || at.elapsed() < LIST_KEEP);
         if lists.len() >= LISTS
             && !lists.contains_key(&key)
             && let Some(oldest) = lists
                 .iter()
+                .filter(|(key, _)| !lasting(key))
                 .min_by_key(|(_, (at, _))| *at)
                 .map(|(key, _)| key.clone())
         {
