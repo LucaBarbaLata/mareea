@@ -3330,10 +3330,10 @@
   }
 
   // ---------- the splash (splash.css), from the launch until Home is drawn under it ----------
-  // The loader draws the same one, so Music Lite shows it from the launch on (splash.js runs its way
-  // in). It goes once Home, the fonts, the hero's picture and the first covers are there (each waited
-  // for a little at most), never before the logo and its name are in (SPLASH_MIN from the launch), or
-  // after SPLASH_MAX whatever came, and the app comes in under it (body.entering in app.css).
+  // index.html draws it first thing and splash.js runs its way in. It goes once Home, the fonts, the
+  // hero's picture and the first covers are there (each waited for a little at most), never before the
+  // logo and its name are in (SPLASH_MIN from the start of the way in), or after SPLASH_MAX whatever
+  // came, and the app comes in under it (body.entering in app.css).
   // Only in the TV app: a page opened on a laptop or by a test starts without it.
   var SPLASH_MIN = 2000, SPLASH_MAX = 15000, ART_WAIT = 2500, COVERS_WAIT = 1500, FIRST_COVERS = 7;
   var splashOn = false, homeDrawnAt = 0;
@@ -3380,7 +3380,8 @@
     var art = $('hero').__art;
     var fonts = document.fonts && document.fonts.ready ? document.fonts.ready : null;
     Promise.all([fonts, loaded(art ? sized(art, 'large') : null, ART_WAIT), firstCovers()]).then(function () {
-      var wait = Math.max(0, SPLASH_MIN - (Date.now() - launchedAt));
+      var intro = window.splashIntro;
+      var wait = Math.max(0, SPLASH_MIN - (Date.now() - launchedAt - (intro ? intro.go : 0)));
       setTimeout(function () { afterFrame(function () { splashOut('Home ready'); }); }, wait);
     });
   }
@@ -3408,7 +3409,8 @@
     var intro = window.splashIntro;
     report('startup: ' + (ranAlready ? 'sonorad ran already, ' : '') + 'app.js ' + at(scriptAt) + ', Homebrew Channel answered ' + at(execAt) +
       ', sonorad answered ' + at(upAt) + ', home drawn ' + at(homeDrawnAt) + ', splash gone ' + at(Date.now()) + ' after the launch (' + why + ')' +
-      (intro && intro.frames ? '; way in: ' + intro.frames + ' frames, longest ' + intro.longest + ' ms' : ''));
+      (intro && intro.frames ? '; way in from ' + intro.go + ' ms: ' + intro.frames + ' frames, longest ' + intro.longest + ' ms, gaps ' +
+        (intro.gaps.join(' ') || 'none') + ' (ms after the launch: length), ' + intro.marks.join(', ') : ''));
   }
 
   // ---------- sonorad, started by the app ----------
