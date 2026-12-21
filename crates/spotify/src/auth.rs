@@ -115,11 +115,13 @@ pub async fn login(config: &AuthConfig, prompt: PromptSink) -> Result<Session> {
     let access_token =
         tokio::task::spawn_blocking(move || authorize(&client_id, &redirect_uri, prompt)).await??;
 
+    admit(config, Credentials::with_access_token(access_token)).await
+}
+
+/// Opens a session with `credentials` and keeps what Spotify hands back for `restore`.
+pub(crate) async fn admit(config: &AuthConfig, credentials: Credentials) -> Result<Session> {
     let session = session(config)?;
-    session
-        .connect(Credentials::with_access_token(access_token), true)
-        .await
-        .map_err(denied)?;
+    session.connect(credentials, true).await.map_err(denied)?;
     credentials::secure(&config.file());
     premium(&session).await?;
     Ok(session)
@@ -303,7 +305,7 @@ fn clear(cache: &Cache, folder: &Path) {
 
 /// The id this install goes by on Spotify's device list. A new one each launch would leave a
 /// stale Sonora behind every time, so the first one is kept next to the credentials.
-fn device_id(dir: &Path) -> String {
+pub(crate) fn device_id(dir: &Path) -> String {
     let file = dir.join("device-id");
     let kept = std::fs::read_to_string(&file)
         .map(|id| id.trim().to_owned())

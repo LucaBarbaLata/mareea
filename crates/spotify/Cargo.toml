@@ -16,6 +16,7 @@ gethostname.workspace = true
 http.workspace = true
 jiff.workspace = true
 librespot-core.workspace = true
+librespot-discovery.workspace = true
 librespot-playback.workspace = true
 librespot-protocol.workspace = true
 log.workspace = true

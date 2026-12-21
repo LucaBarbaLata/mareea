@@ -10,6 +10,7 @@ mod client;
 mod collection;
 mod collection2;
 mod connect;
+mod discover;
 mod links;
 mod lyrics;
 mod offline;
@@ -36,6 +37,7 @@ use music::{
 use crate::playback::Factory;
 pub use auth::AuthConfig;
 pub use client::LibrespotClient;
+pub use discover::Picked;
 pub use lyrics::SpotifyLyrics;
 
 pub struct SpotifyProvider {
@@ -49,6 +51,21 @@ impl SpotifyProvider {
 
     pub fn from_env() -> Self {
         Self::new(AuthConfig::from_env())
+    }
+
+    /// Lists this device as `name` in Spotify's apps on the same network until a listener picks it
+    /// in one of them, which hands over their account. For a device with no browser and no
+    /// keyboard, as a TV.
+    pub async fn await_pick(&self, name: &str) -> Result<Picked> {
+        discover::await_pick(&self.config, name).await
+    }
+
+    /// Signs in with the account a pick handed over, and keeps it for the next `restore`.
+    pub async fn sign_in_picked(&self, picked: Picked) -> Result<ProviderSession> {
+        let session = auth::admit(&self.config, picked.into_credentials())
+            .await
+            .map_err(|error| self.drop_free(error))?;
+        self.session(LibrespotClient::new(session)).await
     }
 
     fn drop_free(&self, error: anyhow::Error) -> anyhow::Error {

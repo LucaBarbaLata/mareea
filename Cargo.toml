@@ -130,6 +130,10 @@ tempfile = "3.27"
 librespot-core = { version = "0.8.0", default-features = false, features = [
     "rustls-tls-native-roots",
 ] }
+librespot-discovery = { version = "0.8.0", default-features = false, features = [
+    "rustls-tls-native-roots",
+    "with-libmdns",
+] }
 librespot-playback = { version = "0.8.0", default-features = false, features = [
     "rustls-tls-native-roots",
 ] }
@@ -156,6 +160,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = [
 [patch.crates-io]
 librespot-audio = { git = "https://github.com/sonorahq/librespot", rev = "c3bbdf7faca8b6e36a9fdc6ba3e8b8923e89b893" }
 librespot-core = { path = "crates/sonorad/librespot-core" }
+librespot-discovery = { git = "https://github.com/sonorahq/librespot", rev = "c3bbdf7faca8b6e36a9fdc6ba3e8b8923e89b893" }
 librespot-metadata = { git = "https://github.com/sonorahq/librespot", rev = "c3bbdf7faca8b6e36a9fdc6ba3e8b8923e89b893" }
 librespot-oauth = { git = "https://github.com/sonorahq/librespot", rev = "c3bbdf7faca8b6e36a9fdc6ba3e8b8923e89b893" }
 librespot-playback = { git = "https://github.com/sonorahq/librespot", rev = "c3bbdf7faca8b6e36a9fdc6ba3e8b8923e89b893" }
