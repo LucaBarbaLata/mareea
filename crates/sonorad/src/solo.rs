@@ -3,7 +3,7 @@
 //!
 //! Soloist is armhf and needs glibc 2.38; the TV is armel with glibc 2.28, so sonorad is built with
 //! `SONORA_SOLOIST_LOADER` pointing at `soloist/run.sh`, which starts it through its own runtime in
-//! `soloist/rt` with PulseAudio's socket and cookie. Once it is set up and on, the Spotify provider
+//! the lossless add-on (`lossless.rs`) with PulseAudio's socket and cookie. Once it is set up and on, the Spotify provider
 //! plays through it instead of librespot, from the next start of `sonorad serve`.
 
 use anyhow::{Result, bail};
@@ -16,6 +16,7 @@ pub async fn run(what: Option<&str>) -> Result<()> {
             Ok(())
         }
         "fetch" => {
+            runtime().await?;
             let build = soloist::fetch().await?;
             println!("soloist {} is installed", build.version);
             Ok(())
@@ -43,9 +44,19 @@ fn status() {
     );
 }
 
+/// Fetches what Soloist runs on, unless it is there.
+async fn runtime() -> Result<()> {
+    if !crate::lossless::runtime_there() {
+        println!("fetching the lossless add-on's runtime");
+        crate::lossless::install_runtime(|_| {}).await?;
+    }
+    Ok(())
+}
+
 /// Reads the API key from stdin, then waits up to 10 minutes for the device to be picked in one
 /// of Spotify's apps. The key is stored only once the pairing went through.
 async fn pair() -> Result<()> {
+    runtime().await?;
     if soloist::installed().is_none() {
         let build = soloist::fetch().await?;
         println!("soloist {} is installed", build.version);

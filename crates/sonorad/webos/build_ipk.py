@@ -4,11 +4,10 @@
 #   app/       appinfo.json (main: ui/index.html), the icons, bin/start.sh, the ALSA route and Soloist's
 #              scripts and configs
 #   ../ui/     the page sonorad serves, as ui/
-#   runtime/   Soloist's runtime (rt/, pa/, shim/), not in git: copy it from a TV that has it
-#              (/media/developer/sonorad/soloist) or build it with tools/soloist
 #   the binary from ../../../target/armv7-unknown-linux-gnueabi/release/sonorad
 # The version is sonorad's own (Cargo.toml). The Soloist program itself is never in it: Spotify
-# forbids passing it on, so sonorad fetches it for the listener into its data folder.
+# forbids passing it on, so sonorad fetches it for the listener into its data folder, with the runtime it
+# needs (the lossless add-on, build_lossless.py).
 import io, json, os, re, tarfile, time, sys
 
 APP = "com.lucariki.mareea"
@@ -16,18 +15,12 @@ TITLE = "Mareea"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CRATE = os.path.dirname(HERE)
 BINARY = os.path.join(CRATE, "..", "..", "target", "armv7-unknown-linux-gnueabi", "release", "sonorad")
-RUNTIME = os.path.join(HERE, "runtime")
 # what has to be able to run; everything else goes in at 0644
-EXECUTABLE = {"bin/sonorad", "bin/start.sh", "bin/cli.sh", "soloist/run.sh", "soloist/pa.sh",
-              "soloist/rt/ld-linux-armhf.so.3", "soloist/pa/pulseaudio", "soloist/pa/pacat", "soloist/pa/pactl"}
-# the copies on the TV that the scripts and configs in app/soloist/ replace
-SUPERSEDED = {"pa/daemon.conf", "pa/default.pa"}
+EXECUTABLE = {"bin/sonorad", "bin/start.sh", "bin/cli.sh", "soloist/run.sh", "soloist/pa.sh"}
 
 version = re.search(r'^version\s*=\s*"([^"]+)"', open(os.path.join(CRATE, "Cargo.toml")).read(), re.M).group(1)
-for need, what in [(BINARY, "sonorad for the TV: cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28"),
-                   (os.path.join(RUNTIME, "rt", "ld-linux-armhf.so.3"), "Soloist's runtime in webos/runtime/ (see the top of this file)")]:
-    if not os.path.exists(need):
-        sys.exit(f"missing {need}: {what}")
+if not os.path.exists(BINARY):
+    sys.exit(f"missing {BINARY}: cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28")
 
 now = int(time.time())
 root = f"./usr/palm/applications/{APP}/"
@@ -47,15 +40,13 @@ def add_bytes(t, name, data, mode=0o644):
     size += len(data)
     t.addfile(info(name, mode, len(data)), io.BytesIO(data))
 
-def add_tree(t, src, dest, made, skip=()):
+def add_tree(t, src, dest, made):
     """Adds every file under `src` as `dest/...` inside the app, with the folders on the way."""
     for folder, dirs, files in os.walk(src):
         dirs.sort()
         rel = os.path.relpath(folder, src)
         for f in sorted(files):
             inside = os.path.normpath(os.path.join(dest, rel, f)).replace(os.sep, "/")
-            if os.path.normpath(os.path.join(rel, f)).replace(os.sep, "/") in skip:
-                continue
             parts = inside.split("/")[:-1]
             for i in range(1, len(parts) + 1):
                 d = "/".join(parts[:i])
@@ -76,7 +67,6 @@ with tarfile.open(fileobj=data, mode="w:gz", format=tarfile.GNU_FORMAT) as t:
     made = set()
     add_tree(t, os.path.join(HERE, "app"), ".", made)
     add_tree(t, os.path.join(CRATE, "ui"), "ui", made)
-    add_tree(t, RUNTIME, "soloist", made, skip=SUPERSEDED)
     add_bytes(t, root + "bin/sonorad", open(BINARY, "rb").read(), 0o755)
     pkg = json.dumps({"app": APP, "id": APP, "loc_name": TITLE, "package_format_version": 2, "vendor": "lucariki", "version": version}, indent=2).encode()
     add_bytes(t, f"./usr/palm/packages/{APP}/packageinfo.json", pkg)

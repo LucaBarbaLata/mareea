@@ -8,7 +8,7 @@ D=/media/developer/mareea
 mkdir -p "$D" && chmod 700 "$D"
 cd "$D" || exit 1
 HOME="$D" SONORAD_NAME="${SONORAD_NAME:-LG webOS TV (Mareea)}" \
-  SONORA_SOLOIST_LOADER="$A/soloist/run.sh" SONORA_SOLOIST_LIBRARIES="$A/soloist/rt" \
+  SONORA_SOLOIST_LOADER="$A/soloist/run.sh" SONORA_SOLOIST_LIBRARIES="$D/lossless/rt" \
   "$A/bin/sonorad" "$@"
 code=$?
 [ -d /tmp/mareea.run ] || "$A/soloist/pa.sh" stop

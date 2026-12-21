@@ -74,6 +74,7 @@ use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
 use crate::about::{self, About};
+use crate::lossless::{Lossless, LosslessDto, Stage};
 use crate::settings::Settings;
 use crate::tv_volume::TvVolume;
 
@@ -102,7 +103,7 @@ const TRIM_FULL_MB: u64 = 1024;
 const SOLOIST_GONE: Duration = Duration::from_secs(15);
 /// The name on the account's Spotify Connect device list, unless SONORAD_NAME says otherwise.
 /// Soloist goes by it too (`soloist/run.sh` renames it), as the device that plays.
-const DEVICE_NAME: &str = "LG webOS TV OLED55A13LA";
+const DEVICE_NAME: &str = "LG webOS TV (Mareea)";
 
 /// How long a track list the UI was shown is kept: to play from it, and to answer the next look at
 /// it at once while it is read again.
@@ -149,6 +150,8 @@ const ALONE_AFTER: Duration = Duration::from_secs(20);
 const ALONE_LOOK: Duration = Duration::from_secs(5);
 /// How long the pause and the leave from the device list get to go out before sonorad ends.
 const QUIT_FLUSH: Duration = Duration::from_millis(1200);
+/// What sonorad ends with to be started again at once (`bin/start.sh`).
+const RESTART: i32 = 3;
 /// How long trimming Soloist's cached songs may hold up the end.
 const QUIT_TRIM: Duration = Duration::from_secs(5);
 /// The songs at the top of an artist page.
@@ -1026,6 +1029,8 @@ struct App {
     tv_volume: Option<TvVolume>,
     /// What this device and Soloist are called on the account's device list.
     device_name: String,
+    /// The setup or the removal of the lossless add-on, when one is under way.
+    lossless: Arc<Lossless>,
     /// The account's other Spotify Connect devices as last listed (Soloist among them).
     roster_devices: Mutex<Vec<Device>>,
     /// The last state told to Spotify Connect.
@@ -3546,6 +3551,42 @@ impl App {
         }
     }
 
+    /// Lists this device in Spotify's apps, or takes it off the list.
+    fn list_in_connect(&self, on: bool) {
+        if let Some(link) = &self.link {
+            link.send(Request::Enable(on));
+        }
+    }
+
+    /// Waits for the TV to be picked for lossless. This device leaves Spotify's list meanwhile, as
+    /// Soloist goes by the same name and the wrong one of the two would be picked.
+    fn pair_lossless(self: &Arc<Self>) -> Result<()> {
+        let app = self.clone();
+        self.lossless.pair(self.me.id.clone(), move |paired| {
+            if paired {
+                tokio::spawn(app.restart("lossless is set up"));
+            } else {
+                app.list_in_connect(true);
+            }
+        })?;
+        self.list_in_connect(false);
+        Ok(())
+    }
+
+    /// Ends sonorad as `quit` does, but with `RESTART`, on which `bin/start.sh` starts it again at
+    /// once with the app still open: for what is only looked at when it starts.
+    async fn restart(self: Arc<Self>, why: &'static str) {
+        if self.quitting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        log::info!("serve: {why}, starting over");
+        self.halt();
+        self.list_in_connect(false);
+        self.stash_now("before starting over").await;
+        tokio::time::sleep(QUIT_FLUSH).await;
+        std::process::exit(RESTART);
+    }
+
     async fn quit(self: Arc<Self>, why: &str) {
         if self.quitting.swap(true, Ordering::AcqRel) {
             return;
@@ -3562,10 +3603,7 @@ impl App {
             log::warn!("stash: writing it took too long, the next run reads the one before");
         }
         // the next launch then starts sonorad again, where a page kept in the background would not
-        let payload = format!(r#"{{"id":"{APP}"}}"#);
-        if let Err(error) = crate::luna::call(CLOSE_APP, &payload).await {
-            log::debug!("serve: cannot close Mareea: {error:#}");
-        }
+        close_app().await;
         if self.soloist {
             let trim = tokio::task::spawn_blocking(|| soloist::trim_cache(0));
             if tokio::time::timeout(QUIT_TRIM, trim).await.is_err() {
@@ -3853,7 +3891,8 @@ pub async fn run(
         moved: Notify::new(),
         link: session.api.connect(),
         tv_volume,
-        device_name: std::env::var("SONORAD_NAME").unwrap_or_else(|_| DEVICE_NAME.to_owned()),
+        device_name: device_name(),
+        lossless: Arc::default(),
         roster_devices: Mutex::new(Vec::new()),
         sent: Mutex::new(None),
         tx,
@@ -4078,7 +4117,6 @@ pub async fn run(
         liked.stash_now("after the read-ahead").await;
     });
 
-    let ui = std::env::var("SONORAD_UI").unwrap_or_else(|_| "ui".to_owned());
     let router = Router::new()
         .route("/api/me", get(me))
         .route("/api/home", get(home))
@@ -4127,8 +4165,15 @@ pub async fn run(
         .route("/api/settings", get(settings).post(settings_set))
         .route("/api/about", get(read_about))
         .route("/api/cache/clear", post(cache_clear))
+        .route("/api/lossless", get(lossless_status))
+        .route("/api/lossless/install", post(lossless_install))
+        .route("/api/lossless/key", post(lossless_key))
+        .route("/api/lossless/pair", post(lossless_pair))
+        .route("/api/lossless/cancel", post(lossless_cancel))
+        .route("/api/lossless/remove", post(lossless_remove))
+        .route("/api/lossless/qr", get(lossless_qr))
         .route("/ws", get(ws))
-        .fallback_service(ServeDir::new(ui))
+        .fallback_service(ServeDir::new(ui_folder()))
         .layer(CorsLayer::permissive())
         .layer(axum::middleware::from_fn_with_state(
             token,
@@ -4136,7 +4181,7 @@ pub async fn run(
         ))
         .with_state(app);
 
-    let bind = std::env::var("SONORAD_BIND").unwrap_or_else(|_| "127.0.0.1:8961".to_owned());
+    let bind = bind_address();
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     println!("sonorad: listening on http://{bind}");
     log::info!(
@@ -4149,6 +4194,35 @@ pub async fn run(
     )
     .await?;
     Ok(())
+}
+
+/// The name this TV goes by in Spotify's apps.
+pub fn device_name() -> String {
+    std::env::var("SONORAD_NAME").unwrap_or_else(|_| DEVICE_NAME.to_owned())
+}
+
+/// The folder of the page the TV and a laptop get.
+pub fn ui_folder() -> String {
+    std::env::var("SONORAD_UI").unwrap_or_else(|_| "ui".to_owned())
+}
+
+pub fn bind_address() -> String {
+    std::env::var("SONORAD_BIND").unwrap_or_else(|_| "127.0.0.1:8961".to_owned())
+}
+
+/// Whether Mareea is what the TV shows, the screen saver over it included.
+pub async fn in_front() -> bool {
+    front_app()
+        .await
+        .is_some_and(|front| front == APP || front == SCREEN_SAVER_APP)
+}
+
+/// Closes the app, so its next launch starts sonorad again.
+pub async fn close_app() {
+    let payload = format!(r#"{{"id":"{APP}"}}"#);
+    if let Err(error) = crate::luna::call(CLOSE_APP, &payload).await {
+        log::debug!("serve: cannot close Mareea: {error:#}");
+    }
 }
 
 /// Ends sonorad with 1, which `bin/start.sh` starts again a few times while the app is open: going
@@ -4237,9 +4311,80 @@ async fn cache_clear() -> ApiResult<ClearedDto> {
     }))
 }
 
+/// Where the lossless add-on stands. Asking runs Soloist once for its version, so off the runtime.
+async fn lossless_status(State(app): AppState) -> ApiResult<LosslessDto> {
+    let (lossless, on) = (app.lossless.clone(), app.soloist);
+    Ok(Json(
+        tokio::task::spawn_blocking(move || lossless.status(on)).await?,
+    ))
+}
+
+async fn lossless_install(State(app): AppState) -> ApiResult<LosslessDto> {
+    let installed = app.clone();
+    app.lossless.install(move |paired| {
+        if !paired {
+            return;
+        }
+        if let Err(error) = soloist::enable(true) {
+            log::warn!("lossless: cannot switch Soloist on: {error:#}");
+        }
+        installed.lossless.stand(Stage::Ready);
+        tokio::spawn(installed.restart("lossless is set up"));
+    })?;
+    lossless_status(State(app)).await
+}
+
 #[derive(Deserialize)]
-struct UiQuery {
-    shown: bool,
+struct KeyBody {
+    key: String,
+}
+
+/// Takes the API key, from the page the TV's QR code opens on a phone, and goes on to the pairing.
+async fn lossless_key(State(app): AppState, Json(body): Json<KeyBody>) -> ApiResult<LosslessDto> {
+    app.lossless.take_key(&body.key)?;
+    app.pair_lossless()?;
+    lossless_status(State(app)).await
+}
+
+/// Tries the pairing again with the key given before.
+async fn lossless_pair(State(app): AppState) -> ApiResult<LosslessDto> {
+    app.pair_lossless()?;
+    lossless_status(State(app)).await
+}
+
+async fn lossless_cancel(State(app): AppState) -> ApiResult<LosslessDto> {
+    app.lossless.cancel();
+    app.list_in_connect(true);
+    lossless_status(State(app)).await
+}
+
+/// Removes the add-on, the songs it kept and its pairing. It may be playing, so sonorad starts over
+/// and removes it before anything uses it.
+async fn lossless_remove(State(app): AppState) -> ApiResult<LosslessDto> {
+    app.lossless.cancel();
+    crate::lossless::ask_removal()?;
+    app.lossless.stand(Stage::Removing);
+    tokio::spawn(app.clone().restart("lossless is to be removed"));
+    lossless_status(State(app)).await
+}
+
+/// The page to paste the API key on, as a QR code for a phone on the same network.
+async fn lossless_qr(State(app): AppState) -> Response {
+    let token = app
+        .token
+        .as_ref()
+        .map(|token| format!("?token={token}"))
+        .unwrap_or_default();
+    let code = about::address().and_then(|address| qr_svg(&format!("{address}/key.html{token}")));
+    match code {
+        Some(code) => ([(header::CONTENT_TYPE, "image/svg+xml")], code).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UiQuery {
+    pub shown: bool,
 }
 
 /// The TV app says it came on screen or left it (see `App::ui_seen`).

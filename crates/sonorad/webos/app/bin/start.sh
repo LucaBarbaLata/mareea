@@ -28,16 +28,16 @@ if ! mkdir "$RUN" 2>/dev/null; then
 fi
 
 # an install may not keep the modes
-chmod 755 "$A/bin/sonorad" "$A/soloist/run.sh" "$A/soloist/pa.sh" "$A/soloist/rt/ld-linux-armhf.so.3" \
-  "$A/soloist/pa/pulseaudio" "$A/soloist/pa/pacat" "$A/soloist/pa/pactl" 2>/dev/null
+chmod 755 "$A/bin/sonorad" "$A/soloist/run.sh" "$A/soloist/pa.sh" 2>/dev/null
 mkdir -p "$D" && chmod 700 "$D"
 cp "$A/asoundrc" "$D/.asoundrc"
 # the Spotify credentials only for root: librespot warns when anyone else could read them
 [ -d "$D/.local" ] && chmod -R go-rwx "$D/.local" 2>/dev/null
-# Soloist's PulseAudio starts beside Spotify's sign-in rather than after it, when Soloist is paired
+# the lossless add-on's PulseAudio starts beside Spotify's sign-in rather than after it, when Soloist is paired
 # and switched on (soloist/src/lib.rs: settings/Users/*-user, no "off"); run.sh then finds it up
 S=$D/.local/share/sonora/accounts/spotify/soloist
-if ls -d "$S/data/settings/Users/"*-user >/dev/null 2>&1 && [ ! -f "$S/off" ]; then
+if [ -f "$D/lossless/version" ] && [ ! -f "$D/lossless.remove" ] && [ ! -f "$S/off" ] &&
+  ls -d "$S/data/settings/Users/"*-user >/dev/null 2>&1; then
   setsid "$A/soloist/pa.sh" </dev/null >/dev/null 2>&1 &
 fi
 
@@ -53,10 +53,16 @@ setsid nohup sh -c '
     [ -f "$L" ] && [ "$(wc -c <"$L")" -gt 1048576 ] && : >"$L"
     began=$(date +%s)
     HOME="$D" SONORA_KEEP_STREAM=1 SONORAD_BIND=0.0.0.0:8961 SONORAD_UI="$A/ui" SONORAD_NAME="$NAME" \
-      SONORA_SOLOIST_LOADER="$A/soloist/run.sh" SONORA_SOLOIST_LIBRARIES="$A/soloist/rt" RUST_LOG="$LOG" \
+      SONORA_SOLOIST_LOADER="$A/soloist/run.sh" SONORA_SOLOIST_LIBRARIES="$D/lossless/rt" RUST_LOG="$LOG" \
       "$A/bin/sonorad" serve >>"$L" 2>&1
     code=$?
     [ "$code" = 0 ] && break
+    # sonorad asked for it: the lossless add-on was set up or is to go, which only a start looks at
+    if [ "$code" = 3 ]; then
+      "$A/soloist/pa.sh" stop
+      echo "start.sh: starting sonorad over, as it asked" >>"$L"
+      continue
+    fi
     [ $(($(date +%s) - began)) -gt 120 ] && tries=0
     tries=$((tries + 1))
     if [ "$tries" -ge 3 ]; then
@@ -68,7 +74,7 @@ setsid nohup sh -c '
   done
   "$A/soloist/pa.sh" stop
   # Soloist ends with sonorad (the soloist crate ties it to it); this is for one that did not
-  pkill -f "$A/soloist/rt/ld-linux-armhf.so.3" 2>/dev/null
+  pkill -f "$D/lossless/rt/ld-linux-armhf.so.3" 2>/dev/null
   echo "start.sh: ended" >>"$L"
   rm -rf "$RUN"
 ' start.sh "$A" "$D" "$L" "$RUN" "$NAME" </dev/null >/dev/null 2>&1 &

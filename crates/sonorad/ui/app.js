@@ -1,4 +1,4 @@
-// Music for webOS: UI over sonorad. Chromium 79: no optional chaining, no nullish coalescing.
+// Mareea: UI over sonorad. Chromium 79: no optional chaining, no nullish coalescing.
 (function () {
   'use strict';
 
@@ -51,7 +51,7 @@
   // and at every change; until then its defaults stand.
   var set = {
     autoplay: true, upnext: true, idle_player: 1, lyrics: true, lyrics_words: true, lyrics_shift: 0,
-    night: 'last', night_light: 12, ambient: true, slider_max: 40, sleep_off: true
+    night: 'last', night_light: 12, ambient: true, slider_max: 40, sleep_off: true, welcomed: true
   };
 
   // ---------- fit the 1920x1080 plane into any window ----------
@@ -149,6 +149,8 @@
     var t0 = Date.now(), t1 = 0;
     return fetch(API + '/api/' + path).then(function (r) {
       online(true);
+      // nobody is signed in any more: from the start again, which shows the sign-in
+      if (r.status === 409 && IN_APP) location.reload();
       t1 = Date.now();
       if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); });
       return r.text();
@@ -569,7 +571,7 @@
   document.addEventListener('webOSRelaunch', function () { lastInput = Date.now(); });
   setInterval(function () {
     if (player.open || benching || view !== 'home' || document.hidden || !running()) return;
-    if (!set.idle_player || Date.now() - lastInput < set.idle_player * 60000) return;
+    if (wizard.open || !set.idle_player || Date.now() - lastInput < set.idle_player * 60000) return;
     openPlayer(heroVisible ? $('hero-art') : $('dock-art'));
     report('ui: opened the player after ' + set.idle_player + ' min idle on Home');
   }, 5000);
@@ -1776,7 +1778,7 @@
   var wantPlayer = 0;      // when the player was asked for; the ask lapses after 15 s
   function showPlayer() { wantPlayer = Date.now(); tryShowPlayer(); }
   function tryShowPlayer() {
-    if (!wantPlayer || !playing()) return;
+    if (!wantPlayer || !playing() || wizard.open) return;
     var fresh = Date.now() - wantPlayer < 15000;
     wantPlayer = 0;
     if (!fresh) return;
@@ -2291,6 +2293,7 @@
   // ---------- spatial navigation (D-pad) + Magic Remote pointer ----------
   function usable(el, outsidePlayer) {
     if (!el || !el.isConnected || el.offsetParent === null || el.closest('.off') || el.closest('.hidden')) return false;
+    if (wizard.open) return false;
     if (el.closest('#menu')) return menu.open;
     if (menu.open) return false;
     var inPlayer = !!el.closest('#player');
@@ -2413,6 +2416,7 @@
     var active = document.activeElement;
     var typing = active && active.tagName === 'INPUT';
 
+    if (wizard.open) { wizardKey(e, k); return; }
     if (menu.open) { menuKey(e, k); return; }
 
     if (player.open && aim.on && aimKey(k, e.repeat)) { e.preventDefault(); wake(); return; }
@@ -2870,7 +2874,10 @@
       { label: 'This TV in Spotify', fact: a.device },
       { label: 'Plays through', fact: a.soloist ? 'Spotify Soloist, lossless' : 'librespot, 320 kbps' },
       a.soloist ? { label: 'Songs kept on the TV', fact: gigabytes(a.cache_mb) + ' of ' + gigabytes(a.cache_max_mb) } : null,
-      a.soloist ? { label: 'Clear the kept songs', note: 'They are fetched again when they play. What plays now stays', run: clearCache, text: 'Clear' } : null
+      a.soloist ? { label: 'Clear the kept songs', note: 'They are fetched again when they play. What plays now stays', run: clearCache, text: 'Clear' } : null,
+      a.soloist
+        ? { label: 'Remove lossless', note: 'Gives its room on the TV back. Songs then play at 320 kbps', run: removeLossless, text: 'Remove' }
+        : { label: 'Lossless', note: 'An add-on from Spotify, set up with your phone', run: function () { openLossless(false); }, text: 'Set up' }
     ]; } },
     { name: 'About', icon: 'info', about: true, rows: function (a) { return [
       { label: 'Mareea', fact: a.version },
@@ -3344,6 +3351,187 @@
     document.addEventListener('webOSRelaunch', tellShown);
   }
 
+  // ---------- the wizard: the first start's sign-in, and setting up or removing lossless ----------
+  // One page at a time over everything else, drawn from what sonorad says every second. While nobody
+  // is signed in sonorad only answers the sign-in (setup.rs); lossless is its add-on (lossless.rs),
+  // offered once after the first sign-in and from then on in Settings. Its API key is typed on a phone
+  // (key.html, from the QR code), as nobody types one with a remote.
+  var WIZARD_ASK = 1000;
+  // goal: what it is open for ('sign-in', 'lossless' or 'remove'); first: offered by itself
+  var wizard = { open: false, goal: '', first: false, drawn: '', back: null, timer: null, from: null };
+
+  // Like api(), but an answer that does not come raises no offline screen: sonorad starting over is
+  // part of this.
+  function ask(path, body) {
+    var how = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    return fetch(API + '/api/' + path, how).then(function (r) {
+      return r.text().then(function (t) {
+        if (!r.ok) { var e = new Error(t || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+        return t ? JSON.parse(t) : null;
+      });
+    });
+  }
+
+  function openWizard(goal, first) {
+    if (!wizard.open) wizard.from = document.activeElement;
+    wizard.open = true;
+    wizard.goal = goal;
+    wizard.first = !!first;
+    if (document.activeElement) document.activeElement.blur();
+    $('wizard').classList.remove('hidden');
+  }
+
+  function closeWizard() {
+    if (!wizard.open) return;
+    clearTimeout(wizard.timer);
+    wizard.open = false;
+    wizard.goal = '';
+    wizard.drawn = '';
+    $('wizard').classList.add('hidden');
+    focus(usable(wizard.from) && wizard.from !== document.body ? wizard.from : view === 'home' ? $('hero-play') : activeTab());
+    wizard.from = null;
+  }
+
+  // Draws a page: {title, text, steps, busy, trouble, qr, buttons: [{label, run}], back}. Drawn again
+  // only when it changed, so the focus stays; `back` is what the Back key does.
+  function wizardPage(page) {
+    wizard.back = page.back || null;
+    $('wz-doing').textContent = page.busy || '';
+    $('wz-busy').classList.toggle('hidden', !page.busy);
+    var drawn = JSON.stringify([page.title, page.text, page.steps, page.trouble, page.qr, (page.buttons || []).map(function (b) { return b.label; })]);
+    if (drawn === wizard.drawn) return;
+    var turned = wizard.drawn === '' || JSON.parse(wizard.drawn)[0] !== page.title;
+    wizard.drawn = drawn;
+    $('wz-title').textContent = page.title;
+    $('wz-text').textContent = page.text || '';
+    $('wz-steps').innerHTML = '';
+    (page.steps || []).forEach(function (step, i) {
+      $('wz-steps').appendChild(h('li', null, [h('i', { text: String(i + 1) }), h('span', { text: step })]));
+    });
+    $('wz-trouble').textContent = page.trouble || '';
+    $('wz-qr').classList.toggle('hidden', !page.qr);
+    if (page.qr) $('wz-qr').style.backgroundImage = cssUrl(page.qr);
+    var box = $('wz-buttons');
+    box.innerHTML = '';
+    (page.buttons || []).forEach(function (b, i) {
+      var el = h('button', { class: 'pill' + (i ? ' ghost' : ''), text: b.label });
+      el.addEventListener('click', b.run);
+      el.addEventListener('mouseenter', function () { el.focus({ preventScroll: true }); });
+      box.appendChild(el);
+    });
+    if (box.firstChild) box.firstChild.focus({ preventScroll: true });
+    if (turned) replay(document.querySelector('.wz-page'), 'turn');
+  }
+
+  function wizardKey(e, k) {
+    e.preventDefault();
+    var buttons = Array.prototype.slice.call($('wz-buttons').children);
+    var at = buttons.indexOf(document.activeElement);
+    if (k === KEY.BACK || k === KEY.ESC) { if (!e.repeat && wizard.back) wizard.back(); return; }
+    if (k === KEY.ENTER) { if (!e.repeat && buttons[at]) buttons[at].click(); return; }
+    var step = k === KEY.RIGHT || k === KEY.DOWN ? 1 : k === KEY.LEFT || k === KEY.UP ? -1 : 0;
+    var next = buttons[at < 0 ? 0 : at + step];
+    if (step && next) next.focus({ preventScroll: true });
+  }
+
+  // Nobody is signed in: shown until one of Spotify's apps picks the TV.
+  function signIn() {
+    openWizard('sign-in');
+    setTimeout(function () { splashOut('nobody is signed in'); }, splashLeft());
+    if (IN_APP) tellShown();
+    watchSignIn();
+  }
+  function watchSignIn() {
+    ask('setup').then(function (s) {
+      var done = s.stage === 'done';
+      wizardPage({
+        title: 'Welcome to Mareea', text: 'Sign in with your phone. You need Spotify Premium.',
+        steps: ['Connect your phone to the same Wi-Fi as this TV', 'Open Spotify and play any song', 'Tap the devices icon and pick “' + s.device + '”'],
+        busy: done ? 'Signed in. Loading your music…' : s.stage === 'signing-in' ? 'Signing in…' : 'Waiting for your phone…',
+        trouble: s.trouble, back: exitApp
+      });
+      // the sign-in's answers go on for a moment after it, before Home's take over
+      wizard.timer = setTimeout(done ? function () { untilAnswering(begin, false); } : watchSignIn, WIZARD_ASK);
+    }).catch(function () {
+      // signed in between two looks, or sonorad starts again: either way it says which at /api/state
+      untilAnswering(begin, false);
+    });
+  }
+
+  // After Home is asked for: the first time, lossless is offered over it.
+  function greet() {
+    ask('settings').then(function (s) {
+      if (s.welcomed) closeWizard(); else openLossless(true);
+    }).catch(closeWizard);
+  }
+
+  function openLossless(first) { openWizard('lossless', first); watchLossless(); }
+  function removeLossless() {
+    openWizard('remove');
+    wizardPage({
+      title: 'Remove lossless?', text: 'Soloist, its sign-in and the songs it keeps leave the TV. Music stops for a moment, and then plays at 320 kbps.',
+      buttons: [{ label: 'Remove', run: function () { losslessDo('remove'); } }, { label: 'Keep it', run: closeWizard }], back: closeWizard
+    });
+  }
+
+  function losslessDo(what) {
+    clearTimeout(wizard.timer);
+    ask('lossless/' + what, {}).then(losslessPage).catch(function (e) { toast(e.message, 6000); watchLossless(); });
+  }
+  function watchLossless() {
+    clearTimeout(wizard.timer);
+    ask('lossless').then(losslessPage).catch(function () {
+      // starting over, to play through it or to remove it
+      if (wizard.open) wizardPage({ title: wizard.goal === 'remove' ? 'Removing lossless' : 'Almost there', busy: 'Starting again…' });
+      wizard.timer = setTimeout(watchLossless, WIZARD_ASK);
+    });
+  }
+  function leaveLossless() {
+    clearTimeout(wizard.timer);
+    if (wizard.first) ask('settings', { welcomed: true }).catch(function () { /* offered again next time */ });
+    closeWizard();
+    if (view === 'settings' && category && category.about) loadAbout();
+  }
+
+  // The page for where lossless stands, `l` being sonorad's answer.
+  function losslessPage(l) {
+    if (!wizard.open) return;
+    var cancel = { label: 'Cancel', run: function () { losslessDo('cancel'); } };
+    var later = { label: wizard.first ? 'Not now' : 'Close', run: leaveLossless };
+    var page;
+    if (l.stage === 'removing') page = { title: 'Removing lossless', busy: 'Starting again…' };
+    else if (l.stage === 'ready') page = { title: 'Almost there', busy: 'Starting again…' };
+    else if (l.stage === 'runtime') page = { title: 'Getting lossless ready', busy: 'Downloading, ' + l.percent + '%', buttons: [cancel], back: cancel.run };
+    else if (l.stage === 'program') page = { title: 'Getting lossless ready', busy: 'Downloading Soloist from Spotify…', buttons: [cancel], back: cancel.run };
+    else if (l.stage === 'pairing') page = {
+      title: 'One last pick', text: 'Soloist signs in by itself, so the TV has to be picked once more.',
+      steps: ['Open Spotify on your phone', 'Tap the devices icon and pick this TV'],
+      busy: 'Waiting for your phone…', buttons: [cancel], back: cancel.run
+    };
+    else if (wizard.goal === 'remove') { closeWizard(); toast('Lossless is removed'); if (category && category.about) loadAbout(); return; }
+    else if (l.on) page = {
+      title: 'Lossless is on', text: 'Songs play in lossless wherever Spotify has them. You can remove it in Settings, under Spotify.',
+      buttons: [{ label: 'Start listening', run: leaveLossless }], back: leaveLossless
+    };
+    else if (!l.installed) page = {
+      title: 'Hear it in lossless', trouble: l.trouble,
+      text: 'Lossless is an add-on: Soloist, Spotify’s own player. It takes about 40 MB, and usually up to 512 MB for the songs it keeps. You need an API key from Spotify, which your phone helps you get. Without it, songs play at 320 kbps. By setting it up you accept Spotify’s terms of use.',
+      buttons: [{ label: 'Set it up', run: function () { losslessDo('install'); } }, later], back: leaveLossless
+    };
+    else if (!l.key) page = {
+      title: 'Your API key', trouble: l.trouble, qr: API + '/api/lossless/qr',
+      steps: ['Scan the code with your phone, on this TV\u2019s Wi-Fi', 'Get an API key from Spotify, with the link there', 'Paste it on that page'],
+      busy: 'Waiting for your key…', buttons: [later], back: leaveLossless
+    };
+    else page = {
+      title: 'One last pick', trouble: l.trouble, text: 'Your API key is here. The TV still has to be picked in the Spotify app.',
+      buttons: [{ label: 'Try again', run: function () { losslessDo('pair'); } }, later], back: leaveLossless
+    };
+    wizardPage(page);
+    clearTimeout(wizard.timer);
+    wizard.timer = setTimeout(watchLossless, WIZARD_ASK);
+  }
+
   // ---------- the splash (splash.css), from the launch until Home is drawn under it ----------
   // index.html draws it first thing and splash.js runs its way in. It goes once Home, the fonts, the
   // hero's picture, the first covers and the light are there (each waited for a little at most), never
@@ -3390,14 +3578,17 @@
       return loaded(m && m[1], COVERS_WAIT);
     }));
   }
+  // how long the splash has to stay yet for its logo and name to have come in
+  function splashLeft() {
+    var intro = window.splashIntro;
+    return Math.max(0, SPLASH_MIN - (Date.now() - launchedAt - (intro ? intro.go : 0)));
+  }
   function splashReady() {
     if (!splashOn) return;
     var art = $('hero').__art;
     var fonts = document.fonts && document.fonts.ready ? document.fonts.ready : null;
     Promise.all([fonts, loaded(art ? sized(art, 'large') : null, ART_WAIT), firstCovers(), ambientShown(AMBIENT_WAIT)]).then(function () {
-      var intro = window.splashIntro;
-      var wait = Math.max(0, SPLASH_MIN - (Date.now() - launchedAt - (intro ? intro.go : 0)));
-      setTimeout(function () { afterFrame(function () { splashOut('Home ready'); }); }, wait);
+      setTimeout(function () { afterFrame(function () { splashOut('Home ready'); }); }, splashLeft());
     });
   }
   function splashOut(why) {
@@ -3449,6 +3640,7 @@
     x.open('GET', API + '/api/state');
     x.timeout = 1500;
     x.onload = function () {
+      if (x.status === 409) { upAt = Date.now(); signIn(); return; }
       if (x.status !== 200) { again(); return; }
       upAt = Date.now();
       ranAlready = !!first;
@@ -3476,6 +3668,7 @@
     if (IN_APP) tellShown();
     connect();
     loadHome();
+    if (IN_APP) greet();
   }
 
   // ---------- start ----------

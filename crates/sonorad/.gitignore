@@ -1,4 +1,4 @@
 # built by webos/build_ipk.py
 webos/build/
-# the Soloist runtime the IPK carries (rt/, pa/, shim/), copied from the TV or built with tools/soloist
+# what build_lossless.py packs (rt/, pa/, shim/): the last archive on the branch `lossless` holds it
 webos/runtime/

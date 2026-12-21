@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<!-- The page the TV's QR code opens on a phone, to paste Soloist's API key on (the wizard in app.js) -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mareea: lossless</title>
+<style>
+@font-face { font-family: Inter; src: url(fonts/Inter-Regular.woff2) format('woff2'); font-weight: 400; }
+@font-face { font-family: Inter; src: url(fonts/Inter-SemiBold.woff2) format('woff2'); font-weight: 600; }
+@font-face { font-family: Inter; src: url(fonts/Inter-Bold.woff2) format('woff2'); font-weight: 700; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 32px 22px 48px; background: #000; color: #f5f5f7; font: 400 17px/1.5 Inter, system-ui, sans-serif; }
+main { max-width: 480px; margin: 0 auto; }
+img { display: block; width: 56px; height: 56px; margin-bottom: 20px; }
+h1 { margin: 0 0 8px; font-size: 30px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; }
+p, li { color: rgba(245, 245, 247, .72); }
+ol { margin: 20px 0 24px; padding-left: 22px; }
+li + li { margin-top: 8px; }
+a { color: #ff8fb4; }
+label { display: block; margin-bottom: 8px; font-weight: 600; }
+textarea { width: 100%; height: 92px; padding: 14px 16px; border: 1px solid rgba(255, 255, 255, .24); border-radius: 14px; background: rgba(255, 255, 255, .08); color: inherit; font: 400 16px/1.4 ui-monospace, monospace; resize: vertical; }
+button { width: 100%; height: 54px; margin-top: 14px; border: 0; border-radius: 999px; background: #f5f5f7; color: #000; font: 600 17px Inter, system-ui, sans-serif; }
+button:disabled { opacity: .5; }
+:focus-visible { outline: 3px solid #ff8fb4; outline-offset: 2px; }
+#said { margin-top: 20px; padding: 14px 18px; border-radius: 14px; background: rgba(255, 255, 255, .1); color: #f5f5f7; }
+#said.bad { background: rgba(229, 54, 111, .3); }
+[hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <img src="logo.svg" alt="">
+  <h1>Lossless on your TV</h1>
+  <form id="form">
+    <p>Soloist, Spotify's own player, needs an API key of yours.</p>
+    <ol>
+      <li>Open <a href="https://developer.spotify.com/dashboard/soloist" target="_blank" rel="noopener">Spotify's Soloist dashboard</a> and sign in with the account the TV plays from</li>
+      <li>Make an API key there and copy it</li>
+      <li>Paste it here</li>
+    </ol>
+    <label for="key">API key</label>
+    <textarea id="key" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required></textarea>
+    <button id="send">Send it to the TV</button>
+  </form>
+  <div id="said" role="status" hidden></div>
+  <p><small>The key goes straight to your TV over your own network and stays there. Setting Soloist up accepts <a href="https://www.spotify.com/legal/end-user-agreement/" target="_blank" rel="noopener">Spotify's terms of use</a>.</small></p>
+</main>
+<script>
+(function () {
+  var form = document.getElementById('form'), key = document.getElementById('key'), send = document.getElementById('send'), said = document.getElementById('said');
+  // the token did its work (a cookie now stands for it), so it need not stay in the address
+  if (window.history.replaceState) history.replaceState(null, '', location.pathname);
+
+  function say(text, bad) {
+    said.hidden = !text;
+    said.textContent = text;
+    said.className = bad ? 'bad' : '';
+  }
+  function show(l) {
+    var waiting = l.stage === 'pairing', done = l.stage === 'ready' || l.on;
+    form.hidden = waiting || done;
+    send.disabled = false;
+    if (done) say('Lossless is set up. The TV is ready in a moment.');
+    else if (waiting) say('The key is on the TV. Now open Spotify, tap the devices icon and pick your TV once more.');
+    else say(l.trouble || (l.installed ? '' : 'Start setting up lossless on the TV first.'), true);
+    if (!done && !said.hidden) setTimeout(look, 1500);
+  }
+  function answer(r) {
+    return r.text().then(function (t) {
+      if (!r.ok) throw new Error(r.status === 401 ? 'Scan the code on the TV again.' : t);
+      return JSON.parse(t);
+    });
+  }
+  function look() {
+    fetch('api/lossless').then(answer).then(show).catch(function () {
+      // sonorad starts over once it is paired
+      setTimeout(look, 1500);
+    });
+  }
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    send.disabled = true;
+    say('Sending…');
+    fetch('api/lossless/key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: key.value.trim() }) })
+      .then(answer).then(function (l) { key.value = ''; show(l); })
+      .catch(function (error) { send.disabled = false; say(error.message, true); });
+  });
+  look();
+})();
+</script>
+</body>
+</html>

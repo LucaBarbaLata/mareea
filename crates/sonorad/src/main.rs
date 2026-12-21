@@ -15,10 +15,12 @@ use spotify::SpotifyProvider;
 
 mod about;
 mod guard;
+mod lossless;
 mod luna;
 mod pipe;
 mod serve;
 mod settings;
+mod setup;
 mod sheets;
 mod solo;
 mod stash;
@@ -56,8 +58,18 @@ async fn run(args: Vec<String>) -> Result<()> {
         "probe" => probe(&provider, arg).await,
         "play" => play(&provider, arg).await,
         "serve" => {
+            lossless::sweep();
             let stashed = serve::read_stash();
-            serve::run(restore(&provider).await?, stashed).await
+            let session = match provider.restore().await {
+                Ok(Some(session)) => session,
+                Ok(None) => setup::run(&provider, None).await?,
+                Err(error) if setup::needed(&error) => {
+                    log::warn!("serve: the kept sign-in is no good any more: {error:#}");
+                    setup::run(&provider, Some(setup::words(&error))).await?
+                }
+                Err(error) => return Err(error),
+            };
+            serve::run(session, stashed).await
         }
         "soloist" => solo::run(arg).await,
         "artist" => artist(&provider, arg).await,

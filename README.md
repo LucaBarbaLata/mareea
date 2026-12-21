@@ -65,7 +65,9 @@ Rust backend. It runs only while it is open.
 
 - **Home, Search and Library**: Spotify's home feed, search with its genres, your playlists, saved albums and followed
   artists, and pages for albums, playlists, artists and genres.
-- **Lossless**: FLAC through Spotify's Soloist, or 320 kbps through librespot until Soloist is set up.
+- **Lossless as an add-on**: 320 kbps through librespot as it comes, and FLAC through Spotify's Soloist once you ask for it. It is
+  downloaded from inside the app and can be removed again, so it takes no room unless you want it.
+- **Set up with your phone**: pick the TV in the Spotify app and you are signed in. Nothing to type with the remote.
 - **A full-screen player** with synced lyrics, word by word where the source has it, from Spotify, Apple Music,
   Musixmatch and LRCLIB, moved onto Spotify's own timing. Pick a line to play from it.
 - **Spotify Connect while the app is open**: the TV is on your phone's device list, shuffle, repeat and the queue stay
@@ -113,9 +115,6 @@ Libs: -L${libdir} -lasound
 Cflags: -I${includedir}
 ```
 
-The IPK also carries Soloist's runtime (Ubuntu 24.04's armhf libraries and PulseAudio), which goes in
-`crates/sonorad/webos/runtime/` and is not in git; the scripts in `crates/sonorad/tools/soloist/` help to put it together.
-
 ### Install on the TV
 
 ```sh
@@ -125,17 +124,21 @@ crates/sonorad/deploy.sh 192.168.0.16
 It builds the IPK (`webos/build_ipk.py`) and installs it through Homebrew Channel. *Mareea* then shows up in the
 TV's app list.
 
-### Sign in and set up Soloist
+### The first start
 
-Once, over SSH on the TV:
+Open *Mareea* on the TV with your phone on the same Wi-Fi, and follow the screen:
+
+1. **Sign in**: in the Spotify app, tap the devices icon and pick *LG webOS TV (Mareea)*.
+2. **Lossless**, if you want it: Mareea downloads Soloist, shows a QR code for the page to paste your API key on, and asks you to
+   pick the TV once more. *Settings › Spotify* sets it up or removes it later.
+
+If your phone does not see the TV, there is a way over SSH too, with Mareea closed:
 
 ```sh
 A=/media/developer/apps/usr/palm/applications/com.lucariki.mareea
-sh $A/bin/cli.sh login           # Spotify's sign-in: follow what it prints
-sh $A/bin/cli.sh soloist pair    # then pick the TV in the Spotify app
+sh $A/bin/cli.sh login           # Spotify's sign-in in a browser: follow what it prints
+sh $A/bin/cli.sh soloist pair    # lossless
 ```
-
-Until Soloist is paired, Mareea plays through librespot.
 
 ## How it works
 
@@ -151,6 +154,11 @@ Until Soloist is paired, Mareea plays through librespot.
 - **sonorad** (`crates/sonorad`) is Sonora's Spotify backend without a window: an HTTP and WebSocket API on
   `127.0.0.1:8961`, which the app's own page talks to. It ends once the app leaves the screen (the screen saver does
   not count) or no page of it stays connected. It serves the same UI to a laptop on the network too.
+- **The first start** has no account to serve, so sonorad only answers the wizard and lists the TV on the network the way
+  Spotify Connect speakers do. The pick hands over the account.
+- **The lossless add-on** is what Soloist needs to run on a soft-float TV: Ubuntu's armhf libraries and PulseAudio, from this
+  repository's [`lossless`](https://github.com/LucaBarbaLata/mareea/tree/lossless) branch, checked by its SHA-256. Soloist itself
+  comes from Spotify.
 - **Soloist** plays into a private PulseAudio, as webOS's own (an LG fork of PulseAudio 9) drops every client but LG's
   libpulse; LG's `pacat` carries it over. A small shim keeps Soloist's stream at full level, so the TV's own volume is
   the one that moves.
@@ -162,9 +170,9 @@ Until Soloist is paired, Mareea plays through librespot.
 
 | Path | What it is |
 | --- | --- |
-| `crates/sonorad/src` | the backend: `serve.rs` (API, queue, Connect, the app's lifetime), `tv_volume.rs`, `luna.rs` |
-| `crates/sonorad/ui` | the TV's UI, the splash and the logo (`logo.svg`) |
-| `crates/sonorad/webos` | the app: loader, `bin/start.sh`, Soloist's scripts, `build_ipk.py`, `render_icons.py` |
+| `crates/sonorad/src` | the backend: `serve.rs` (API, queue, Connect, the app's lifetime), `setup.rs` (the first start), `lossless.rs` (the add-on) |
+| `crates/sonorad/ui` | the TV's UI, the splash, the logo (`logo.svg`) and the phone's page for the API key (`key.html`) |
+| `crates/sonorad/webos` | the app: loader, `bin/start.sh`, Soloist's scripts, `build_ipk.py`, `build_lossless.py`, `render_icons.py` |
 | `crates/sonorad/tools` | `uitest.py` (the UI in headless Chromium, read-only), `readme_shots.py`, `volguard.sh` |
 | `crates/sonorad/librespot-core` | librespot-core with a dealer that reconnects (its README says why) |
 | `crates/spotify`, `crates/soloist`, `crates/music`, ... | the parts of Sonora it is built from |
@@ -178,7 +186,7 @@ The other crates are [Sonora](https://github.com/sonorahq/sonora)'s, the native 
 - [librespot](https://github.com/librespot-org/librespot): Spotify's protocol, playback and Connect.
 - [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel) and the webOS Brew community.
 - [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1), [Hugeicons](https://hugeicons.com) (MIT) and
-  [Lucide](https://lucide.dev) (ISC) in the UI; PulseAudio and its libraries from Ubuntu in Soloist's runtime.
+  [Lucide](https://lucide.dev) (ISC) in the UI; PulseAudio and its libraries from Ubuntu in the lossless add-on.
 
 ## License
 

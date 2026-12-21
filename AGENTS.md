@@ -23,6 +23,8 @@ Everything but `crates/sonorad` is Sonora's, taken at upstream commit `7738b8d8`
 
 - **Never call the Spotify Web API.** No `api.spotify.com`, no client secret. Data comes from librespot's `spclient`.
 - **Never ship Spotify's Soloist program**, in the repository, an IPK or a release. It is fetched from Spotify for each listener.
+- **The lossless add-on's archive never changes under its version.** `src/lossless.rs` pins its commit, size and SHA-256 on the
+  `lossless` branch; a changed runtime is a new version, built by `webos/build_lossless.py`.
 - **Nothing outlives the app.** Whatever `bin/start.sh` starts ends with it.
 - **Only write to `/media/developer/mareea`, the app's own folder and `/tmp/mareea*`** on the TV. Never to system partitions, and
   never to another app's files.

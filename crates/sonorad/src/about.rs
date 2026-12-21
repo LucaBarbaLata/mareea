@@ -108,7 +108,7 @@ fn sizes() -> (u64, u64) {
             continue;
         }
         let command = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
-        let soloists = String::from_utf8_lossy(&command).contains("/soloist/rt/");
+        let soloists = String::from_utf8_lossy(&command).contains("/lossless/rt/");
         if *pid != *own && !soloists {
             continue;
         }
@@ -131,7 +131,7 @@ fn kilobytes(list: &str, name: &str) -> Option<u64> {
 }
 
 /// The bytes free where sonorad keeps its things.
-fn disk_free() -> Option<u64> {
+pub fn disk_free() -> Option<u64> {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
     let path = std::ffi::CString::new(Path::new(&home).as_os_str().as_encoded_bytes()).ok()?;
     // SAFETY: statvfs only fills the struct it is given, which all zeroes is a valid value of, and
@@ -150,7 +150,7 @@ fn wide(count: impl Into<u64>) -> u64 {
 
 /// The address on the network, when sonorad listens there. Connecting a UDP socket sends nothing;
 /// it only has the system pick the interface.
-fn address() -> Option<String> {
+pub fn address() -> Option<String> {
     let bind = std::env::var("SONORAD_BIND").unwrap_or_default();
     let port = bind.strip_prefix("0.0.0.0:")?;
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;

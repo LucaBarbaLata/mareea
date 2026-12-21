@@ -1,6 +1,5 @@
 #!/bin/sh
-# Installs Mareea on the TV: one IPK with sonorad, its UI and Soloist's runtime, which
-# runs only while the app is open (bin/start.sh). Its data (Spotify's sign-in, Soloist, the settings) is
+# Installs Mareea on the TV: one IPK with sonorad and its UI, which runs only while the app is open (bin/start.sh). Its data (Spotify's sign-in, Soloist, the settings) is
 # in /media/developer/mareea and outlives a reinstall. No other app on the TV is touched.
 # Build first (from the repository's root):
 #   cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28
@@ -71,8 +70,6 @@ else
     echo "Mareea: install failed:"; cat /tmp/mareea-ipk.log
   fi
   rm -f "/tmp/$IPK" /tmp/mareea-ipk.log /tmp/mareea-serve.port
-  ls -d "$D/.local/share/sonora/accounts/spotify/soloist/data/settings/Users/"*-user >/dev/null 2>&1 ||
-    echo "Mareea: Soloist is not paired yet, it plays through librespot until: sh $A/bin/cli.sh soloist pair"
 fi
 
 # a running app keeps its old sonorad and page until it is launched again: closed, sonorad ends
