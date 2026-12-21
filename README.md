@@ -2,14 +2,12 @@
 
 <img src="./crates/sonorad/ui/logo.svg" alt="" width="72" height="72">
 
-<h1>Music Lite</h1>
+<h1>Mareea</h1>
 
 <p align="center">
   <a href="#installation">Install</a>
   ·
   <a href="#how-it-works">How it works</a>
-  ·
-  <a href="./crates/sonorad/CLAUDE.md">Notes</a>
   ·
   <a href="https://github.com/sonorahq/sonora">Sonora</a>
 </p>
@@ -57,7 +55,7 @@ Rust backend. It runs only while it is open.
 </div>
 
 > [!IMPORTANT]
-> **Music Lite is not a piracy tool.**
+> **Mareea is not a piracy tool.**
 >
 > It plays what your Spotify account may play, through Spotify's own players: Soloist, which Spotify publishes for
 > developers, and librespot. It needs Spotify Premium, never saves or exports a stream, and ships no Spotify program:
@@ -101,9 +99,22 @@ python3 -m venv ~/.venvs/zig && ~/.venvs/zig/bin/pip install ziglang
 cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28
 ```
 
-The ALSA bindings need the TV's `libasound.so.2` in `~/webos-sysroot` with a `pkgconfig/alsa.pc`; the
-[notes](./crates/sonorad/CLAUDE.md#dev-machine) have the details. The IPK also carries Soloist's runtime (Ubuntu's
-armhf libraries and PulseAudio), which goes in `crates/sonorad/webos/runtime/`: `tools/soloist/` rebuilds it.
+The ALSA bindings need the TV's `libasound.so.2` in `~/webos-sysroot/usr/lib` (copied from the TV, with a
+`libasound.so` link to it) and this `~/webos-sysroot/usr/lib/pkgconfig/alsa.pc`:
+
+```ini
+prefix=/usr
+libdir=${prefix}/lib
+includedir=${prefix}/include
+Name: alsa
+Description: ALSA (webOS TV)
+Version: 1.1.0
+Libs: -L${libdir} -lasound
+Cflags: -I${includedir}
+```
+
+The IPK also carries Soloist's runtime (Ubuntu 24.04's armhf libraries and PulseAudio), which goes in
+`crates/sonorad/webos/runtime/` and is not in git; the scripts in `crates/sonorad/tools/soloist/` help to put it together.
 
 ### Install on the TV
 
@@ -111,7 +122,7 @@ armhf libraries and PulseAudio), which goes in `crates/sonorad/webos/runtime/`: 
 crates/sonorad/deploy.sh 192.168.0.16
 ```
 
-It builds the IPK (`webos/build_ipk.py`) and installs it through Homebrew Channel. *Music Lite* then shows up in the
+It builds the IPK (`webos/build_ipk.py`) and installs it through Homebrew Channel. *Mareea* then shows up in the
 TV's app list.
 
 ### Sign in and set up Soloist
@@ -119,12 +130,12 @@ TV's app list.
 Once, over SSH on the TV:
 
 ```sh
-A=/media/developer/apps/usr/palm/applications/com.lucariki.musiclite
+A=/media/developer/apps/usr/palm/applications/com.lucariki.mareea
 sh $A/bin/cli.sh login           # Spotify's sign-in: follow what it prints
 sh $A/bin/cli.sh soloist pair    # then pick the TV in the Spotify app
 ```
 
-Until Soloist is paired, Music Lite plays through librespot.
+Until Soloist is paired, Mareea plays through librespot.
 
 ## How it works
 
@@ -145,7 +156,7 @@ Until Soloist is paired, Music Lite plays through librespot.
   the one that moves.
 - **The UI** (`crates/sonorad/ui`) is plain HTML, CSS and JavaScript for the TV's Chromium 79, and moves only
   transforms and opacity, as the TV's GPU is short of fill rate.
-- Every launch writes one `startup:` line to `/tmp/musiclite.log` with the time of each step.
+- Every launch writes one `startup:` line to `/tmp/mareea.log` with the time of each step.
 
 ## Development
 
@@ -155,9 +166,11 @@ Until Soloist is paired, Music Lite plays through librespot.
 | `crates/sonorad/ui` | the TV's UI, the splash and the logo (`logo.svg`) |
 | `crates/sonorad/webos` | the app: loader, `bin/start.sh`, Soloist's scripts, `build_ipk.py`, `render_icons.py` |
 | `crates/sonorad/tools` | `uitest.py` (the UI in headless Chromium, read-only), `readme_shots.py`, `volguard.sh` |
-| `crates/sonorad/CLAUDE.md` | the notes: every decision, measurement and test so far |
+| `crates/sonorad/librespot-core` | librespot-core with a dealer that reconnects (its README says why) |
+| `crates/spotify`, `crates/soloist`, `crates/music`, ... | the parts of Sonora it is built from |
 
-Everything else is [Sonora](https://github.com/sonorahq/sonora), the native desktop client this is built on.
+The other crates are [Sonora](https://github.com/sonorahq/sonora)'s, the native desktop client this is built on, taken at
+[`7738b8d8`](https://github.com/sonorahq/sonora/commit/7738b8d8) with a few changes for the TV and their history kept.
 
 ## Credits
 
@@ -169,7 +182,7 @@ Everything else is [Sonora](https://github.com/sonorahq/sonora), the native desk
 
 ## License
 
-Music Lite is free software, released under the [GNU General Public License version 3 or later](COPYING), as Sonora
+Mareea is free software, released under the [GNU General Public License version 3 or later](COPYING), as Sonora
 is.
 
 It is an unofficial client, not affiliated with, endorsed by or sponsored by Spotify AB or LG Electronics. Spotify is

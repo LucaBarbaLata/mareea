@@ -1,0 +1,53 @@
+# Mareea
+
+A Spotify app for rooted LG webOS TVs, app id `com.lucariki.mareea`. A headless Rust backend (`sonorad`) and a web UI made for
+the remote, in one IPK. It runs only while the app is open: nothing in init.d, no loop.
+
+Built from [Sonora](https://github.com/sonorahq/sonora)'s crates (GPL-3.0-or-later). Cargo workspace, edition 2024.
+
+## Layout
+
+```
+crates/sonorad/          the app: src/ (API, queue, Spotify Connect, the app's lifetime), ui/ (the TV's page),
+                         webos/ (IPK sources and build_ipk.py), tools/, deploy.sh, librespot-core/ (a patched copy)
+crates/spotify/          Sonora's Spotify provider, on librespot
+crates/soloist/          Spotify's Soloist, the lossless player: its download, pairing and driving
+crates/music/ sound/     provider traits and models; decoders, output, equalizer
+crates/lyrics/ lyric-sources/ logic/ widevine/
+```
+
+Everything but `crates/sonorad` is Sonora's, taken at upstream commit `7738b8d8`, with changes in `music`, `soloist`, `sound` and
+`spotify`. Keep those changes small and the paths as they are, so upstream's later changes still apply as patches.
+
+## Rules
+
+- **Never call the Spotify Web API.** No `api.spotify.com`, no client secret. Data comes from librespot's `spclient`.
+- **Never ship Spotify's Soloist program**, in the repository, an IPK or a release. It is fetched from Spotify for each listener.
+- **Nothing outlives the app.** Whatever `bin/start.sh` starts ends with it.
+- **Only write to `/media/developer/mareea`, the app's own folder and `/tmp/mareea*`** on the TV. Never to system partitions, and
+  never to another app's files.
+- **Never raise the TV's volume by itself.** Run `tools/volguard.sh` on the TV before any playback test.
+- **The UI runs on Chromium 79.** No `?.`, `??` or `replaceAll` in JavaScript; no flex `gap`, `aspect-ratio` or `inset` in CSS.
+  Animate transform and opacity only: the TV's GPU is short of fill rate.
+- **Everything works with the D-pad alone** as well as with the Magic Remote's pointer.
+- **Generated files are regenerated, never edited**: the icons with `webos/render_icons.py`, the splash's glows with
+  `webos/render_glows.py`.
+- **The repository is public.** No tokens, credentials or private notes in it.
+
+## Building and checks
+
+```sh
+. crates/sonorad/tools/webos-env.sh
+cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28
+cargo-zigbuild clippy -p sonorad -p soloist -p spotify --all-targets --target armv7-unknown-linux-gnueabi.2.28
+crates/sonorad/deploy.sh <tv address> [all|ui]
+```
+
+Plain `cargo clippy --target` finds no C compiler for the TV and leaves a broken CMake cache behind: use the line above.
+The README says what the build needs outside git.
+
+## Style
+
+- A `///` comment on every type and on every function whose behaviour its name does not say.
+- `anyhow::Result` at boundaries with lowercase `.context("cannot …")`. Logs are prefixed by subsystem (`"serve: …"`).
+- Conventional Commits: `type(scope): description`, imperative, lowercase, no trailing period.
