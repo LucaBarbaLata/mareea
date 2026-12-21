@@ -43,6 +43,8 @@ pub struct Settings {
     pub slider_max: u32,
     /// Whether the sleep timer turns the TV off too.
     pub sleep_off: bool,
+    /// Whether each start asks if there is a newer Mareea.
+    pub updates: bool,
     /// Whether the first start's wizard has been through its last page.
     pub welcomed: bool,
 }
@@ -61,6 +63,7 @@ impl Default for Settings {
             ambient: true,
             slider_max: 40,
             sleep_off: true,
+            updates: true,
             welcomed: false,
         }
     }

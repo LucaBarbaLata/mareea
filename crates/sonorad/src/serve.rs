@@ -26,6 +26,7 @@
 //! POST /api/perf/run[?tv=true|false][&pages=true][&sheets=true]  runs the UI's bench on every open screen
 //! POST /api/perf      (body: text)     what a bench measured, written to the log
 //! GET  /api/settings  what the Settings page shows; POST with {"<name>": <value>} changes some of it
+//! GET  /api/update    the newer Mareea there is, if any
 //! GET  /api/about     versions, the TV, memory and disk; POST /api/cache/clear  Soloist's kept songs
 //! POST /api/ui?shown=true|false  the TV app came on screen or left it (left, sonorad ends)
 //! POST /api/here          moves what plays on another device to this one
@@ -77,6 +78,7 @@ use crate::about::{self, About};
 use crate::lossless::{Lossless, LosslessDto, Stage};
 use crate::settings::Settings;
 use crate::tv_volume::TvVolume;
+use crate::update::Newer;
 
 /// Sonora's default lyrics order for the sources sonorad asks.
 pub const LYRICS_PRIORITY: [&str; 4] = ["Spotify", "Apple Music", "Musixmatch", "LrcLib"];
@@ -4164,6 +4166,7 @@ pub async fn run(
         .route("/api/ui", post(ui_seen))
         .route("/api/settings", get(settings).post(settings_set))
         .route("/api/about", get(read_about))
+        .route("/api/update", get(update))
         .route("/api/cache/clear", post(cache_clear))
         .route("/api/lossless", get(lossless_status))
         .route("/api/lossless/install", post(lossless_install))
@@ -4295,6 +4298,19 @@ async fn read_about(State(app): AppState) -> ApiResult<AboutDto> {
         account: app.me.name.clone(),
         device: app.device_name.clone(),
         about: about::read(app.soloist, app.born.elapsed(), app.token.clone()).await,
+    }))
+}
+
+#[derive(Serialize)]
+struct UpdateDto {
+    /// The release to update to, when this is not the newest.
+    newer: Option<Newer>,
+}
+
+/// Looks whether there is a newer Mareea.
+async fn update() -> ApiResult<UpdateDto> {
+    Ok(Json(UpdateDto {
+        newer: crate::update::look().await?,
     }))
 }
 

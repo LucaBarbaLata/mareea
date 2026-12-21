@@ -25,6 +25,7 @@ mod sheets;
 mod solo;
 mod stash;
 mod tv_volume;
+mod update;
 
 /// When the process started, for the startup times `serve` logs.
 pub static STARTED: OnceLock<Instant> = OnceLock::new();
@@ -72,6 +73,13 @@ async fn run(args: Vec<String>) -> Result<()> {
             serve::run(session, stashed).await
         }
         "soloist" => solo::run(arg).await,
+        "update" => {
+            match update::look().await? {
+                Some(newer) => println!("Mareea {} is out", newer.version),
+                None => println!("Mareea {} is the newest", env!("CARGO_PKG_VERSION")),
+            }
+            Ok(())
+        }
         "artist" => artist(&provider, arg).await,
         "lyrics" => {
             let api = restore(&provider).await?.api;
@@ -79,7 +87,7 @@ async fn run(args: Vec<String>) -> Result<()> {
             sheets::run(api, sources, &serve::LYRICS_PRIORITY, &args[1..]).await
         }
         other => bail!(
-            "usage: sonorad <login | probe [query] | play [query] | serve | artist <name> | lyrics [songs | track id...] | soloist [status | fetch | pair | on | off]> (got `{other}`)"
+            "usage: sonorad <login | probe [query] | play [query] | serve | artist <name> | lyrics [songs | track id...] | soloist [status | fetch | pair | on | off] | update> (got `{other}`)"
         ),
     }
 }
