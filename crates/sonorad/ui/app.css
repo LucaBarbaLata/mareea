@@ -1,8 +1,8 @@
-/* Music for webOS. The cover is the light source: everything else stays quiet.
+/* Mareea. The cover is the light source: everything else stays quiet.
    Base is true black for the OLED panel; colour only ever comes from album art.
    Icons: Hugeicons stroke-rounded (MIT). */
-/* Inter subset to Latin (with Romanian), Greek and Cyrillic as WOFF2, ~80 kB a face instead of 420 kB
-   (see CLAUDE.md, "Fonts"); other scripts fall back to the TV's fonts as they always did */
+/* Inter subset to Latin (with Romanian), Greek and Cyrillic as WOFF2, ~80 kB a face instead of
+   420 kB; other scripts fall back to the TV's fonts as they always did */
 @font-face { font-family: Inter; src: url(fonts/Inter-Regular.woff2) format('woff2'); font-weight: 400; }
 @font-face { font-family: Inter; src: url(fonts/Inter-Medium.woff2) format('woff2'); font-weight: 500; }
 @font-face { font-family: Inter; src: url(fonts/Inter-SemiBold.woff2) format('woff2'); font-weight: 600; }

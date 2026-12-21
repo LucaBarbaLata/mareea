@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds Soloist's libpulse shim (volshim.c) for the TV into <out>: libpulse.so.0 (the shim) and
 # libpulse-real.so.0 (Ubuntu's libpulse renamed, which the shim loads). Copy both to
-# crates/sonorad/webos/runtime/shim/, which the Music Lite IPK carries as soloist/shim/ (run.sh puts
+# crates/sonorad/webos/runtime/shim/, which Mareea's IPK carries as soloist/shim/ (run.sh puts
 # that folder first on Soloist's library path).
 # usage: build-shim.sh <libpulse.so.0 of Ubuntu noble armhf libpulse0 1:16.1+dfsg1-2ubuntu10.1>
 #                      <usr/include of libpulse-dev, same version> <out>

@@ -1,6 +1,6 @@
 # The private PulseAudio for Soloist (see ../pa.sh). The sink writes as fast as the FIFO is read, so
 # LG's pacat on the other end paces it; it suspends when nothing plays, and pacat then just waits.
-load-module module-pipe-sink file=/tmp/musiclite-pa/out sink_name=soloist format=s16le rate=44100 channels=2
-load-module module-native-protocol-unix socket=/tmp/musiclite-pa/native auth-anonymous=1
+load-module module-pipe-sink file=/tmp/mareea-pa/out sink_name=soloist format=s16le rate=44100 channels=2
+load-module module-native-protocol-unix socket=/tmp/mareea-pa/native auth-anonymous=1
 load-module module-suspend-on-idle timeout=3
 set-default-sink soloist

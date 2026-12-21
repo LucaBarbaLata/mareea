@@ -1,4 +1,4 @@
-# Builds build/com.lucariki.musiclite_<version>_all.ipk: the whole Music Lite app, which carries
+# Builds build/com.lucariki.mareea_<version>_all.ipk: the whole Mareea app, which carries
 # sonorad and starts it itself (bin/start.sh), so nothing of it runs while the app is closed.
 # Run from this folder after building sonorad for the TV: python3 build_ipk.py
 #   app/       appinfo.json (main: ui/index.html), the icons, bin/start.sh, the ALSA route and Soloist's
@@ -11,8 +11,8 @@
 # forbids passing it on, so sonorad fetches it for the listener into its data folder.
 import io, json, os, re, tarfile, time, sys
 
-APP = "com.lucariki.musiclite"
-TITLE = "Music Lite"
+APP = "com.lucariki.mareea"
+TITLE = "Mareea"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CRATE = os.path.dirname(HERE)
 BINARY = os.path.join(CRATE, "..", "..", "target", "armv7-unknown-linux-gnueabi", "release", "sonorad")
@@ -88,7 +88,7 @@ Priority: optional
 Architecture: all
 Installed-Size: {max(1, size // 1024)}
 Maintainer: lucariki <noreply@lucariki.top>
-Description: Music Lite for webOS, Spotify through sonorad, which runs only while the app is open
+Description: Mareea for webOS, Spotify through sonorad, which runs only while the app is open
 webOS-Package-Format-Version: 2
 webOS-Packager-Version: x.y.x
 """.encode()

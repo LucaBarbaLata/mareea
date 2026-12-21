@@ -6,12 +6,12 @@
 # Two of those change on the way: Soloist goes by the TV's name on the account's device list (the
 # name sonorad has, $SONORAD_NAME), and shim/ comes first on its library path, so its libpulse is
 # the shim that keeps its stream at full level (the TV's own volume is the one that moves; see
-# tools/soloist/volshim.c). It runs from the Music Lite app's folder, wherever that is.
+# tools/soloist/volshim.c). It runs from Mareea's folder, wherever that is.
 D=$(cd "${0%/*}" && pwd)
-NAME=${SONORAD_NAME:-LG webOS TV (Music Lite)}
+NAME=${SONORAD_NAME:-LG webOS TV (Mareea)}
 "$D/pa.sh" || exit 1
 unset PULSE_COOKIE
-export PULSE_SERVER=unix:/tmp/musiclite-pa/native
+export PULSE_SERVER=unix:/tmp/mareea-pa/native
 export PULSE_CLIENTCONFIG="$D/client.conf"
 # Soloist asks PulseAudio for a 2 s buffer: libpulse holds it to this (lyrics sync, prompt controls)
 export PULSE_LATENCY_MSEC=250

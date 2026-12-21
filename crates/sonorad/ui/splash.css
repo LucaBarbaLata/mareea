@@ -1,4 +1,4 @@
-/* The splash: what Music Lite shows from the launch until Home is drawn under it, then the way in.
+/* The splash: what Mareea shows from the launch until Home is drawn under it, then the way in.
    index.html draws it first thing (the TV app opens that page from its own folder) and splash.js
    runs it, then loads the app (Luca, 2026-12-15: a logo lockup with a soft light
    behind it; and a way in when the app opens, and a way out once it has loaded). The icon pops in
@@ -57,7 +57,6 @@
   transition: transform 1s cubic-bezier(.65, 0, .25, 1), opacity .6s ease .1s;
 }
 .splash.open .splash-name { opacity: 1; transform: none; }
-.splash-name b { font-weight: 500; color: rgba(245, 245, 247, .62); }
 
 /* the glows: pictures of the shadows (webos/render_glows.py, at a quarter and a half of their pixels),
    stretched back over the icon and the name with the room the widest shadow needs around them

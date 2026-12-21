@@ -2,9 +2,9 @@
 /api/ (play, pause, like...) is refused before it leaves the page, so nothing plays on the TV.
 
     pip install playwright && playwright install chromium-headless-shell
-    SONORAD_TOKEN=$(ssh root@192.168.0.16 cat /media/developer/musiclite/token) python uitest.py <screenshot dir>
+    SONORAD_TOKEN=$(ssh root@192.168.0.16 cat /media/developer/mareea/token) python uitest.py <screenshot dir>
 
-SONORAD_URL changes the TV's address (default http://192.168.0.16:8961/; Music Lite has to be open, or
+SONORAD_URL changes the TV's address (default http://192.168.0.16:8961/; Mareea has to be open, or
 its sonorad started with bin/start.sh, which this page then keeps running). Needs a home feed with an
 artist card and the library playlist "muzica romaneasca" (Luca's), as on 2026-11-26."""
 import json

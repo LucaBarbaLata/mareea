@@ -11,6 +11,6 @@ pcm.!default {
 pcm.pacatpipe {
   type file
   slave.pcm "null"
-  file "| /media/developer/apps/usr/palm/applications/com.lucariki.musiclite/bin/sonorad pacat --raw --format=s16le --rate=44100 --channels=2 --latency-msec=150"
+  file "| /media/developer/apps/usr/palm/applications/com.lucariki.mareea/bin/sonorad pacat --raw --format=s16le --rate=44100 --channels=2 --latency-msec=150"
   format "raw"
 }

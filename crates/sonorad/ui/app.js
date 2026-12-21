@@ -15,7 +15,7 @@
   // once it answers (iconsFromSonorad). The fonts and the splash stay the folder's own.
   var ICONS = FROM_APP ? API + '/hi/' : 'hi/';
   // The TV app this page runs in: it carries sonorad, and its bin/start.sh starts it.
-  var APP_ID = 'com.lucariki.musiclite';
+  var APP_ID = 'com.lucariki.mareea';
   var START = 'sh /media/developer/apps/usr/palm/applications/' + APP_ID + '/bin/start.sh';
   if (/[?&]lite\b/.test(params)) document.body.classList.add('lite');
   // The TV (Chromium 79 on a Mali GPU) gets a cheaper look: no blur, no backdrop-filter, no masks,
@@ -2863,7 +2863,7 @@
     ]; } },
     { name: 'Volume and sleep', icon: 'volume-high', rows: function () { return [
       { key: 'slider_max', label: 'Highest volume from the app', note: 'The volume bar in the player stops here. The remote goes further', options: [20, 30, 40, 50, 60, 80].map(percent).concat([[100, 'No limit']]) },
-      { key: 'sleep_off', label: 'Sleep timer turns the TV off', note: 'Only when the Music app is on the screen. Off, just the music stops' }
+      { key: 'sleep_off', label: 'Sleep timer turns the TV off', note: 'Only when Mareea is on the screen. Off, just the music stops' }
     ]; } },
     { name: 'Spotify', icon: 'user', about: true, rows: function (a) { return [
       { label: 'Account', fact: a.account },
@@ -2873,7 +2873,7 @@
       a.soloist ? { label: 'Clear the kept songs', note: 'They are fetched again when they play. What plays now stays', run: clearCache, text: 'Clear' } : null
     ]; } },
     { name: 'About', icon: 'info', about: true, rows: function (a) { return [
-      { label: 'Music', fact: a.version },
+      { label: 'Mareea', fact: a.version },
       { label: 'Build', fact: a.commit ? a.commit + ', ' + a.date : 'Unknown' },
       { label: 'Built on', fact: 'Sonora ' + a.sonora },
       a.soloist ? { label: 'Spotify Soloist', fact: a.soloist } : null,
@@ -3414,7 +3414,7 @@
     }, 1400);
     startupReport(why);
   }
-  // One line per launch in /tmp/musiclite.log: when app.js came (splash.js loads it once the glow
+  // One line per launch in /tmp/mareea.log: when app.js came (splash.js loads it once the glow
   // breathes), Homebrew Channel answered, sonorad answered, Home was drawn and the splash went, and
   // how smooth the way in was (splash.js counts its frames).
   var launchedAt = (window.performance && performance.timing && performance.timing.navigationStart) || Date.now();
@@ -3459,7 +3459,7 @@
     function again() {
       var now = Date.now();
       if (now - startedAt > START_AGAIN) startSonorad();
-      if (now - launchedAt > SLOW) splashSay('sonorad has not answered for ' + Math.round((now - launchedAt) / 1000) + ' seconds. See /tmp/musiclite.log on the TV.');
+      if (now - launchedAt > SLOW) splashSay('sonorad has not answered for ' + Math.round((now - launchedAt) / 1000) + ' seconds. See /tmp/mareea.log on the TV.');
       setTimeout(function () { untilAnswering(then, false); }, POLL);
     }
   }

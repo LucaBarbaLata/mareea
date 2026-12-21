@@ -1,4 +1,4 @@
-# Draws the Music Lite app's icons from ../ui/logo.svg: app/icon.png (80x80) and app/largeIcon.png
+# Draws Mareea's icons from ../ui/logo.svg: app/icon.png (80x80) and app/largeIcon.png
 # (130x130), square to the edge as the TV's launcher crops them itself. Regenerate them with this
 # script, never edit the PNGs: python3 render_icons.py (needs playwright and its headless Chromium,
 # the venv tools/uitest.py uses).

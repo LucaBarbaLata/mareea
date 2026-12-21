@@ -3,13 +3,13 @@
 # LG fork) drops every client that is not LG's own libpulse when it creates a stream, and Soloist's
 # libpulse 16 is not LG's, so Soloist gets a stock PulseAudio 16.1 (Ubuntu 24.04 armhf, through the
 # Soloist runtime in rt/) whose only sink writes into a FIFO; LG's pacat (`sonorad pacat`) reads that
-# into webOS's PulseAudio, the same way sonorad's own output gets there. Log: /tmp/musiclite-pa.log
+# into webOS's PulseAudio, the same way sonorad's own output gets there. Log: /tmp/mareea-pa.log
 # `pa.sh stop` ends all of it: bin/start.sh does that once sonorad has ended, as nothing of the app
 # is to outlive it. Its own folder and paths are apart from the old Music app's (/tmp/sonorad-pa),
 # so the two never share a PulseAudio.
 D=$(cd "${0%/*}" && pwd)
-R=/tmp/musiclite-pa
-L=/tmp/musiclite-pa.log
+R=/tmp/mareea-pa
+L=/tmp/mareea-pa.log
 SONORAD=$(cd "$D/../bin" && pwd)/sonorad
 
 if [ "$1" = stop ]; then

@@ -22,7 +22,7 @@ PLAYING = dict(IDLE, state="playing", track=TRACK, position_ms=61500, duration_m
 WORDS = ["Streetlights fold into the river", "Every window hums a tune", "We count the boats until the morning",
          "Slow and silver, like the moon", "Hold the line, the tide is turning", "Carry me where the harbour sleeps",
          "All the city lights are burning", "Soft as the promises we keep", "Lights over water", "Lights over water"]
-LYRICS = {"id": "demo", "source": "Music Lite", "credit": None, "writers": [], "synced": True, "again": False, "plain": None,
+LYRICS = {"id": "demo", "source": "Mareea", "credit": None, "writers": [], "synced": True, "again": False, "plain": None,
           "lines": [{"s": 40000 + i * 6000, "e": 40000 + (i + 1) * 6000, "t": t, "w": None, "bg": [], "counter": False} for i, t in enumerate(WORDS)]}
 
 def handler(status, home_never=False):

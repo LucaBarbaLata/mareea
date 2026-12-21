@@ -93,7 +93,7 @@ pub async fn guard(
         log::info!("guard: refused {} without the token", peer.ip());
         return (
             StatusCode::UNAUTHORIZED,
-            "sonorad: open this page once with ?token=<the token in /media/developer/musiclite/token on the TV>",
+            "sonorad: open this page once with ?token=<the token in /media/developer/mareea/token on the TV>",
         )
             .into_response();
     }

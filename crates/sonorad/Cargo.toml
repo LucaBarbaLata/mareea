@@ -1,6 +1,6 @@
 [package]
 name = "sonorad"
-# the Music app's own version, which its About page shows
+# Mareea's own version, which its About page shows
 version = "1.2.1"
 edition.workspace = true
 license.workspace = true

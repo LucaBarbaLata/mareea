@@ -3,9 +3,8 @@
 //!
 //! Soloist is armhf and needs glibc 2.38; the TV is armel with glibc 2.28, so sonorad is built with
 //! `SONORA_SOLOIST_LOADER` pointing at `soloist/run.sh`, which starts it through its own runtime in
-//! `soloist/rt` with PulseAudio's socket and cookie (see CLAUDE.md, "Soloist on the TV"). Once it is
-//! set up and on, the Spotify provider plays through it instead of librespot, from the next start
-//! of `sonorad serve`.
+//! `soloist/rt` with PulseAudio's socket and cookie. Once it is set up and on, the Spotify provider
+//! plays through it instead of librespot, from the next start of `sonorad serve`.
 
 use anyhow::{Result, bail};
 use tokio::sync::oneshot;

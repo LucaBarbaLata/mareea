@@ -1,19 +1,19 @@
 #!/bin/sh
-# Starts Music Lite's sonorad for the app that is opening, unless it runs already, and returns at
+# Starts Mareea's sonorad for the app that is opening, unless it runs already, and returns at
 # once: the app runs it as root through Homebrew Channel's exec, which waits for it to end.
-#   sh /media/developer/apps/usr/palm/applications/com.lucariki.musiclite/bin/start.sh
+#   sh /media/developer/apps/usr/palm/applications/com.lucariki.mareea/bin/start.sh
 # Nothing of the app runs while it is closed. sonorad stops the music and ends with 0 once the app
 # leaves the screen (or no page of it stays connected); the watcher started here then stops
 # Soloist's PulseAudio, whatever is left of Soloist, and itself. sonorad ending any other way (the
 # engine or Spotify Connect stopped, a crash) is started again, three times in a row at most.
-# Its data (Spotify's sign-in, Soloist, the settings, the cache) is in /media/developer/musiclite,
-# which outlives a reinstall. Logs: /tmp/musiclite.log, /tmp/musiclite-pa.log. A file named debug
+# Its data (Spotify's sign-in, Soloist, the settings, the cache) is in /media/developer/mareea,
+# which outlives a reinstall. Logs: /tmp/mareea.log, /tmp/mareea-pa.log. A file named debug
 # there has sonorad and soloist log at debug level.
 A=$(cd "${0%/*}/.." && pwd)
-D=/media/developer/musiclite
-RUN=/tmp/musiclite.run
-L=/tmp/musiclite.log
-NAME=${SONORAD_NAME:-LG webOS TV (Music Lite)}
+D=/media/developer/mareea
+RUN=/tmp/mareea.run
+L=/tmp/mareea.log
+NAME=${SONORAD_NAME:-LG webOS TV (Mareea)}
 
 # one watcher at a time; a folder is made or not in one step, where a pid file is not
 if ! mkdir "$RUN" 2>/dev/null; then

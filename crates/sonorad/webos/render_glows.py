@@ -41,9 +41,8 @@ html, body {{ margin: 0; background: transparent; -webkit-font-smoothing: antial
 #shine {{ display: inline-block; zoom: {SHINE_SCALE}; padding: {SHINE_PAD}px; white-space: nowrap; color: transparent;
   font-family: Inter; font-size: 104px; font-weight: 700; letter-spacing: -.03em; line-height: 1.1;
   text-shadow: {', '.join(f'0 0 {b}px {c}' for b, c in SHINE)}; }}
-#shine b {{ font-weight: 500; }}
 </style>
-<div id="halo"><i></i></div><br><div id="shine">Music <b>Lite</b></div>"""
+<div id="halo"><i></i></div><br><div id="shine">Mareea</div>"""
 
 with sync_playwright() as p:
     browser = p.chromium.launch()

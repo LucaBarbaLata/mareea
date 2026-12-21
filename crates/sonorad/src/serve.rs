@@ -27,7 +27,7 @@
 //! POST /api/perf      (body: text)     what a bench measured, written to the log
 //! GET  /api/settings  what the Settings page shows; POST with {"<name>": <value>} changes some of it
 //! GET  /api/about     versions, the TV, memory and disk; POST /api/cache/clear  Soloist's kept songs
-//! POST /api/ui?shown=true|false  the TV's Music app came on screen or left it (left, sonorad ends)
+//! POST /api/ui?shown=true|false  the TV app came on screen or left it (left, sonorad ends)
 //! POST /api/here          moves what plays on another device to this one
 //! POST /api/sleep?min=    stops the music and turns the TV off after so many minutes, once the song
 //!                     that plays then ends (0: not any more); /api/sleep?song=true  once this one ends
@@ -39,7 +39,7 @@
 //! the status is that playback (`remote` names the device), and pause, resume, toggle, next,
 //! prev, seek, shuffle, repeat and queue/add steer that device instead of this one.
 //! Anything else is served from $SONORAD_UI (default ./ui).
-//! It lives only as long as the Music Lite app: the app starts it (`bin/start.sh`), and it stops the
+//! It lives only as long as Mareea: the app starts it (`bin/start.sh`), and it stops the
 //! music and ends once the app leaves the screen or no page of it stays connected (`App::quit`).
 
 use std::collections::{HashMap, HashSet};
@@ -133,9 +133,9 @@ const HOME_WAIT: Duration = Duration::from_millis(1500);
 const STASH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How long the end waits for the last stash to be written, beside `QUIT_FLUSH`.
 const STASH_WAIT: Duration = Duration::from_secs(3);
-/// The TV's Music Lite app, which carries sonorad and starts it (`bin/start.sh`).
-const MUSIC_APP: &str = "com.lucariki.musiclite";
-/// What is in front instead of the Music app without the app having been left.
+/// Mareea, the TV app, which carries sonorad and starts it (`bin/start.sh`).
+const APP: &str = "com.lucariki.mareea";
+/// What is in front instead of Mareea without the app having been left.
 const SCREEN_SAVER_APP: &str = "com.webos.app.screensaver";
 /// How long the app may be off the screen before the music stops and sonorad ends: long enough
 /// for the application manager to name what came in front.
@@ -994,9 +994,9 @@ struct App {
     /// (the UI's first one, while the read-ahead reads) takes that read's answer instead of a second.
     home_reading: tokio::sync::Mutex<()>,
     genres_reading: tokio::sync::Mutex<()>,
-    /// Counts the Music app's comings and goings, so a close waits for the latest one.
+    /// Counts Mareea's comings and goings, so a close waits for the latest one.
     ui_turn: AtomicU64,
-    /// Whether the Music app is off the TV's screen, or closed.
+    /// Whether Mareea is off the TV's screen, or closed.
     ui_away: AtomicBool,
     /// Whether the screen saver is what it is off the screen for.
     ui_covered: AtomicBool,
@@ -1637,7 +1637,7 @@ impl App {
     }
 
     /// The sleep timer's end: what plays here stops, at the start of the song after it, and the TV is
-    /// turned off if it is the Music app that is watched. What another device plays goes on.
+    /// turned off if it is Mareea that is watched. What another device plays goes on.
     fn fall_asleep(self: &Arc<Self>, inner: &mut Inner) {
         inner.sleep = None;
         if inner.remote.is_none() && matches!(inner.status.state, "playing" | "loading") {
@@ -1660,13 +1660,13 @@ impl App {
         tokio::spawn(self.clone().turn_off());
     }
 
-    /// Turns the TV off, as the remote does, unless something else than the Music app is on it.
+    /// Turns the TV off, as the remote does, unless something else than Mareea is on it.
     async fn turn_off(self: Arc<Self>) {
         if !self.settings().sleep_off {
             return log::info!("sleep: the music stopped, the TV is to stay on");
         }
         let front = front_app().await.unwrap_or_default();
-        let ours = front == MUSIC_APP
+        let ours = front == APP
             || (front == SCREEN_SAVER_APP
                 && (self.ui_covered.load(Ordering::Acquire)
                     || !self.ui_away.load(Ordering::Acquire)));
@@ -2355,7 +2355,7 @@ impl App {
     }
 
     /// Another device started playback here: a UI on screen opens the full-screen player. The
-    /// Music app is never launched for it, so a play from Spotify while the TV shows something
+    /// Mareea is never launched for it, so a play from Spotify while the TV shows something
     /// else only plays.
     fn show_player(&self) {
         let _ = self.tx.send(r#"{"open":"player"}"#.to_owned());
@@ -3351,7 +3351,7 @@ impl App {
         Ok(page)
     }
 
-    /// The Music app came on screen or left it. Left for `LEAVE_GRACE`, the music stops and
+    /// Mareea came on screen or left it. Left for `LEAVE_GRACE`, the music stops and
     /// sonorad ends (`quit`): nothing of the app goes on once it is gone (Luca, 2026-12-15). The
     /// screen saver over it is not a leave, so the music goes on under it until another app comes.
     fn ui_seen(self: &Arc<Self>, shown: bool) {
@@ -3359,10 +3359,10 @@ impl App {
         self.ui_away.store(!shown, Ordering::Release);
         self.ui_covered.store(false, Ordering::Release);
         if shown {
-            log::info!("ui: the Music app is on screen");
+            log::info!("ui: Mareea is on screen");
             return;
         }
-        log::info!("ui: the Music app left the screen");
+        log::info!("ui: Mareea left the screen");
         let app = self.clone();
         tokio::spawn(async move {
             let mut wait = LEAVE_GRACE;
@@ -3372,8 +3372,8 @@ impl App {
                     return;
                 }
                 let front = front_app().await.unwrap_or_default();
-                if front == MUSIC_APP {
-                    return log::info!("ui: the Music app is in front again");
+                if front == APP {
+                    return log::info!("ui: Mareea is in front again");
                 }
                 if front != SCREEN_SAVER_APP {
                     app.ui_covered.store(false, Ordering::Release);
@@ -3381,7 +3381,7 @@ impl App {
                 }
                 // looked at again, as another app can come after the screen saver
                 if !app.ui_covered.swap(true, Ordering::AcqRel) {
-                    log::info!("ui: the screen saver is over the Music app, the music goes on");
+                    log::info!("ui: the screen saver is over Mareea, the music goes on");
                 }
                 wait = COVERED_LOOK;
             };
@@ -3389,7 +3389,7 @@ impl App {
                 true => "nothing".to_owned(),
                 false => front,
             };
-            app.quit(&format!("the Music app left the screen for {front}"))
+            app.quit(&format!("Mareea left the screen for {front}"))
                 .await;
         });
     }
@@ -3408,7 +3408,7 @@ impl App {
             }
             let since = *alone.get_or_insert_with(Instant::now);
             if since.elapsed() >= patience {
-                return self.quit("no page of the Music app is connected").await;
+                return self.quit("no page of Mareea is connected").await;
             }
         }
     }
@@ -3562,9 +3562,9 @@ impl App {
             log::warn!("stash: writing it took too long, the next run reads the one before");
         }
         // the next launch then starts sonorad again, where a page kept in the background would not
-        let payload = format!(r#"{{"id":"{MUSIC_APP}"}}"#);
+        let payload = format!(r#"{{"id":"{APP}"}}"#);
         if let Err(error) = crate::luna::call(CLOSE_APP, &payload).await {
-            log::debug!("serve: cannot close the Music app: {error:#}");
+            log::debug!("serve: cannot close Mareea: {error:#}");
         }
         if self.soloist {
             let trim = tokio::task::spawn_blocking(|| soloist::trim_cache(0));
@@ -3765,7 +3765,7 @@ fn reqwest_client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
-/// Serves the UI and plays until the Music app is gone. `stashed`: the last run's stash, read
+/// Serves the UI and plays until Mareea is gone. `stashed`: the last run's stash, read
 /// beside the sign-in (`read_stash`).
 pub async fn run(
     session: ProviderSession,
@@ -4242,7 +4242,7 @@ struct UiQuery {
     shown: bool,
 }
 
-/// The TV's Music app says it came on screen or left it (see `App::ui_seen`).
+/// The TV app says it came on screen or left it (see `App::ui_seen`).
 async fn ui_seen(State(app): AppState, Query(query): Query<UiQuery>) -> StatusCode {
     app.ui_seen(query.shown);
     StatusCode::NO_CONTENT

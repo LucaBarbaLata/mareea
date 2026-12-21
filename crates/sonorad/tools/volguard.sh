@@ -1,8 +1,8 @@
 #!/bin/sh
 # Stops playback and puts the TV back to 0 if its volume is ever above 0, for N seconds (default 240).
 # Run it on the TV, detached, before ANY playback test there: setsid /tmp/volguard.sh 600 </dev/null >/dev/null 2>&1 &
-# (2026-11-27: a test took the TV to 100 while music played; see "Soloist follow mode" in CLAUDE.md)
-# It pauses Music Lite's sonorad (:8961), the one this branch builds; the old Music app's is on :8960.
+# (2026-11-27: a test took the TV to 100 while music played)
+# It pauses Mareea's sonorad (:8961), the one this repository builds; the old Music app's is on :8960.
 end=$(( $(date +%s) + ${1:-240} ))
 while [ $(date +%s) -lt $end ]; do
   v=$(luna-send -n 1 -f luna://com.webos.service.audio/master/getVolume "{}" </dev/null 2>/dev/null | sed -n "s/.*\"volume\": *\([0-9]*\).*/\1/p" | head -1)
