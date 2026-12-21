@@ -97,22 +97,9 @@ On Linux (or WSL), for the TV's armv7 soft-float userland with glibc 2.28:
 rustup target add armv7-unknown-linux-gnueabi
 cargo install --locked cargo-zigbuild
 python3 -m venv ~/.venvs/zig && ~/.venvs/zig/bin/pip install ziglang
+crates/sonorad/tools/sysroot.sh          # the ALSA library to link against
 . crates/sonorad/tools/webos-env.sh
 cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28
-```
-
-The ALSA bindings need the TV's `libasound.so.2` in `~/webos-sysroot/usr/lib` (copied from the TV, with a
-`libasound.so` link to it) and this `~/webos-sysroot/usr/lib/pkgconfig/alsa.pc`:
-
-```ini
-prefix=/usr
-libdir=${prefix}/lib
-includedir=${prefix}/include
-Name: alsa
-Description: ALSA (webOS TV)
-Version: 1.1.0
-Libs: -L${libdir} -lasound
-Cflags: -I${includedir}
 ```
 
 ### Install on the TV
@@ -121,7 +108,8 @@ Cflags: -I${includedir}
 crates/sonorad/deploy.sh 192.168.0.16
 ```
 
-It builds the IPK (`webos/build_ipk.py`) and installs it through Homebrew Channel. *Mareea* then shows up in the
+It packs what you built into an IPK (`webos/build_ipk.py`) and installs it through Homebrew Channel. To skip the build, give it
+the `.ipk` of a [release](https://github.com/LucaBarbaLata/mareea/releases) as a second argument. *Mareea* then shows up in the
 TV's app list.
 
 ### The first start
@@ -179,6 +167,16 @@ sh $A/bin/cli.sh soloist pair    # lossless
 
 The other crates are [Sonora](https://github.com/sonorahq/sonora)'s, the native desktop client this is built on, taken at
 [`7738b8d8`](https://github.com/sonorahq/sonora/commit/7738b8d8) with a few changes for the TV and their history kept.
+
+### Releasing
+
+Push a tag, and GitHub builds that version and publishes it with its IPK, notes from the commits since the last one included:
+
+```sh
+git tag v1.4.0 && git push origin v1.4.0
+```
+
+The tag alone names the version. Every push to `main` is built too, and its IPK stays with the run for 14 days.
 
 ## Credits
 

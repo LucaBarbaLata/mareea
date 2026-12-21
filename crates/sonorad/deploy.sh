@@ -1,11 +1,13 @@
 #!/bin/sh
-# Installs Mareea on the TV: one IPK with sonorad and its UI, which runs only while the app is open (bin/start.sh). Its data (Spotify's sign-in, Soloist, the settings) is
-# in /media/developer/mareea and outlives a reinstall. No other app on the TV is touched.
-# Build first (from the repository's root):
-#   cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28
-# Then: ./deploy.sh [tv-address|tv] [all|ui]
+# Installs Mareea on the TV: one IPK with sonorad and its UI, which runs only while the app is open
+# (bin/start.sh). Its data (Spotify's sign-in, Soloist, the settings) is in /media/developer/mareea and
+# outlives a reinstall. No other app on the TV is touched.
+# usage: deploy.sh [tv-address|tv] [all|ui|<file>.ipk]
 #   tv-address  default 192.168.0.16 ("tv" means the default too)
+#   all         the default: packs and installs what was built here, from the repository's root, with
+#               cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28
 #   ui          swaps only the web UI inside the installed app
+#   <file>.ipk  installs that one, as downloaded from a release
 # The IPK goes in through Homebrew Channel, from a one-off HTTP server on the TV's loopback (node).
 # If Mareea is in front, it is relaunched so it starts the new build.
 set -e
@@ -24,12 +26,16 @@ if [ "$MODE" = ui ]; then
   rm -f /tmp/mareea-ui.tgz
   IPK=none
 else
-  IPK="$(cd "$HERE/webos" && python3 build_ipk.py | cut -d' ' -f1)"
+  case "$MODE" in
+    *.ipk) IPK="$MODE"; [ -f "$IPK" ] || { echo "there is no $IPK"; exit 1; } ;;
+    *) IPK="$(cd "$HERE/webos" && python3 build_ipk.py | cut -d' ' -f1)" ;;
+  esac
   echo "copying $(basename "$IPK") to $TV"
   scp -O -q "$IPK" "root@$TV:/tmp/"
   IPK="$(basename "$IPK")"
 fi
 
+[ "$MODE" = ui ] || MODE=all
 ssh "root@$TV" MODE="$MODE" IPK="$IPK" TV="$TV" 'sh -s' <<'REMOTE'
 set -e
 APP=com.lucariki.mareea
