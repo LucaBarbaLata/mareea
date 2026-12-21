@@ -89,28 +89,30 @@ Rust backend. It runs only while it is open.
 
 ## Installation
 
-### Build
+### With Homebrew Channel
 
-On Linux (or WSL), for the TV's armv7 soft-float userland with glibc 2.28:
+In Homebrew Channel on the TV, open the settings, pick *Add repository* and give it this address:
 
-```sh
-rustup target add armv7-unknown-linux-gnueabi
-cargo install --locked cargo-zigbuild
-python3 -m venv ~/.venvs/zig && ~/.venvs/zig/bin/pip install ziglang
-crates/sonorad/tools/sysroot.sh          # the ALSA library to link against
-. crates/sonorad/tools/webos-env.sh
-cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28
+```
+https://raw.githubusercontent.com/LucaBarbaLata/mareea/repo/apps.json
 ```
 
-### Install on the TV
+*Mareea* is then in its list, and so is every new version. To spare the remote the typing, this opens the same dialog filled in, from
+a shell on the TV:
 
 ```sh
-crates/sonorad/deploy.sh 192.168.0.16
+luna-send -n 1 luna://com.webos.applicationManager/launch '{"id": "org.webosbrew.hbchannel", "params": {"launchMode": "addRepository", "url": "https://raw.githubusercontent.com/LucaBarbaLata/mareea/repo/apps.json"}}'
 ```
 
-It packs what you built into an IPK (`webos/build_ipk.py`) and installs it through Homebrew Channel. To skip the build, give it
-the `.ipk` of a [release](https://github.com/LucaBarbaLata/mareea/releases) as a second argument. *Mareea* then shows up in the
-TV's app list.
+### With webOS Dev Manager
+
+Download the `.ipk` of the newest [release](https://github.com/LucaBarbaLata/mareea/releases/latest) on your computer. In
+[Dev Manager](https://github.com/webosbrew/dev-manager-desktop), with the TV added, open *Apps* and *Install*, and pick the file.
+
+### Updates
+
+Mareea asks GitHub for the newest version at every start, says so once when there is one, and offers it in *Settings › About*.
+Homebrew Channel installs it. *Look for updates* there turns the question off.
 
 ### The first start
 
@@ -156,9 +158,26 @@ sh $A/bin/cli.sh soloist pair    # lossless
 
 ## Development
 
+### Building
+
+On Linux (or WSL), for the TV's armv7 soft-float userland with glibc 2.28:
+
+```sh
+rustup target add armv7-unknown-linux-gnueabi
+cargo install --locked cargo-zigbuild
+python3 -m venv ~/.venvs/zig && ~/.venvs/zig/bin/pip install ziglang
+crates/sonorad/tools/sysroot.sh          # the ALSA library to link against
+. crates/sonorad/tools/webos-env.sh
+cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28
+```
+
+Then `crates/sonorad/deploy.sh <tv address>` packs it into an IPK (`webos/build_ipk.py`) and installs it over SSH, through Homebrew
+Channel. It takes a downloaded `.ipk` as a second argument too.
+
+
 | Path | What it is |
 | --- | --- |
-| `crates/sonorad/src` | the backend: `serve.rs` (API, queue, Connect, the app's lifetime), `setup.rs` (the first start), `lossless.rs` (the add-on) |
+| `crates/sonorad/src` | the backend: `serve.rs` (API, queue, Connect, the app's lifetime), `setup.rs` (the first start), `lossless.rs` (the add-on), `update.rs` |
 | `crates/sonorad/ui` | the TV's UI, the splash, the logo (`logo.svg`) and the phone's page for the API key (`key.html`) |
 | `crates/sonorad/webos` | the app: loader, `bin/start.sh`, Soloist's scripts, `build_ipk.py`, `build_lossless.py`, `render_icons.py` |
 | `crates/sonorad/tools` | `uitest.py` (the UI in headless Chromium, read-only), `readme_shots.py`, `volguard.sh` |
@@ -170,7 +189,8 @@ The other crates are [Sonora](https://github.com/sonorahq/sonora)'s, the native 
 
 ### Releasing
 
-Push a tag, and GitHub builds that version and publishes it with its IPK, notes from the commits since the last one included:
+Push a tag, and GitHub builds that version, publishes it with its IPK and notes from the commits since the last one, and offers it in
+Homebrew Channel (the `repo` branch):
 
 ```sh
 git tag v1.4.0 && git push origin v1.4.0

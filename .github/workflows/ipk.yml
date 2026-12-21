@@ -1,5 +1,5 @@
 # Builds Mareea's IPK. A tag v1.4.0 builds Mareea 1.4.0, whatever Cargo.toml says, and publishes it as a
-# release. A push to main builds it too, to show it still does, and leaves the IPK with the run for 14 days.
+# release, which Homebrew Channel then offers too (webos/build_repo.py). A push to main builds it too, to show it still does, and leaves the IPK with the run for 14 days.
 name: IPK
 
 on:
@@ -88,9 +88,32 @@ jobs:
         run: |
           crates/sonorad/tools/release-notes.sh "$TAG" >notes.md
           cat notes.md
+          python3 crates/sonorad/webos/build_repo.py dist/*.ipk listing
+          mv listing/*.manifest.json dist/
           # run again after a failure, it finishes the release that is there
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
             gh release create "$TAG" dist/* --verify-tag --title "Mareea ${TAG#v}" --notes-file notes.md
           fi
+
+      # what Homebrew Channel reads to offer the update, once there is something to download
+      - name: Offer it in Homebrew Channel
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git fetch origin repo
+          git worktree add ../repo origin/repo
+          offered=$(python3 -c 'import json; print(json.load(open("../repo/apps.json"))["packages"][0]["manifest"]["version"])')
+          newest=$(printf '%s\n' "$offered" "${TAG#v}" | sort -V | tail -1)
+          if [ "$newest" != "${TAG#v}" ]; then
+            echo "$offered is offered already, and newer"
+            exit 0
+          fi
+          cp listing/* ../repo/
+          cd ../repo
+          git add -A
+          git diff --cached --quiet && exit 0
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "feat: offer Mareea ${TAG#v}"
+          git push origin HEAD:repo

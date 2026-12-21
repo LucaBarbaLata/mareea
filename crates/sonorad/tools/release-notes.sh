@@ -22,9 +22,9 @@ fi
 cat <<'NOTES'
 ## Install
 
-For a rooted LG TV with Homebrew Channel, from a clone of this repository:
+For a rooted LG TV. Either way, Mareea then shows up in the TV's app list:
 
-```sh
-crates/sonorad/deploy.sh <tv address> <the .ipk from below>
-```
+- **Homebrew Channel**, which also offers the updates: in its settings, *Add repository* with
+  `https://raw.githubusercontent.com/LucaBarbaLata/mareea/repo/apps.json`
+- **webOS Dev Manager** on a computer: download the `.ipk` below, then *Apps › Install*
 NOTES
