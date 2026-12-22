@@ -26,6 +26,7 @@
     bar($('p-vol-fill'), v);
     $('p-vol-knob').style.left = (v * 100) + '%';
     setIcon($('p-vol-icon'), v === 0 ? 'volume-mute' : v < 0.5 ? 'volume-low' : 'volume-high');
+    if (player.queueOn) drawLeft();
   }
 
   // The cover flies from wherever it was opened into the player (and back on close).
@@ -84,7 +85,7 @@
     // the button that brought the music here goes away under the focus
     if (!r && document.activeElement === $('hero-here')) focus($('hero-play'), true);
     if (!r && document.activeElement === $('p-here')) focus($('p-toggle'), true);
-    setText($('q-head'), r ? 'Up next on ' + r.device : 'Up next');
+    setText($('q-name'), r ? 'Up next on ' + r.device : 'Up next');
     if (!r) return;
     setText($('p-where-name'), (running() ? 'Playing on ' : 'Paused on ') + r.device);
     setIcon($('p-where-icon'), DEVICE_ICONS[r.kind] || 'device-other');
@@ -354,6 +355,15 @@
   var queueOf = null;   // the song the list was last drawn for
   var queueAsk = 0;
   // `moves`: the list is up and changed, so its rows move to where they are now
+  // Over the queue: how long all of it still plays. Nothing when it goes round, or is not known.
+  var queueLeft = null;   // { id: the song that played, ms: from its start to the queue's end }
+  function drawLeft() {
+    var known = queueLeft && queueLeft.id === currentId() && !(status.repeat && status.repeat !== 'off');
+    var min = known ? Math.round((queueLeft.ms - position()) / 60000) : 0;
+    setText($('q-left'), min < 1 ? '' : min < 60 ? min + ' min left' : Math.floor(min / 60) + ' h ' + (min % 60 ? min % 60 + ' min ' : '') + 'left');
+  }
+  setInterval(function () { if (player.open && player.queueOn) drawLeft(); }, 10000);
+
   function loadQueue(moves) {
     var ask = ++queueAsk;
     api('queue?limit=60').then(function (q) {
@@ -364,6 +374,8 @@
       var row = keep && queueOf === id ? [].indexOf.call(list.querySelectorAll('.trk'), document.activeElement.closest('.trk')) : 0;
       var top = queueOf === id ? list.scrollTop : 0;
       queueOf = id;
+      queueLeft = q.left_ms ? { id: id, ms: q.left_ms } : null;
+      drawLeft();
       trackList(list, q.tracks, function (i, t) { post('jump?index=' + (q.offset + i) + '&track=' + encodeURIComponent(t.id)); }, {
         offset: q.offset, album: false,
         first: Math.max(row, Math.ceil(top / ROW_STRIDE)) + 12   // the rows on screen at once, however far down it is
@@ -423,7 +435,15 @@
   var seekDrag = { active: false, target: 0, timer: null, held: 0, pointer: false };
   // The seek bar: 5 s a press, 15 s once a key has been held a while; it shows where it goes at once
   // and asks for it when the presses stop (or the pointer lets go).
-  var SEEK_STEP = 5000, SEEK_FAST = 15000, SEEK_FAST_AFTER = 6, SEEK_SETTLE = 450;
+  var SEEK_SETTLE = 450;
+  // a held key moves further the longer it is held: [from this repeat on, by this much]
+  var SEEK_STEPS = [[26, 60000], [14, 30000], [6, 15000], [0, 5000]];
+  // but in a song of a few minutes never by more than this part of it, or its end comes at once
+  var SEEK_PART = 1 / 12;
+  function seekStep(held) {
+    var by = SEEK_STEPS.filter(function (s) { return held >= s[0]; })[0][1];
+    return Math.min(by, Math.max(SEEK_STEPS[2][1], status.duration_ms * SEEK_PART));
+  }
   function showSeek(to) {
     var ratio = to / status.duration_ms;
     bar($('p-seek-fill'), ratio);
@@ -447,7 +467,7 @@
       var base = seekDrag.active ? seekDrag.target : position();
       seekDrag.held = held ? seekDrag.held + 1 : 0;
       seekDrag.active = true;
-      seekDrag.target = Math.max(0, Math.min(status.duration_ms - 1000, base + dir * (seekDrag.held >= SEEK_FAST_AFTER ? SEEK_FAST : SEEK_STEP)));
+      seekDrag.target = Math.max(0, Math.min(status.duration_ms - 1000, base + dir * seekStep(seekDrag.held)));
       showSeek(seekDrag.target);
       clearTimeout(seekDrag.timer);
       seekDrag.timer = setTimeout(function () { seekTo(seekDrag.target); }, SEEK_SETTLE);

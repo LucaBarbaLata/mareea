@@ -493,6 +493,7 @@ body.lite .ly.far { filter: none; opacity: .4; }
 }
 .player.queue-on .p-queue { opacity: 1; transform: none; pointer-events: auto; }
 .q-head { font-size: 30px; font-weight: 700; letter-spacing: -.015em; margin: 0 0 18px 14px; }
+.q-head i { margin-left: 18px; font-size: 22px; font-weight: 500; font-style: normal; letter-spacing: 0; color: var(--mist); }
 .q-list { position: absolute; top: 70px; left: 0; right: 0; bottom: 0; overflow-y: auto; scroll-behavior: smooth; padding: 4px 8px 40px 4px;
   -webkit-mask-image: linear-gradient(180deg, #000 85%, transparent 100%); }
 

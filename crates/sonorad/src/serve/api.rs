@@ -615,6 +615,8 @@ pub(super) struct QueueDto {
     /// Queue position of the first track listed, which is the one playing.
     offset: usize,
     pub(super) total: usize,
+    /// How long all of it plays from that track's start on, unless not every song of it is known.
+    left_ms: Option<u64>,
     pub(super) tracks: Vec<TrackDto>,
 }
 
@@ -648,9 +650,12 @@ pub(super) async fn queue(
             .chain(app.resolve(ids).await)
             .map(|t| dto(&t))
             .collect();
+        let total = upcoming.len() + 1;
+        let left_ms = (tracks.len() == total).then(|| tracks.iter().map(|t| t.duration_ms).sum());
         return Ok(Json(QueueDto {
             offset: 0,
-            total: upcoming.len() + 1,
+            total,
+            left_ms,
             tracks,
         }));
     }
@@ -660,6 +665,12 @@ pub(super) async fn queue(
     Ok(Json(QueueDto {
         offset,
         total: inner.queue.len(),
+        left_ms: Some(
+            inner.queue[offset..]
+                .iter()
+                .map(|t| t.duration.as_millis() as u64)
+                .sum(),
+        ),
         tracks: inner.queue[offset..end].iter().map(dto).collect(),
     }))
 }
