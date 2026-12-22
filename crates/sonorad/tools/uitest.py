@@ -1,4 +1,4 @@
-"""Drives the Music UI served by sonorad on the TV in headless Chromium, read-only: every POST to
+"""Drives Mareea's UI, served by sonorad on the TV in headless Chromium, read-only: every POST to
 /api/ (play, pause, like...) is refused before it leaves the page, so nothing plays on the TV.
 
     pip install playwright && playwright install chromium-headless-shell
@@ -24,6 +24,7 @@ DELAY = 2.0  # seconds the list endpoints are held back, so the ghosts can be ph
 
 errors = []
 requests = []
+asked = []      # the same, never cleared
 
 # list answers held back in the page while window.__hold is set, so the ghosts stay up a while
 HOLD = """(function () {
@@ -41,7 +42,7 @@ with sync_playwright() as p:
     page = browser.new_page(viewport={"width": 1920, "height": 1080})
     page.on("pageerror", lambda e: errors.append("pageerror: " + str(e)))
     page.on("console", lambda m: m.type == "error" and errors.append("console: " + m.text))
-    page.on("request", lambda r: "/api/" in r.url and requests.append(r.url.split("/api/")[1]))
+    page.on("request", lambda r: "/api/" in r.url and [seen.append(r.url.split("/api/")[1]) for seen in (requests, asked)])
     page.add_init_script(HOLD)
     # the page's socket, to hand it a message as sonorad would send it
     page.add_init_script("(function () { var W = window.WebSocket; window.__ws = []; window.WebSocket = function (u) { var w = new W(u); window.__ws.push(w); return w; }; })();")
@@ -148,6 +149,7 @@ with sync_playwright() as p:
     page.screenshot(path=f"{OUT}/8-playlist.png")
 
     # sonorad says the list changed while its page is up: drawn again, scroll kept
+    opened = [u for u in asked if u.startswith("playlist/")][-1].split("/")[1].split("?")[0]
     page.evaluate("document.getElementById('main').scrollTop = 900")
     page.wait_for_timeout(300)
     requests.clear()
@@ -155,7 +157,7 @@ with sync_playwright() as p:
       var ws = window.__ws[window.__ws.length - 1];
       var id = %s;
       ws.onmessage({ data: JSON.stringify({ list: 'playlist/' + id }) });
-    })()""" % json.dumps("4BDtQxLig3cknD1wjHXxZ1"))
+    })()""" % json.dumps(opened))
     page.wait_for_timeout(1500)
     print("list changed: asked again", [r for r in requests if r.startswith("playlist")], "| scroll", page.evaluate("document.getElementById('main').scrollTop"), "| rows", page.locator("#d-list .trk").count())
 
