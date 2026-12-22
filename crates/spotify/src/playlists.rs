@@ -25,6 +25,8 @@ use tokio::task::JoinSet;
 use crate::pace::{self, paced};
 use crate::{collection, profiles, wire};
 
+/// How many tracks one op adds to a playlist.
+const ADDED_AT_ONCE: usize = 100;
 const TRACK_PREFIX: &str = "spotify:track:";
 const PLAYLIST_PREFIX: &str = "spotify:playlist:";
 const ROOTLIST_LIMIT: usize = 10000;
@@ -211,6 +213,19 @@ pub async fn add_track(session: &Session, playlist_id: &str, track_id: &str) -> 
     edit(session, playlist_id, &body)
         .await
         .context("cannot add the track to the playlist")?;
+    Ok(())
+}
+
+/// Adds the tracks at the end of the playlist, in order, all with one change.
+pub async fn add_tracks(session: &Session, playlist_id: &str, track_ids: &[String]) -> Result<()> {
+    if track_ids.is_empty() {
+        return Ok(());
+    }
+    let content = snapshot(session, playlist_id).await?;
+    let body = changes_of(content.revision.as_deref(), add_ops(track_ids));
+    edit(session, playlist_id, &body)
+        .await
+        .context("cannot add the tracks to the playlist")?;
     Ok(())
 }
 
@@ -570,9 +585,22 @@ fn item(uri: &str) -> Item {
     item
 }
 
+/// The ops that put the tracks at the end of a playlist, `ADDED_AT_ONCE` with each.
+fn add_ops(track_ids: &[String]) -> Vec<Op> {
+    let uris: Vec<String> = track_ids
+        .iter()
+        .map(|id| format!("{TRACK_PREFIX}{id}"))
+        .collect();
+    uris.chunks(ADDED_AT_ONCE).map(add_all_op).collect()
+}
+
 fn add_op(uri: &str) -> Op {
+    add_all_op(&[uri.to_owned()])
+}
+
+fn add_all_op(uris: &[String]) -> Op {
     let mut add = Add::new();
-    add.items.push(item(uri));
+    add.items.extend(uris.iter().map(|uri| item(uri)));
     add.set_add_last(true);
 
     let mut op = Op::new();
@@ -711,6 +739,24 @@ mod tests {
             contents.items.push(item(uri));
         }
         content
+    }
+
+    #[test]
+    fn many_tracks_go_in_at_the_end_in_their_order() {
+        let ids: Vec<String> = (0..ADDED_AT_ONCE + 2).map(|n| n.to_string()).collect();
+        let ops = add_ops(&ids);
+        assert_eq!(ops.len(), 2);
+        assert!(
+            ops.iter()
+                .all(|op| op.kind() == Kind::ADD && op.add.add_last())
+        );
+        let added: Vec<&str> = ops
+            .iter()
+            .flat_map(|op| op.add.items.iter())
+            .filter_map(|item| item.uri().strip_prefix(TRACK_PREFIX))
+            .collect();
+        assert_eq!(added, ids);
+        assert!(add_ops(&[]).is_empty());
     }
 
     #[test]

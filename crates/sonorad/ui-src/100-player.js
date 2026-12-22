@@ -380,6 +380,7 @@
   var queueAsk = 0;
   // `moves`: the list is up and changed, so its rows move to where they are now
   // Over the queue: how long all of it still plays. Nothing when it goes round, or is not known.
+  var queueCount = 0;     // how many songs it lists, with the one that plays
   var queueLeft = null;   // { id: the song that played, ms: from its start to the queue's end }
   function drawLeft() {
     var known = queueLeft && queueLeft.id === currentId() && !(status.repeat && status.repeat !== 'off');
@@ -399,6 +400,7 @@
       var top = queueOf === id ? list.scrollTop : 0;
       queueOf = id;
       queueLeft = q.left_ms ? { id: id, ms: q.left_ms } : null;
+      queueCount = q.total - q.offset;
       drawLeft();
       trackList(list, q.tracks, function (i, t) { post('jump?index=' + (q.offset + i) + '&track=' + encodeURIComponent(t.id)); }, {
         offset: q.offset, album: false,

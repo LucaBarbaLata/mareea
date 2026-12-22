@@ -317,6 +317,27 @@
       { icon: 'check', label: label, run: function () { take($('m-list').querySelector('.m-input').value); } }], 'name');
   }
 
+  // The queue as a playlist: the song that plays and what comes after it, under a name to type.
+  function openQueueSave(from) {
+    menu.track = null;
+    menu.item = null;
+    menu.list = null;
+    menu.info = null;
+    menu.from = from;
+    menu.armed = true;
+    $('m-art').className = 'm-art drawn-art';
+    $('m-art').style.backgroundImage = '';
+    setIcon($('m-icon'), 'playlist-add');
+    $('m-title').textContent = 'Save the queue';
+    $('m-sub').textContent = 'As a playlist, ' + (queueCount === 1 ? 'the song that plays' : 'from the song that plays on');
+    showMenu();
+    menuName('Queue of ' + new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }), 'Save', closeMenu, function (name) {
+      closeMenu();
+      post('queue/save?name=' + encodeURIComponent(name)).then(function (s) { if (s) toast('Saved the queue as ' + name); });
+    });
+  }
+  $('q-save').addEventListener('click', function () { openQueueSave($('q-save')); });
+
   function renameList(item, name) {
     closeMenu();
     post('playlist/rename?id=' + encodeURIComponent(item.id) + '&name=' + encodeURIComponent(name)).then(function (s) {

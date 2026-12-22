@@ -48,6 +48,8 @@
     var inPlace = cur && cur.classList && cur.classList.contains('focusable') && usable(cur);
     // the lyrics are as tall as the screen, so nothing lies below them for the geometry to find
     if (inPlace && dir === 'up' && canAim() && ((cur.id === 'p-seek' && !remote()) || cur.closest('.p-tools'))) { focus($('p-lyrics')); return; }
+    // nothing is beside the button over the queue: the geometry finds the tools at the bottom of the screen
+    if (inPlace && cur.id === 'q-save' && (dir === 'left' || dir === 'right')) return;
     // sideways a card or a chip leads to the others of its row, and past the last one nowhere: not up to
     // the gear, nor down to a card
     var kind = inPlace && (cur.classList.contains('card') && !cur.classList.contains('best') ? 'card' : cur.classList.contains('chip') && 'chip');
@@ -92,6 +94,8 @@
     if (cur.classList.contains('trk')) {
       if (!vertical) return null;
       var sib = dir === 'down' ? cur.nextElementSibling : cur.previousElementSibling;
+      // over the queue's first song is the button that saves the queue
+      if (!sib && dir === 'up' && cur.parentNode.id === 'q-list') return [$('q-save')];
       return sib && sib.classList.contains('trk') && sib.classList.contains('focusable') && usable(sib) ? [sib] : null;
     }
     if (!cur.classList.contains('card') || cur.classList.contains('best') || !vertical) return null;

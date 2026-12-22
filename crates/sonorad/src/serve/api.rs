@@ -10,6 +10,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use music::Track;
 use music::connect::{
     Collection, Command, QueuedTrack, Repeat as RemoteRepeat, Request, Snapshot, Start,
 };
@@ -24,8 +25,8 @@ use super::lists::place_of;
 use super::pages::{
     album_save, album_tracks, albums, artist_follow, artist_page, artists, genre_page, genres,
     get_lyrics, home, liked_tracks, me, more_by, pin, playlist_add, playlist_move, playlist_new,
-    playlist_remove, playlist_rename, playlist_save, playlist_tracks, playlists, radio_tracks,
-    search, track_info, user_page,
+    playlist_remove, playlist_rename, playlist_save, playlist_tracks, playlists, queue_save,
+    radio_tracks, search, track_info, user_page,
 };
 use super::sleep::Sleep;
 use super::system::{
@@ -81,6 +82,7 @@ pub(super) fn routes(app: Arc<App>, token: crate::guard::Token) -> Router {
         .route("/api/queue", get(queue))
         .route("/api/jump", post(jump))
         .route("/api/queue/add", post(queue_add))
+        .route("/api/queue/save", post(queue_save))
         .route("/api/track/{id}", get(track_info))
         .route("/api/radio/{id}", get(radio_tracks))
         .route("/api/playlist/add", post(playlist_add))
@@ -645,32 +647,33 @@ pub(super) struct QueueParams {
     limit: Option<usize>,
 }
 
-pub(super) async fn queue(
-    State(app): AppState,
-    Query(params): Query<QueueParams>,
-) -> ApiResult<QueueDto> {
-    let limit = params.limit.unwrap_or(100);
-    let elsewhere = {
-        let inner = app.lock();
-        inner
-            .remote
-            .as_ref()
-            .filter(|r| r.track.is_some())
-            .map(|r| (r.track.clone(), r.state.upcoming.clone()))
-    };
-    if let Some((track, upcoming)) = elsewhere {
-        // the song that plays there, then what it plays next as far as the songs can be read
+impl App {
+    /// What another device plays, while it is shown here: its song, then what it plays next as far as
+    /// the songs can be read, `limit` at most; and how many there are.
+    pub(super) async fn queue_elsewhere(&self, limit: usize) -> Option<(Vec<Track>, usize)> {
+        let (track, upcoming) = {
+            let inner = self.lock();
+            let remote = inner.remote.as_ref()?;
+            (remote.track.clone()?, remote.state.upcoming.clone())
+        };
         let ids = upcoming
             .iter()
             .take(limit.min(REMOTE_QUEUE).saturating_sub(1))
             .map(|t| t.id.clone())
             .collect();
-        let tracks: Vec<TrackDto> = track
-            .into_iter()
-            .chain(app.resolve(ids).await)
-            .map(|t| dto(&t))
-            .collect();
-        let total = upcoming.len() + 1;
+        let next = self.resolve(ids).await;
+        let tracks = std::iter::once(track).chain(next).collect();
+        Some((tracks, upcoming.len() + 1))
+    }
+}
+
+pub(super) async fn queue(
+    State(app): AppState,
+    Query(params): Query<QueueParams>,
+) -> ApiResult<QueueDto> {
+    let limit = params.limit.unwrap_or(100);
+    if let Some((tracks, total)) = app.queue_elsewhere(limit).await {
+        let tracks: Vec<TrackDto> = tracks.iter().map(dto).collect();
         let left_ms = (tracks.len() == total).then(|| tracks.iter().map(|t| t.duration_ms).sum());
         return Ok(Json(QueueDto {
             offset: 0,

@@ -498,8 +498,11 @@ body.lite .ly.far { filter: none; opacity: .4; }
   transition: opacity .45s var(--ease), transform .6s var(--ease);
 }
 .player.queue-on .p-queue { opacity: 1; transform: none; pointer-events: auto; }
-.q-head { font-size: 30px; font-weight: 700; letter-spacing: -.015em; margin: 0 0 18px 14px; }
-.q-head i { margin-left: 18px; font-size: 22px; font-weight: 500; font-style: normal; letter-spacing: 0; color: var(--mist); }
+.q-head { position: relative; font-size: 30px; font-weight: 700; letter-spacing: -.015em; margin: 0 0 18px 14px; }
+.q-save { position: absolute; right: 8px; top: -8px; display: flex; align-items: center; height: 52px; padding: 0 22px 0 18px; border-radius: 999px; font-size: 20px; font-weight: 600; letter-spacing: 0; color: var(--mist); background: var(--glass); transition: transform .25s var(--spring); }
+.q-save .icon { width: 24px; height: 24px; margin-right: 10px; }
+.q-save:focus { color: var(--ink); background: var(--glass-strong); box-shadow: var(--ring); transform: scale(1.05); }
+#q-left { margin-left: 18px; font-size: 22px; font-weight: 500; font-style: normal; letter-spacing: 0; color: var(--mist); }
 .q-list { position: absolute; top: 70px; left: 0; right: 0; bottom: 0; overflow-y: auto; scroll-behavior: smooth; padding: 4px 8px 40px 4px;
   -webkit-mask-image: linear-gradient(180deg, #000 85%, transparent 100%); }
 

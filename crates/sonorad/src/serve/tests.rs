@@ -596,6 +596,27 @@ async fn renames_the_listeners_playlists_and_takes_out_only_those_of_others() {
 }
 
 #[tokio::test]
+async fn the_queue_becomes_a_playlist_from_the_song_that_plays_on() {
+    let (app, _) = playing("abcbd");
+    let address = served(app.clone()).await;
+    over(&app); // b plays
+    let (status, _) = ask(&address, true, "queue/save?name=%20Tonight%20").await;
+    assert_eq!(status, 200);
+    let lists = app.api.playlists().await.unwrap();
+    let made = lists.iter().find(|list| list.name == "Tonight").unwrap();
+    let songs = app.api.playlist_tracks(&made.id).await.unwrap();
+    let ids: Vec<String> = songs.into_iter().filter_map(|song| song.id).collect();
+    assert_eq!(ids.concat(), "bcd", "each once, without the one before");
+
+    let (_, why) = ask(&address, true, "queue/save?name=%20").await;
+    assert_eq!(why, "The playlist needs a name");
+    let (idle, _) = self::app();
+    let address = served(idle).await;
+    let (_, why) = ask(&address, true, "queue/save?name=Nothing").await;
+    assert_eq!(why, "There is nothing in the queue");
+}
+
+#[tokio::test]
 async fn moves_a_song_within_a_playlist_and_refuses_when_it_is_not_what_was_shown() {
     let (app, _) = app();
     let address = served(app.clone()).await;

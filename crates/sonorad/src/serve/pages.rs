@@ -1,6 +1,6 @@
 //! The endpoints the UI's pages read, and those that change the listener's library.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::Json;
@@ -16,7 +16,7 @@ use super::dto::{
 use super::library::Saves;
 use super::lists::{list_key, playable};
 use super::words::LyricsDto;
-use super::{Status, locked};
+use super::{App, Status, locked};
 
 /// The songs at the top of an artist page.
 const ARTIST_TOP: usize = 5;
@@ -432,25 +432,58 @@ pub(super) async fn playlist_new(
     State(app): AppState,
     Query(query): Query<PlaylistNewQuery>,
 ) -> ApiResult<Status> {
-    let name = query.name.trim();
+    make_playlist(app, &query.name, &[query.id]).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct QueueSaveQuery {
+    pub(super) name: String,
+}
+
+/// A new playlist of the listener's with what the queue lists: the song that plays and what comes
+/// after it, each once.
+pub(super) async fn queue_save(
+    State(app): AppState,
+    Query(query): Query<QueueSaveQuery>,
+) -> ApiResult<Status> {
+    let mut songs: Vec<String> = match app.queue_elsewhere(usize::MAX).await {
+        Some((songs, _)) => songs.into_iter().filter_map(|track| track.id).collect(),
+        None => {
+            let inner = app.lock();
+            let from = inner.index.min(inner.queue.len());
+            let songs = inner.queue[from..].iter();
+            songs.filter_map(|track| track.id.clone()).collect()
+        }
+    };
+    let mut seen = HashSet::new();
+    songs.retain(|id| seen.insert(id.clone()));
+    if songs.is_empty() {
+        return Err(told("There is nothing in the queue").into());
+    }
+    make_playlist(app, &query.name, &songs).await
+}
+
+async fn make_playlist(app: Arc<App>, name: &str, songs: &[String]) -> ApiResult<Status> {
+    let name = name.trim();
     if name.is_empty() {
         return Err(told("The playlist needs a name").into());
     }
     let playlist = app.api.create_playlist(name).await?;
-    log::info!("serve: made the playlist {name}");
-    // there already even if the song does not go in, so the library is read either way
-    let added = app.api.add_track_to_playlist(&playlist, &query.id).await;
+    log::info!("serve: made the playlist {name}, for {} songs", songs.len());
+    // there already even if no song goes in, so the library is read either way
+    let added = app.api.add_tracks_to_playlist(&playlist, songs).await;
     let shown = locked(&app.library).as_ref().map(|(_, list)| list.clone());
     if let Some(shown) = shown {
         let reader = app.clone();
         tokio::spawn(async move { reader.library_again(shown).await });
     }
     if let Err(error) = added {
-        log::warn!(
-            "serve: {} did not go into the new playlist: {error:#}",
-            query.id
-        );
-        return Err(told(format!("Made {name}, but the song did not go in")).into());
+        log::warn!("serve: not every song went into {name}: {error:#}");
+        let what = match songs {
+            [_] => "the song",
+            _ => "the songs",
+        };
+        return Err(told(format!("Made {name}, but {what} did not go in")).into());
     }
     Ok(Json(app.status()))
 }
