@@ -47,6 +47,13 @@
     var inPlace = cur && cur.classList && cur.classList.contains('focusable') && usable(cur);
     // the lyrics are as tall as the screen, so nothing lies below them for the geometry to find
     if (inPlace && dir === 'up' && canAim() && ((cur.id === 'p-seek' && !remote()) || cur.closest('.p-tools'))) { focus($('p-lyrics')); return; }
+    // sideways a card leads to the others of its row, and past the last one nowhere: not up to the gear
+    if (inPlace && cur.classList.contains('card') && (dir === 'left' || dir === 'right')) {
+      var row = Array.prototype.filter.call(cur.parentNode.children, function (el) { return el.classList.contains('card') && el.classList.contains('focusable') && el.offsetTop === cur.offsetTop; });
+      var beside = nearest(cur, dir, row);
+      if (beside) focus(beside);
+      return;
+    }
     // the few places a press can reach first; every focusable element only when they hold nothing
     var near = inPlace ? nearby(cur, dir) : null;
     var best = near && near.length ? nearest(cur, dir, near) : null;
@@ -78,8 +85,7 @@
       var sib = dir === 'down' ? cur.nextElementSibling : cur.previousElementSibling;
       return sib && sib.classList.contains('trk') && sib.classList.contains('focusable') && usable(sib) ? [sib] : null;
     }
-    if (!cur.classList.contains('card')) return null;
-    if (!vertical) return focusables(cur.parentNode);
+    if (!cur.classList.contains('card') || !vertical) return null;
     var section = cur.closest('.section');
     if (!section || cur.parentNode.classList.contains('grid')) return null;
     var next = dir === 'down' ? section.nextElementSibling : section.previousElementSibling;
