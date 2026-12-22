@@ -9,6 +9,7 @@ Built from [Sonora](https://github.com/sonorahq/sonora)'s crates (GPL-3.0-or-lat
 
 ```
 crates/sonorad/          the app: src/ (API, queue, Spotify Connect, the app's lifetime), ui/ (the TV's page),
+                         ui-src/ (its script in parts, joined into ui/app.js, which git does not keep),
                          webos/ (IPK sources and build_ipk.py), tools/, deploy.sh, librespot-core/ (a patched copy)
 crates/spotify/          Sonora's Spotify provider, on librespot
 crates/soloist/          Spotify's Soloist, the lossless player: its download, pairing and driving
@@ -36,8 +37,8 @@ before `main`; then `UPSTREAM` moves on.
 - **The UI runs on Chromium 79.** No `?.`, `??` or `replaceAll` in JavaScript; no flex `gap`, `aspect-ratio` or `inset` in CSS.
   Animate transform and opacity only: the TV's GPU is short of fill rate.
 - **Everything works with the D-pad alone** as well as with the Magic Remote's pointer.
-- **Generated files are regenerated, never edited**: the icons with `webos/render_icons.py`, the splash's glows with
-  `webos/render_glows.py`.
+- **Generated files are regenerated, never edited**: `ui/app.js` with `tools/join_ui.py` (every build does it), the
+  icons with `webos/render_icons.py`, the splash's glows with `webos/render_glows.py`.
 - **The repository is public.** No tokens, credentials or private notes in it.
 
 ## Building and checks

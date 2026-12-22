@@ -3,12 +3,12 @@
 # Run from this folder after building sonorad for the TV: python3 build_ipk.py
 #   app/       appinfo.json (main: ui/index.html), the icons, bin/start.sh, the ALSA route and Soloist's
 #              scripts and configs
-#   ../ui/     the page sonorad serves, as ui/
+#   ../ui/     the page sonorad serves, as ui/, its app.js joined from ../ui-src/ first (tools/join_ui.py)
 #   the binary from ../../../target/armv7-unknown-linux-gnueabi/release/sonorad
 # The version is sonorad's own (Cargo.toml). The Soloist program itself is never in it: Spotify
 # forbids passing it on, so sonorad fetches it for the listener into its data folder, with the runtime it
 # needs (the lossless add-on, build_lossless.py).
-import io, json, os, re, tarfile, time, sys
+import io, json, os, re, subprocess, tarfile, time, sys
 
 APP = "com.lucariki.mareea"
 TITLE = "Mareea"
@@ -21,6 +21,8 @@ EXECUTABLE = {"bin/sonorad", "bin/start.sh", "bin/cli.sh", "soloist/run.sh", "so
 version = re.search(r'^version\s*=\s*"([^"]+)"', open(os.path.join(CRATE, "Cargo.toml")).read(), re.M).group(1)
 if not os.path.exists(BINARY):
     sys.exit(f"missing {BINARY}: cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28")
+
+subprocess.run([sys.executable, os.path.join(CRATE, "tools", "join_ui.py")], check=True)
 
 now = int(time.time())
 root = f"./usr/palm/applications/{APP}/"

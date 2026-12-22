@@ -21,6 +21,7 @@ MODE="${2:-all}"
 
 [ -f "$HERE/ui/fonts/Inter-Regular.woff2" ] || { echo "ui/fonts is missing the WOFF2 subsets of Inter"; exit 1; }
 if [ "$MODE" = ui ]; then
+  python3 "$HERE/tools/join_ui.py"
   tar czf /tmp/mareea-ui.tgz -C "$HERE" ui
   echo "copying the UI to $TV"
   scp -O -q /tmp/mareea-ui.tgz "root@$TV:/tmp/"

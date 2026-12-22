@@ -1,0 +1,236 @@
+  // ---------- detail pages ----------
+  var detail = { item: null, tracks: [], count: 0 };
+  var KIND = { playlist: 'Playlist', album: 'Album', artist: 'Artist', liked: 'Playlist', radio: 'Song radio' };
+
+  // `opts.back` is the Back stack entry a page is drawn again for: its scroll and focus come back.
+  function openItem(item, opts) {
+    opts = opts || {};
+    if (item.kind === 'track') { playItem(item); return; }
+    if (item.kind === 'genre') { openGenre(item); return; }
+    // from one page to another (an artist's album): Back draws the first one again
+    if (view === 'detail' && detail.item && !opts.back) {
+      stack.push({ view: 'detail', item: detail.item, scroll: $('main').scrollTop, focusKey: focusKey(document.activeElement) });
+    }
+    detail = { item: item, tracks: [], count: 0 };
+    var art = $('d-art');
+    art.className = 'd-art' + (item.kind === 'artist' ? ' round-art' : '') + (item.kind === 'liked' ? ' liked-art' : '');
+    art.innerHTML = '';
+    if (item.kind === 'liked') { art.style.backgroundImage = ''; art.appendChild(icon('heart-solid')); }
+    else art.style.backgroundImage = cssUrl(sized(item.cover, 'large'));
+    $('d-kind').textContent = item.kind === 'radio' && item.id.indexOf(':') > 0 ? 'Radio' : KIND[item.kind] || '';
+    $('d-title').textContent = item.name;
+    $('d-sub').textContent = item.kind === 'artist' ? '' : item.by !== undefined ? item.by : item.subtitle || '';
+    var box = $('d-list');
+    forgetCards(box);
+    box.innerHTML = '';
+    box.__list = null;
+    if (item.kind === 'artist') {
+      box.className = 'artist-page';
+      box.appendChild(h('div', { class: 'ghosts' }, [ghostTitle(), ghostRows(ARTIST_TOP, { cls: 'tracklist' })]));
+      box.appendChild(ghostCards(6));
+    } else {
+      box.className = 'tracklist';
+      box.appendChild(ghostRows(8, { thumbs: item.kind !== 'album', album: item.kind !== 'album' }));
+    }
+    var t0 = Date.now(), ghosts = 0;
+    drawSave();
+    if (opts.back) $('main').scrollTop = 0; else show('detail', true);
+    focus($('d-play'), !!opts.back);
+    ambient(item.cover);
+    afterFrame(function () { ghosts = Date.now() - t0; });
+    getList(listPath(item), opts.back ? Infinity : 0).then(function (data) {
+      if (detail.item !== item) return;
+      var t1 = Date.now();
+      var n = item.kind === 'artist' ? renderArtist(item, data) : renderTracks(item, data);
+      if (opts.back) {
+        $('main').scrollTop = opts.back.scroll;
+        focus(byKey(opts.back.focusKey) || $('d-play'), true);
+      }
+      var t2 = Date.now();
+      afterFrame(function () {
+        lastOpen = { total: Date.now() - t0 };
+        var asked = lists[listPath(item)];
+        var how = asked && asked.timing && asked.timing.kb ? ' (wait ' + asked.timing.wait + ', read+parse ' + asked.timing.parse + ' of ' + asked.timing.kb + ' kB)' : '';
+        report('ui: opened ' + item.kind + ' (' + n + ' songs): ghosts on screen ' + (ghosts || '-') + ' ms, data ' + (t1 - t0) + ' ms' + how + ', rows ' + (t2 - t1) + ' ms, on screen ' + (Date.now() - t0) + ' ms');
+      });
+    }).catch(function (e) {
+      if (detail.item !== item) return;
+      box.innerHTML = '';
+      box.className = 'tracklist';
+      box.appendChild(h('div', { class: 'empty', text: 'Could not load the songs: ' + e.message }));
+    });
+  }
+
+  var lastOpen = null;   // how long the last page took to be on screen, for the bench
+  function songs(n) { return n + (n === 1 ? ' song' : ' songs'); }
+
+  // A playlist, an album or Liked Songs: every song, a chunk at a time. Answers how many.
+  // `first`: how many rows to draw at once, when more than FIRST_ROWS.
+  function renderTracks(item, tracks, first) {
+    var box = $('d-list');
+    detail.tracks = tracks;
+    detail.count = tracks.length;
+    // `by` (who made a library playlist) stands in for a subtitle that counts songs already
+    var by = item.kind === 'liked' ? '' : item.by !== undefined ? item.by : item.subtitle;
+    $('d-sub').textContent = (by ? by + ', ' : '') + songs(tracks.length);
+    if (!tracks.length) { box.innerHTML = ''; box.appendChild(h('div', { class: 'empty', text: 'Nothing playable here.' })); return 0; }
+    // picking a song plays it and opens the full-screen player, the cover flying from its row
+    trackList(box, tracks, function (i, t, el) {
+      playFrom(item, i, false, el.querySelector('.thumb') || $('d-art'), t);
+    }, { thumbs: item.kind !== 'album' && !tune.noThumbs, album: item.kind !== 'album', first: first });
+    return tracks.length;
+  }
+
+  // An artist: the most played songs, then their own albums, the most popular first.
+  // The songs are the first of what Play queues, so a row plays the artist from that song.
+  function renderArtist(item, page) {
+    var box = $('d-list');
+    forgetCards(box);
+    box.innerHTML = '';
+    box.className = 'artist-page';
+    detail.tracks = page.top;
+    detail.count = page.count;
+    $('d-sub').textContent = songs(page.count) + (page.listeners ? ', ' + people(page.listeners) + ' monthly listeners' : '');
+    if (!page.top.length && !page.albums.length) { box.appendChild(h('div', { class: 'empty', text: 'Nothing playable here.' })); return 0; }
+    if (page.top.length) {
+      box.appendChild(h('div', { class: 'results-title', text: 'Popular' }));
+      var list = h('div');
+      box.appendChild(list);
+      trackList(list, page.top, function (i, t, el) {
+        playFrom(item, i, false, el.querySelector('.thumb') || $('d-art'), t);
+      }, { album: true });
+    }
+    if (page.albums.length) {
+      box.appendChild(h('div', { class: 'results-title', text: 'Albums' }));
+      var grid = h('div', { class: 'grid' });
+      page.albums.forEach(function (a) {
+        var what = a.kind === 'ep' ? 'EP' : 'Album';
+        grid.appendChild(card({ kind: 'album', id: a.id, name: a.name, by: item.name, subtitle: a.year ? a.year + ' \u00b7 ' + what : what, cover: a.cover }, true));
+      });
+      box.appendChild(grid);
+    }
+    if (page.bio) {
+      box.appendChild(h('div', { class: 'results-title', text: 'About' }));
+      var bio = h('button', { class: 'bio focusable' }, [h('span', { text: page.bio })]);
+      bio.addEventListener('click', function () { bio.classList.toggle('open'); focus(bio); });
+      box.appendChild(bio);
+    }
+    return page.count;
+  }
+
+  // 1234567 as "1.2 million", 45678 as "45,678".
+  function people(n) {
+    if (n >= 1e6) return (n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace('.0', '') + ' million';
+    return String(n).replace(/\B(?=(\d{3})+$)/g, ',');
+  }
+
+  // What names a focused element across a redraw of its page, for the Back stack.
+  function focusKey(el) {
+    if (!el) return null;
+    if (el.__item) return 'card:' + el.__item.kind + ':' + el.__item.id;
+    if (el.__track) return 'trk:' + el.__index;
+    return el.id ? '#' + el.id : null;
+  }
+
+  function byKey(key) {
+    if (!key) return null;
+    if (key.charAt(0) === '#') return $(key.slice(1));
+    var found = null;
+    each(document.querySelectorAll('#d-list .focusable'), function (el) { if (!found && focusKey(el) === key) found = el; });
+    return found;
+  }
+
+  // `from`, when given, is where the cover flies from into the full-screen player once it plays.
+  // `track` is the song shown at `index`: sonorad's list may have changed since this page was drawn.
+  // Shuffle goes with the play; asked for on its own it went to the phone while that played.
+  function playFrom(item, index, shuffle, from, track) {
+    post('play?kind=' + encodeURIComponent(item.kind) + '&id=' + encodeURIComponent(item.id || '') + '&index=' + index +
+      (track ? '&track=' + encodeURIComponent(track.id) : '') + '&shuffle=' + !!shuffle)
+      .then(function (s) { if (from && s) openPlayer(from); });
+  }
+
+  $('d-play').addEventListener('click', function () { if (detail.item) playFrom(detail.item, 0, false); });
+  $('d-shuffle').addEventListener('click', function () {
+    if (!detail.item) return;
+    var n = detail.count || detail.tracks.length;
+    playFrom(detail.item, n ? Math.floor(Math.random() * n) : 0, true);
+  });
+
+  // ---------- cards ----------
+  // `lazy`: the cover loads when the card nears the screen (a grid of a hundred cards); 'row': its
+  // row paints it (see `row`). A playlist without a picture shows `item.covers` as a 2x2 mosaic.
+  function card(item, lazy) {
+    var mosaic = !item.cover && item.covers && item.covers.length >= MOSAIC;
+    var cover = sized(item.cover || (item.covers && item.covers[0]), 'medium');
+    var art = h('div', { class: 'art' + (item.kind === 'liked' ? ' liked-art' : '') + (mosaic ? ' mosaic' : '') });
+    if (item.kind === 'liked') art.appendChild(icon('heart-solid'));
+    if (mosaic) item.covers.slice(0, MOSAIC).forEach(function () { art.appendChild(h('i')); });
+    var glow = item.kind === 'liked' ? null : h('div', { class: 'glow' });
+    var el = h('button', { class: 'card focusable' + (item.kind === 'artist' ? ' round-art' : '') }, [
+      glow,
+      art,
+      h('div', { class: 'title', text: item.name }),
+      h('div', { class: 'sub', text: item.subtitle || '' })
+    ]);
+    el.__item = item;
+    el.__paint = function () {
+      if (item.kind === 'liked') return;
+      if (mosaic) each(art.children, function (tile, i) { tile.style.backgroundImage = cssUrl(sized(item.covers[i], 'medium')); });
+      else art.style.backgroundImage = cssUrl(cover);
+      glow.style.backgroundImage = cssUrl(cover);
+    };
+    // a 'row' card is painted by its row
+    if (lazy !== 'row') { if (lazy && lazyCovers) lazyCovers.observe(el); else el.__paint(); }
+    el.addEventListener('click', function () {
+      replay(el, 'pressed');
+      setTimeout(function () { el.classList.remove('pressed'); }, 160);
+      openItem(item);
+    });
+    return el;
+  }
+
+  // Cards of a long grid get their covers once near the screen (600 px ahead): the library's
+  // hundred-odd covers all at once kept the TV busy for seconds.
+  var MOSAIC = 4;
+  var lazyCovers = 'IntersectionObserver' in window ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (!e.isIntersecting) return;
+      lazyCovers.unobserve(e.target);
+      e.target.__paint();
+    });
+  }, { root: $('main'), rootMargin: '600px 0px' }) : null;
+
+  // Cards about to be dropped stop being watched (the observer would keep them alive).
+  function forgetCards(box) {
+    if (lazyCovers) each(box.querySelectorAll('.card'), function (el) { lazyCovers.unobserve(el); });
+  }
+
+  function playItem(item) {
+    if (item.kind === 'genre') { openGenre(item); return; }
+    toast('Starting ' + item.name);
+    post('play?kind=' + encodeURIComponent(item.kind) + '&id=' + encodeURIComponent(item.id || ''));
+  }
+
+  // A row's covers all load once it is a screen away (1100 px), so moving along it never shows a gap
+  // and the D-pad does not wait on decoding (500 px put it in the middle of the moves), while the rows
+  // far down Home (two hundred covers, ~70 MB decoded) wait until scrolled towards.
+  function row(title, items) {
+    var r = h('div', { class: 'row' });
+    items.forEach(function (item) { r.appendChild(card(item, 'row')); });
+    var section = h('div', { class: 'section' }, [h('h2', { text: title }), r]);
+    if (lazyRows) lazyRows.observe(section); else paintRow(section);
+    return section;
+  }
+
+  function paintRow(section) {
+    section.__painted = true;
+    each(section.querySelectorAll('.card'), function (el) { if (el.__paint) el.__paint(); });
+  }
+
+  var lazyRows = 'IntersectionObserver' in window ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (!e.isIntersecting) return;
+      lazyRows.unobserve(e.target);
+      paintRow(e.target);
+    });
+  }, { root: $('main'), rootMargin: '1100px 0px' }) : null;
