@@ -1,12 +1,10 @@
 // Runs the splash (splash.css), and only then the app: the icon pops in alone in the middle, at
 // OPEN_AT the name comes out of it to the right (`.open`), at GLOW_AT the glow starts breathing
-// (`.glow`), and at LOAD_AT app.js is loaded, which starts sonorad and draws Home under the splash
-// (Luca, 2026-12-15: "start loading once the opening animation is over and the loading glow comes"),
+// (`.glow`), and at LOAD_AT app.js is loaded, which starts sonorad and draws Home under the splash,
 // so nothing competes with the way in on the TV. The way in starts when the TV shows the app's
 // window, not at the launch: WebAppMgr lays the page out hidden and shows it 0.3-0.5 s later, and its
 // first frames after that come slowly, so until HOLD ms after it is shown the splash is its light alone
-// (`.wait`), and the icon pops in where it can be seen whole (Luca, 2026-12-16: "the boot animation
-// is laggy until it reaches the glow"). Outside the TV app (a laptop, a test) there is no splash and
+// (`.wait`), and the icon pops in where it can be seen whole. Outside the TV app (a laptop, a test) there is no splash and
 // app.js comes at once. The way in counts its frames into window.splashIntro, which app.js logs.
 // Runs right after the splash's markup, before the first paint. Chromium 79.
 (function () {

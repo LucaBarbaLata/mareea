@@ -1,5 +1,5 @@
 # The README's pictures, crates/sonorad/docs/*.jpg: python -I tools/readme_shots.py [out dir], in the
-# playwright venv of uitest.py, with the old Music app's sonorad running on the TV (:8960). The UI
+# playwright venv of uitest.py, with MAREEA_TV naming the TV and the old Music app's sonorad running there (:8960). The UI
 # comes from this checkout, its data from that sonorad, read with GETs from here (Chromium keeps a
 # page it was handed from the local network); every POST is answered here, so nothing reaches the TV
 # and nothing plays there. The player shows a made-up song: own artwork, own words.
@@ -9,8 +9,9 @@ from playwright.sync_api import sync_playwright
 
 UI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ui")
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs")
-TV = "http://192.168.0.16:8960"
-token = subprocess.check_output(["ssh", "-o", "BatchMode=yes", "root@192.168.0.16", "cat /media/developer/sonorad/token"]).decode().strip()
+HOST = os.environ["MAREEA_TV"]
+TV = "http://%s:8960" % HOST
+token = subprocess.check_output(["ssh", "-o", "BatchMode=yes", "root@" + HOST, "cat /media/developer/sonorad/token"]).decode().strip()
 
 IDLE = {"state": "idle", "track": None, "position_ms": 0, "duration_ms": 0, "index": 0, "queue_len": 0, "volume": .12,
         "volume_step": .01, "shuffle": False, "repeat": "off", "liked": False, "next": None, "order": 0, "jam": None,

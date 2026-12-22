@@ -1,3 +1,5 @@
+# the address of the TV deploy.sh installs on
+.tv
 # built by webos/build_ipk.py
 webos/build/
 # what build_lossless.py packs (rt/, pa/, shim/): the last archive on the branch `lossless` holds it

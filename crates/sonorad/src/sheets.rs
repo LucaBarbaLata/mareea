@@ -1,6 +1,6 @@
 //! Synced lyrics held against Spotify's. Sheets timed word by word come from other sources, and
-//! each stands some way off the recording Spotify plays, early or late by up to 0.4 s (Luca,
-//! 2026-12-02: some songs' lyrics ran behind), so `aligned` moves the one shown to Spotify's.
+//! each stands some way off the recording Spotify plays, early or late by up to 0.4 s (some
+//! songs' lyrics ran behind), so `aligned` moves the one shown to Spotify's.
 //!
 //! `sonorad lyrics [songs | track id...]` prints how far each source stands from Spotify's for the
 //! same songs. It plays nothing.

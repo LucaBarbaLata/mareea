@@ -3,7 +3,7 @@
 # (bin/start.sh). Its data (Spotify's sign-in, Soloist, the settings) is in /media/developer/mareea and
 # outlives a reinstall. No other app on the TV is touched.
 # usage: deploy.sh [tv-address|tv] [all|ui|<file>.ipk]
-#   tv-address  default 192.168.0.16 ("tv" means the default too)
+#   tv-address  default $MAREEA_TV, or what the file .tv beside this script says ("tv" means the default too)
 #   all         the default: packs and installs what was built here, from the repository's root, with
 #               cargo zigbuild --release -p sonorad --target armv7-unknown-linux-gnueabi.2.28
 #   ui          swaps only the web UI inside the installed app
@@ -11,12 +11,13 @@
 # The IPK goes in through Homebrew Channel, from a one-off HTTP server on the TV's loopback (node).
 # If Mareea is in front, it is relaunched so it starts the new build.
 set -e
+HERE="$(cd "$(dirname "$0")" && pwd)"
 case "${1:-tv}" in
-  tv) TV=192.168.0.16 ;;
+  tv) TV="${MAREEA_TV:-$(cat "$HERE/.tv" 2>/dev/null || true)}" ;;
   *) TV="$1" ;;
 esac
+[ -n "$TV" ] || { echo "which TV? deploy.sh <tv-address>, or MAREEA_TV, or its address in $HERE/.tv"; exit 1; }
 MODE="${2:-all}"
-HERE="$(cd "$(dirname "$0")" && pwd)"
 
 [ -f "$HERE/ui/fonts/Inter-Regular.woff2" ] || { echo "ui/fonts is missing the WOFF2 subsets of Inter"; exit 1; }
 if [ "$MODE" = ui ]; then

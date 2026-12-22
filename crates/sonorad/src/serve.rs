@@ -36,7 +36,7 @@
 //!              {"toast":".."} to show, or {"perf":{..}} to start a bench
 //! The TV's volume and the one Spotify's apps show for it are apart: neither moves the other.
 //! Spotify Connect: the TV shows up on the account's device list as $SONORAD_NAME
-//! (default "LG webOS TV OLED55A13LA"). While another of the account's devices plays (a phone),
+//! (default "LG webOS TV (Mareea)"). While another of the account's devices plays (a phone),
 //! the status is that playback (`remote` names the device), and pause, resume, toggle, next,
 //! prev, seek, shuffle, repeat and queue/add steer that device instead of this one.
 //! Anything else is served from $SONORAD_UI (default ./ui).
@@ -84,14 +84,14 @@ use crate::update::Newer;
 pub const LYRICS_PRIORITY: [&str; 4] = ["Spotify", "Apple Music", "Musixmatch", "LrcLib"];
 const LYRICS_TIMEOUT: Duration = Duration::from_secs(8);
 /// What Soloist is started at on the TV, as a gain (1%). Its volume says nothing there: its stream
-/// stays at full level and the TV's own volume is apart from Spotify's (Luca, 2026-12-03). Little, as
+/// stays at full level and the TV's own volume is apart from Spotify's. Little, as
 /// a volume sent to Soloist a moment after it lost playback sets the device that took it.
 const SOLOIST_GAIN: f32 = 0.000_001;
 /// The volume this device has on the account's device list until one of Spotify's apps moves it,
 /// where the TV's own volume is the one heard.
 const LISTED_VOLUME: f32 = 0.5;
 /// How much further up the UI's slider takes the TV's volume in one go: a click of the pointer at its
-/// far end would be the TV at full (Luca, 2026-12-03). It stops at `Settings::slider_max`; the remote
+/// far end would be the TV at full. It stops at `Settings::slider_max`; the remote
 /// goes past both.
 const SLIDER_LEAP: f32 = 0.1;
 /// How often it is looked at whether Soloist's cached songs can be brought back to their limit, which
@@ -528,7 +528,7 @@ pub fn popular_albums(releases: Vec<Album>, popular: &[Album], songs: &[Track]) 
 
 /// Puts the plain edition of an album in the place of a box set of it that comes first, and the box
 /// set right after. Spotify credits Metallica's best known songs to "Metallica (Remastered Deluxe
-/// Box Set)" and lists that one first itself (Luca, 2026-12-02, wants the album there).
+/// Box Set)" and lists that one first itself, where a listener looks for the album.
 fn albums_before_box_sets(albums: &mut Vec<Album>) {
     let boxed = |album: &Album| album.name.to_lowercase().contains("box set");
     let title = |album: &Album| {
@@ -742,7 +742,7 @@ struct SleepDto {
     left_ms: u64,
 }
 
-/// The sleep timer (Luca, 2026-12-03): once it is up the song that plays is the last one, and at
+/// The sleep timer: once it is up the song that plays is the last one, and at
 /// its end the music stops and the TV is turned off (`fall_asleep`). Night mode has no part in it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sleep {
@@ -762,7 +762,7 @@ struct RemoteDto {
 }
 
 /// Playback on another of the account's devices, shown here as if it played here and steered from
-/// here (Luca, 2026-12-01: the TV shows what the phone plays, and its controls steer the phone).
+/// here: the TV shows what the phone plays, and its controls steer the phone.
 struct Remote {
     device: Device,
     state: Arc<Snapshot>,
@@ -1362,7 +1362,7 @@ impl App {
 
     /// Brings Soloist's cached songs back to their limit once nothing has played on the TV for a
     /// while, once for each time it goes quiet, and at the end (`quit`). While the TV plays they are
-    /// left alone up to `TRIM_FULL_MB` (Luca, 2026-12-02). What another device plays does not
+    /// left alone up to `TRIM_FULL_MB`. What another device plays does not
     /// count: it is not in that cache.
     async fn keep_cache_small(self: Arc<Self>) {
         let trim = |over| tokio::task::spawn_blocking(move || soloist::trim_cache(over));
@@ -1386,7 +1386,7 @@ impl App {
     }
 
     /// Drops the playback shown from another device once the TV wakes up. It is from before the TV
-    /// slept (Luca, 2026-12-03: last night's song stood there as playing on the phone), and what plays now
+    /// slept (last night's song stood there as playing on the phone), and what plays now
     /// comes as soon as Spotify is connected again.
     async fn forget_asleep(self: Arc<Self>) {
         loop {
@@ -3359,7 +3359,7 @@ impl App {
     }
 
     /// Mareea came on screen or left it. Left for `LEAVE_GRACE`, the music stops and
-    /// sonorad ends (`quit`): nothing of the app goes on once it is gone (Luca, 2026-12-15). The
+    /// sonorad ends (`quit`): nothing of the app goes on once it is gone. The
     /// screen saver over it is not a leave, so the music goes on under it until another app comes.
     fn ui_seen(self: &Arc<Self>, shown: bool) {
         let turn = self.ui_turn.fetch_add(1, Ordering::AcqRel) + 1;

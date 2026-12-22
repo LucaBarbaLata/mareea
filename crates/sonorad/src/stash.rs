@@ -1,7 +1,6 @@
 //! What sonorad read from Spotify, stashed on disk for its next run. Mareea runs sonorad only
-//! while its app is open (Luca, 2026-12-15), so without this every launch read the library, the
-//! track lists and the lyrics anew, where the old Music app's sonorad kept them for days (Luca,
-//! 2026-12-16: "the app seems laggier than the old one"). One JSON file,
+//! while its app is open, so without this every launch read the library, the
+//! track lists and the lyrics anew, where the old Music app's sonorad kept them for days. One JSON file,
 //! `$HOME/.cache/sonora/sonorad-stash.json`, only for the owner, written whole or not at all, and
 //! read back only for the account that wrote it by a sonorad that writes the same `VERSION`. What
 //! goes in it, and how it is used, is `serve`'s.

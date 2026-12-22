@@ -1,14 +1,14 @@
 /* The splash: what Mareea shows from the launch until Home is drawn under it, then the way in.
    index.html draws it first thing (the TV app opens that page from its own folder) and splash.js
-   runs it, then loads the app (Luca, 2026-12-15: a logo lockup with a soft light
-   behind it; and a way in when the app opens, and a way out once it has loaded). The icon pops in
+   runs it, then loads the app: a logo lockup with a soft light behind it, a way
+   in when the app opens and a way out once it has loaded. The icon pops in
    alone in the middle with its halo, the name comes out of it to the right while the
    icon moves left (`.open`), then a glow breathes on both until Home is ready (`.glow`). The ways in
    fill only backwards, so the way out's transitions still move the same properties afterwards.
    Transform and opacity only, and no filter: the glows are pictures, and only their opacity moves,
    as the TV's GPU is short of fill rate. The light behind is the splash's own
    background, so no large layer moves, and every small one that does is a layer from the start
-   (will-change), so no stage has to make one (Luca, 2026-12-15: it lagged on the TV).
+   (will-change), so no stage has to make one (it lagged on the TV).
    Chromium 79: no flex gap, no inset. */
 @font-face { font-family: Inter; src: url(fonts/Inter-Medium.woff2) format('woff2'); font-weight: 500; }
 @font-face { font-family: Inter; src: url(fonts/Inter-Bold.woff2) format('woff2'); font-weight: 700; }

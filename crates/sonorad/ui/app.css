@@ -769,7 +769,7 @@ body.plain-sheets .menu-panel { -webkit-backdrop-filter: none !important; backdr
   -webkit-backdrop-filter: blur(30px) saturate(1.7); backdrop-filter: blur(30px) saturate(1.7);
 }
 .player.jam .p-jam { opacity: 1; transform: none; }
-/* no Jam pill in night mode (Luca, 2026-11-27: "the jam pill should not be in night mode") */
+/* no Jam pill in night mode */
 .player.night.jam .p-jam { opacity: 0; }
 .p-jam-faces { display: flex; align-items: center; margin-right: 18px; }
 .p-face {
@@ -837,8 +837,8 @@ body.player-night.player-active .upnext.show { opacity: .55; }
 /* ---------- night mode (player): the screen dims to a small cover, the title and, on a key press, the controls ----------
    No lyrics. The cover (580 px at 230,196, scaled from its top centre) lands as 260 px at 72 from the left and bottom;
    the title sits beside it and steps up when the controls appear below it, as in the normal player.
-   Nothing is pure white, the background is pure black (the ambient fades out: OLED pixels off; Luca, 2026-11-26:
-   "the background in night mode is not truly black"), and the whole player drifts a few px every minute against burn-in. */
+   Nothing is pure white, the background is pure black (the ambient fades out: OLED pixels off),
+   and the whole player drifts a few px every minute against burn-in. */
 #ambient { transition: opacity 1s var(--ease); }
 body.player-night #ambient, body.no-ambient #ambient { opacity: 0; }
 .player { transition: opacity .45s var(--ease), transform 3s linear; }
@@ -856,7 +856,7 @@ body.player-night #ambient, body.no-ambient #ambient { opacity: 0; }
 }
 .player.night .p-nmeta { opacity: 1; transition-delay: .3s, 0s; }
 .player.night.active .p-nmeta { transform: translateY(-146px); }
-/* Dim enough not to bother anyone asleep in the room (Luca, 2026-11-27: "it should be dark enough not to bother you at night when you sleep / and go back to normal when a key is pressed"): the whole player at 12% (Settings, `--night-light`),
+/* Dim enough not to bother anyone asleep in the room: the whole player at 12% (Settings, `--night-light`),
    one opacity on its own layer (cheaper on the TV than a black layer over it). A key brings it to full at once
    (`wake()`, `.active`), and it fades down again when the controls hide. */
 .player.shown.night { opacity: var(--night-light, .12); transition: opacity 1.5s var(--ease), transform 3s linear; }

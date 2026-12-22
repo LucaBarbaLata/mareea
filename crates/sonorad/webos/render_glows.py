@@ -1,8 +1,7 @@
 # Draws the splash's two glows as pictures: ../ui/splash-halo.png (the light around the icon) and
 # ../ui/splash-shine.png (the light on the name), which splash.css stretches back to their size. As
 # box-shadow and text-shadow the TV's GPU blurred them anew at every launch (up to 130 px, at full size),
-# and that alone made the way in drop frames (Luca, 2026-12-16: "the boot animation is laggy until it
-# reaches the glow"); a blur is smooth, so a quarter (the halo) or half (the shine) of the pixels loses
+# and that alone made the way in drop frames; a blur is smooth, so a quarter (the halo) or half (the shine) of the pixels loses
 # nothing once stretched. The shadows' sizes and colours live here, not in splash.css. Regenerate with
 # this script, never edit the PNGs: python3 render_glows.py (needs playwright and its headless Chromium,
 # the venv tools/uitest.py uses).

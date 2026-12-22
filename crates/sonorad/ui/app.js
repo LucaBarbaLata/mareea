@@ -3218,15 +3218,15 @@
       }]);
       steps.push(['jam', function (done) {
         var real = status.jam;
-        renderJam([{ name: 'Luca Test', image: null, host: true, you: true }, { name: 'Ana Pop', image: status.track.cover, host: false, you: false },
+        renderJam([{ name: 'Test Listener', image: null, host: true, you: true }, { name: 'Ana Pop', image: status.track.cover, host: false, you: false },
           { name: 'Mihai', image: null, host: false, you: false }, { name: 'Ioana', image: null, host: false, you: false }]);
         setTimeout(function () { out.push('jam-layout ' + box('p-jam') + ' "' + $('p-jam-sub').textContent + '" faces ' + $('p-jam-faces').children.length); }, 900);
         setTimeout(function () { renderJam(real); done(); }, 2500);
       }]);
       steps.push(['jam-note', function (done) {
         var seen = jamSeen;
-        jamSeen = { me: { id: 'me', name: 'Luca', you: true } };
-        jamNotes([{ id: 'me', name: 'Luca', you: true }, { id: 'ana', name: 'Ana Pop', image: status.track.cover }]);
+        jamSeen = { me: { id: 'me', name: 'Test', you: true } };
+        jamNotes([{ id: 'me', name: 'Test', you: true }, { id: 'ana', name: 'Ana Pop', image: status.track.cover }]);
         jamSeen = seen;   // the note is queued; the next status compares against the real list again
         setTimeout(function () { out.push('jamnote-layout ' + box('jamnote') + ' "' + $('jn-name').textContent + ' ' + $('jn-what').textContent + '"'); }, 1200);
         setTimeout(done, 5500);

@@ -7,7 +7,7 @@
 //!
 //! `sonorad unmute <pid>` runs beside Soloist's pacat for its first moments. webOS starts its
 //! PulseAudio anew when the TV wakes up, and a stream opened there before LG's audiod has joined
-//! stays at no volume for good: nothing is heard, though everything plays (Luca, 2026-12-03).
+//! stays at no volume for good: nothing is heard, though everything plays.
 
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;

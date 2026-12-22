@@ -2,11 +2,12 @@
 /api/ (play, pause, like...) is refused before it leaves the page, so nothing plays on the TV.
 
     pip install playwright && playwright install chromium-headless-shell
-    SONORAD_TOKEN=$(ssh root@192.168.0.16 cat /media/developer/mareea/token) python uitest.py <screenshot dir>
+    export MAREEA_TV=<the TV's address>
+    SONORAD_TOKEN=$(ssh root@$MAREEA_TV cat /media/developer/mareea/token) python uitest.py <screenshot dir>
 
-SONORAD_URL changes the TV's address (default http://192.168.0.16:8961/; Mareea has to be open, or
-its sonorad started with bin/start.sh, which this page then keeps running). Needs a home feed with an
-artist card and the library playlist "muzica romaneasca" (Luca's), as on 2026-11-26."""
+SONORAD_URL names another sonorad than the TV's on :8961. Mareea has to be open, or its sonorad
+started with bin/start.sh, which this page then keeps running. Needs a home feed with an artist card
+and a playlist of 150 songs or more in the library: UITEST_PLAYLIST names it, else the first one."""
 import json
 import re
 import sys
@@ -15,7 +16,9 @@ import time
 from playwright.sync_api import sync_playwright
 
 import os
-BASE = os.environ.get("SONORAD_URL", "http://192.168.0.16:8961/") + "?tv&token=" + os.environ.get("SONORAD_TOKEN", "")
+URL = os.environ.get("SONORAD_URL") or "http://%s:8961/" % os.environ["MAREEA_TV"]
+PLAYLIST = os.environ.get("UITEST_PLAYLIST")   # part of its name
+BASE = URL + "?tv&token=" + os.environ.get("SONORAD_TOKEN", "")
 OUT = sys.argv[1]
 DELAY = 2.0  # seconds the list endpoints are held back, so the ghosts can be photographed
 
@@ -132,7 +135,7 @@ with sync_playwright() as p:
     page.click(".tab[data-view=library]")
     page.wait_for_selector("#library-grid .card:nth-child(3)", timeout=20000)
     page.evaluate("window.__hold = %d" % (DELAY * 1000))
-    big = page.locator("#library-grid .card", has_text="muzica romaneasca").first
+    big = page.locator("#library-grid .card", has_text=PLAYLIST).first
     big.click()
     page.wait_for_timeout(500)
     page.screenshot(path=f"{OUT}/7-playlist-ghost.png")
@@ -161,7 +164,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(400)
     requests.clear()
     t0 = time.time()
-    page.locator("#library-grid .card", has_text="muzica romaneasca").first.click()
+    page.locator("#library-grid .card", has_text=PLAYLIST).first.click()
     page.wait_for_selector("#d-list .trk:not(.sk)", timeout=30000)
     print("again within a minute: %.0f ms, list requests: %s" % ((time.time() - t0) * 1000, [r for r in requests if r.startswith("playlist")]))
 
