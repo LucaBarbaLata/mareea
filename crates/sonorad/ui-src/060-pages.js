@@ -1,5 +1,5 @@
   // ---------- detail pages ----------
-  var detail = { item: null, tracks: [], count: 0 };
+  var detail = { item: null, tracks: [], count: 0, find: null };
   var KIND = { playlist: 'Playlist', album: 'Album', artist: 'Artist', liked: 'Playlist', radio: 'Song radio' };
 
   // `opts.back` is the Back stack entry a page is drawn again for: its scroll and focus come back.
@@ -9,9 +9,9 @@
     if (item.kind === 'genre') { openGenre(item); return; }
     // from one page to another (an artist's album): Back draws the first one again
     if (view === 'detail' && detail.item && !opts.back) {
-      stack.push({ view: 'detail', item: detail.item, scroll: $('main').scrollTop, focusKey: focusKey(document.activeElement) });
+      stack.push({ view: 'detail', item: detail.item, find: detail.find, scroll: $('main').scrollTop, focusKey: focusKey(document.activeElement) });
     }
-    detail = { item: item, tracks: [], count: 0 };
+    detail = { item: item, tracks: [], count: 0, find: opts.back && opts.back.find !== undefined ? opts.back.find : null };
     var art = $('d-art');
     art.className = 'd-art' + (item.kind === 'artist' ? ' round-art' : '') + (item.kind === 'liked' ? ' liked-art' : '');
     art.innerHTML = '';
@@ -34,6 +34,7 @@
     }
     var t0 = Date.now(), ghosts = 0;
     drawSave();
+    drawFind();
     if (opts.back) $('main').scrollTop = 0; else show('detail', true);
     focus($('d-play'), !!opts.back);
     ambient(item.cover);
@@ -44,6 +45,7 @@
       var n = item.kind === 'artist' ? renderArtist(item, data) : renderTracks(item, data);
       if (opts.back) {
         $('main').scrollTop = opts.back.scroll;
+        drawPlace(placeIn(opts.back.focusKey));
         focus(byKey(opts.back.focusKey) || $('d-play'), true);
       }
       var t2 = Date.now();
@@ -70,14 +72,20 @@
     var box = $('d-list');
     detail.tracks = tracks;
     detail.count = tracks.length;
+    drawFind();
     // `by` (who made a library playlist) stands in for a subtitle that counts songs already
     var by = item.kind === 'liked' ? '' : item.by !== undefined ? item.by : item.subtitle;
     $('d-sub').textContent = (by ? by + ', ' : '') + songs(tracks.length);
-    if (!tracks.length) { box.innerHTML = ''; box.appendChild(h('div', { class: 'empty', text: 'Nothing playable here.' })); return 0; }
+    if (!tracks.length) { noSongs(box, 'Nothing playable here.'); return 0; }
+    var at = detail.find ? placesOf(tracks, detail.find) : null;
+    if (at) {
+      $('d-sub').textContent = at.length + ' of ' + songs(tracks.length);
+      if (!at.length) { noSongs(box, 'No song here matches \u201c' + detail.find + '\u201d.'); return tracks.length; }
+    }
     // picking a song plays it and opens the full-screen player, the cover flying from its row
-    trackList(box, tracks, function (i, t, el) {
+    trackList(box, at ? at.map(function (i) { return tracks[i]; }) : tracks, function (i, t, el) {
       playFrom(item, i, false, el.querySelector('.thumb') || $('d-art'), t);
-    }, { thumbs: item.kind !== 'album' && !tune.noThumbs, album: item.kind !== 'album', first: first });
+    }, { thumbs: item.kind !== 'album' && !tune.noThumbs, album: item.kind !== 'album', first: first, at: at });
     return tracks.length;
   }
 
@@ -130,6 +138,15 @@
     if (el.__item) return 'card:' + el.__item.kind + ':' + el.__item.id;
     if (el.__track) return 'trk:' + el.__index;
     return el.id ? '#' + el.id : null;
+  }
+
+  // The place in the list such a key of a song's row says; -1 for anything else.
+  function placeIn(key) { return key && key.indexOf('trk:') === 0 ? +key.slice(4) : -1; }
+
+  // Has a long list draw the rows around the song at `place`, wherever a search in the list has put it.
+  function drawPlace(place) {
+    var box = $('d-list');
+    if (box.__ensure && place >= 0) box.__ensure(box.__at ? box.__at.indexOf(place) : place);
   }
 
   function byKey(key) {

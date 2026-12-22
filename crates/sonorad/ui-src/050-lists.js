@@ -80,6 +80,7 @@
   // ---------- track rows ----------
   // Renders `tracks` into `box` a chunk at a time; reaching the end of a chunk draws the next.
   // The first FIRST_ROWS go in at once, the rest of the first chunk right after that frame.
+  // `opts.at`: the places these songs have in the list they were found in.
   function trackList(box, tracks, onPick, opts) {
     opts = opts || {};
     box.innerHTML = '';
@@ -87,6 +88,7 @@
     box.className = box.id === 'q-list' ? 'q-list tracklist' : 'tracklist';
     box.style.height = '';
     box.__ensure = null;
+    box.__at = opts.at || null;
     var drawn = 0;
     var token = {};
     box.__list = token;
@@ -108,8 +110,9 @@
     }
     function row(t, i) {
       var thumb = opts.thumbs === false ? null : h('span', { class: 'thumb' });
+      var place = opts.at ? opts.at[i] : i;
       var el = h('button', { class: 'trk focusable' }, [
-        h('span', { class: 'n' }, [h('span', { class: 'num', text: String((opts.offset || 0) + i + 1) }), h('span', { class: 'eqs' }, [h('i'), h('i'), h('i')])]),
+        h('span', { class: 'n' }, [h('span', { class: 'num', text: String((opts.offset || 0) + place + 1) }), h('span', { class: 'eqs' }, [h('i'), h('i'), h('i')])]),
         thumb,
         h('span', { class: 'tt' }, [h('b', { text: t.name }), h('i', { text: t.artists })]),
         opts.album === false ? null : h('span', { class: 'al', text: t.album }),
@@ -117,15 +120,21 @@
       ]);
       el.__track = t;
       el.__thumb = thumb;
-      el.__index = i;
+      el.__index = place;
       el.__more = function () { if (i >= drawn - 12 && drawn < tracks.length) more(); };
-      el.addEventListener('click', function () { onPick(i, t, el); });
+      el.addEventListener('click', function () { onPick(place, t, el); });
       if (playing() && t.id === currentId()) el.classList.add('now');
       return el;
     }
     if (tracks.length > WINDOW_MIN) { windowed(box, tracks, row, token); return; }
     more(Math.max(FIRST_ROWS, opts.first || 0));
     if (drawn < Math.min(tracks.length, CHUNK)) afterFrame(function () { if (box.__list === token) more(CHUNK); });
+  }
+
+  // A song list's box with only a line in it.
+  function noSongs(box, text) {
+    trackList(box, [], null);
+    box.appendChild(h('div', { class: 'empty', text: text }));
   }
 
   // A long list (Liked Songs, a big playlist) keeps only ~60 rows around the focus, or around what
@@ -262,14 +271,14 @@
         // its song may be further up or down now, and the scroll goes with it; gone, the next one has its place
         var at = placeOf(data, held.__index, held.__track.id);
         if (at < 0) at = Math.min(held.__index, data.length - 1);
-        else scroll += (at - held.__index) * ROW_STRIDE;
+        else if (!detail.find) scroll += (at - held.__index) * ROW_STRIDE;
         key = 'trk:' + at;
       }
       // as many rows as were drawn, at once, so the scroll and the focused row are there to go back to
       var drawn = box.querySelectorAll('.trk').length;
       if (item.kind === 'artist') renderArtist(item, data); else renderTracks(item, data, drawn);
       $('main').scrollTop = scroll;
-      if (key && key.indexOf('trk:') === 0 && box.__ensure) box.__ensure(+key.slice(4));
+      drawPlace(placeIn(key));
       var now = byKey(key) || $('d-play');
       if (menu.open && menu.from === held) menu.from = now;
       if (player.open && player.returnFocus === held) player.returnFocus = now;

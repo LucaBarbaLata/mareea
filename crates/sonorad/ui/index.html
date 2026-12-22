@@ -128,13 +128,15 @@
         <div id="d-kind" class="d-kind"></div>
         <div id="d-title" class="d-title"></div>
         <div id="d-sub" class="d-sub"></div>
-        <div class="d-actions">
+        <div id="d-actions" class="d-actions">
           <button id="d-play" class="pill focusable"><i class="icon" style="--i:url(hi/play-solid.svg)"></i><span>Play</span></button>
           <button id="d-shuffle" class="pill ghost focusable"><i class="icon" style="--i:url(hi/shuffle.svg)"></i><span>Shuffle</span></button>
           <button id="d-save" class="pill ghost focusable hidden"><i id="d-save-icon" class="icon" style="--i:url(hi/heart.svg)"></i><span id="d-save-label">Save</span></button>
           <button id="d-radio" class="pill ghost focusable hidden"><i class="icon" style="--i:url(hi/radio.svg)"></i><span>Radio</span></button>
           <button id="d-more" class="round focusable" aria-label="More"><i class="icon" style="--i:url(hi/more.svg)"></i></button>
+          <button id="d-find" class="round focusable hidden" aria-label="Find a song in this list"><i class="icon" style="--i:url(hi/search.svg)"></i></button>
         </div>
+        <div id="d-find-box" class="search-box find hidden"><i class="icon" style="--i:url(hi/search.svg)"></i><input id="d-find-text" class="focusable" type="text" placeholder="Title, artist or album" autocomplete="off" spellcheck="false"></div>
       </div>
     </div>
     <div id="d-list" class="tracklist"></div>

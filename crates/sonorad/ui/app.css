@@ -580,6 +580,8 @@ body.lite .ly.far { filter: none; opacity: .4; }
 .search-box:focus-within { box-shadow: var(--ring); background: var(--glass-strong); }
 .results-title { font-size: 30px; font-weight: 600; letter-spacing: -.015em; margin: 40px 0 6px; }
 #search-results .tracklist { width: 1500px; padding-top: 14px; }
+.search-box.find { width: 820px; height: 64px; margin-top: 30px; }
+.search-box.find input { font-size: 25px; }
 
 /* an artist's biography, its first lines until OK on it */
 .bio {

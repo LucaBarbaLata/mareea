@@ -157,6 +157,8 @@
       }
     }
 
+    if (typing && active.id === 'd-find-text' && k === KEY.ENTER) { e.preventDefault(); active.blur(); focus($('d-list').querySelector('.trk') || active); return; }
+    if (view === 'detail' && !player.open && detail.find !== null && (k === KEY.BACK || k === KEY.ESC)) { e.preventDefault(); closeFind(); return; }
     if (typing) {
       if (k === KEY.LEFT || k === KEY.RIGHT) return;            // the caret moves
       if (k === KEY.ENTER) { e.preventDefault(); active.blur(); var r = document.querySelector('#search-results .focusable'); focus(r || $('search-input')); return; }
