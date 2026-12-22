@@ -188,11 +188,12 @@ Channel. It takes a downloaded `.ipk` as a second argument too.
 
 The other crates are [Sonora](https://github.com/sonorahq/sonora)'s, the native desktop client this is built on, taken at
 [`7738b8d8`](https://github.com/sonorahq/sonora/commit/7738b8d8) with a few changes for the TV and their history kept.
+GitHub looks once a week for what Sonora changed in them since and opens an issue about it; nothing is taken over untried.
 
 ### Releasing
 
-Push a tag, and GitHub lints, tests and builds that version, publishes it with its IPK and notes from the commits since the last one, and offers it in
-Homebrew Channel (the `repo` branch):
+Push a tag, and GitHub lints, tests and builds that version, publishes it with its IPK and notes from the commits since the last
+one, and offers it in Homebrew Channel (the `repo` branch):
 
 ```sh
 git tag v1.4.0 && git push origin v1.4.0

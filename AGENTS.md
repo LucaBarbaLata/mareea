@@ -16,8 +16,12 @@ crates/music/ sound/     provider traits and models; decoders, output, equalizer
 crates/lyrics/ lyric-sources/ logic/ widevine/
 ```
 
-Everything but `crates/sonorad` is Sonora's, taken at upstream commit `7738b8d8`, with changes in `music`, `soloist`, `sound` and
-`spotify`. Keep those changes small and the paths as they are, so upstream's later changes still apply as patches.
+Everything but `crates/sonorad` is Sonora's, taken at the upstream commit `UPSTREAM` names, with changes in `music`, `soloist`,
+`sound` and `spotify`. Keep those changes small and the paths as they are, so upstream's later changes still apply as patches.
+
+Sonora's changes are never merged by themselves. Once a week GitHub opens an issue naming what is new in these crates
+(`tools/upstream.py`, which also runs by hand and then only prints). What is worth having goes on a branch and is tried on a TV
+before `main`; then `UPSTREAM` moves on.
 
 ## Rules
 

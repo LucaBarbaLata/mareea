@@ -1,0 +1,25 @@
+# Looks once a week whether Sonora has changed the crates Mareea takes from it, and says so in an issue, which GitHub
+# sends to whoever watches the repository. It changes no code: what is worth having is tried on a branch and on a TV
+# first. `UPSTREAM` names the commit the crates stand at (crates/sonorad/tools/upstream.py).
+name: Sonora
+
+on:
+  schedule:
+    - cron: "17 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tell what is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 crates/sonorad/tools/upstream.py --say
