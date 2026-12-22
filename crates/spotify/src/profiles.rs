@@ -1,16 +1,55 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use librespot_core::Session;
+use librespot_core::error::ErrorKind;
+use librespot_core::{Error, Session};
 use music::{Contributor, Playlist, UserDetail, UserProfile, escape};
 use serde::Deserialize;
 use tokio::task::JoinSet;
 
+use crate::pace::paced;
 use crate::wire;
 
 const USER_PREFIX: &str = "spotify:user:";
 const PLAYLIST_PREFIX: &str = "spotify:playlist:";
 const PLAYLISTS: u32 = 50;
+/// How long the name and picture of an account are taken from what was read before.
+const FRESH: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long names are left alone after Spotify said it was asked for too many profiles, so the
+/// profile somebody opens still has a chance.
+const BREAK: Duration = Duration::from_secs(60);
+
+/// Who was looked up already. Every read of the library names the owner of each playlist in it, and
+/// Spotify soon refuses that many profiles.
+static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+
+#[derive(Default)]
+struct Known {
+    people: HashMap<String, (Instant, Contributor)>,
+    refused: Option<Instant>,
+}
+
+impl Known {
+    /// The accounts among `ids` to ask Spotify for at `now`.
+    fn missing(&self, ids: HashSet<String>, now: Instant) -> Vec<String> {
+        let within = |at: Instant, time| now.saturating_duration_since(at) < time;
+        if self.refused.is_some_and(|at| within(at, BREAK)) {
+            return Vec::new();
+        }
+        let fresh = |id: &String| {
+            self.people
+                .get(id)
+                .is_some_and(|(at, _)| within(*at, FRESH))
+        };
+        ids.into_iter().filter(|id| !fresh(id)).collect()
+    }
+}
+
+fn known() -> MutexGuard<'static, Known> {
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Debug, Default, Deserialize)]
 struct Profile {
@@ -89,9 +128,11 @@ pub async fn own(session: &Session) -> UserProfile {
     }
 }
 
+/// The names and pictures of `ids`, without those that neither Spotify nor an earlier look tells.
 pub async fn contributors(session: &Session, ids: HashSet<String>) -> HashMap<String, Contributor> {
+    let missing = known().missing(ids.clone(), Instant::now());
     let mut pending = JoinSet::new();
-    for id in ids {
+    for id in missing {
         let session = session.clone();
         pending.spawn(async move {
             let found = fetch(&session, &id, 0).await;
@@ -99,21 +140,37 @@ pub async fn contributors(session: &Session, ids: HashSet<String>) -> HashMap<St
         });
     }
 
-    let mut known = HashMap::new();
     while let Some(joined) = pending.join_next().await {
-        let Ok((id, Some(found))) = joined else {
+        let Ok((id, found)) = joined else {
             continue;
         };
-        known.insert(
-            id.clone(),
-            Contributor {
-                name: found.label().unwrap_or(&id).to_owned(),
-                avatar: found.avatar(),
-                id,
-            },
-        );
+        match found {
+            Ok(found) => {
+                let person = Contributor {
+                    name: found.label().unwrap_or(&id).to_owned(),
+                    avatar: found.avatar(),
+                    id: id.clone(),
+                };
+                known().people.insert(id, (Instant::now(), person));
+            }
+            Err(error) => {
+                log::debug!("profiles: cannot resolve {id}: {error}");
+                if error.kind == ErrorKind::ResourceExhausted {
+                    known().refused = Some(Instant::now());
+                }
+            }
+        }
     }
-    known
+
+    let known = known();
+    ids.into_iter()
+        .filter_map(|id| {
+            known
+                .people
+                .get(&id)
+                .map(|(_, person)| (id, person.clone()))
+        })
+        .collect()
 }
 
 pub async fn display_names(
@@ -168,17 +225,15 @@ async fn circle(session: &Session, username: &str, followers: bool) -> Option<u6
     Some(circle.profiles.len() as u64)
 }
 
-async fn fetch(session: &Session, username: &str, playlists: u32) -> Option<Profile> {
-    let body = session
-        .spclient()
-        .get_user_profile(&escape::component(username), Some(playlists), Some(0))
-        .await
-        .inspect_err(|error| log::debug!("profiles: cannot resolve {username}: {error}"))
-        .ok()?;
-
-    serde_json::from_slice::<Profile>(&body)
-        .inspect_err(|error| log::debug!("profiles: cannot decode {username}: {error}"))
-        .ok()
+async fn fetch(session: &Session, username: &str, playlists: u32) -> Result<Profile, Error> {
+    let name = escape::component(username);
+    let body = paced(|| {
+        session
+            .spclient()
+            .get_user_profile(&name, Some(playlists), Some(0))
+    })
+    .await?;
+    Ok(serde_json::from_slice(&body)?)
 }
 
 fn listed(found: &Listed) -> Option<Playlist> {
@@ -211,4 +266,30 @@ fn listed(found: &Listed) -> Option<Playlist> {
         modified_at: None,
         read_only: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asks_once_for_everybody_and_not_at_all_after_a_refusal() {
+        let start = Instant::now();
+        let ids = || HashSet::from(["ana".to_owned(), "ion".to_owned()]);
+        let person = Contributor {
+            id: "ana".to_owned(),
+            name: "Ana".to_owned(),
+            avatar: None,
+        };
+        let mut known = Known::default();
+        assert_eq!(known.missing(ids(), start).len(), 2);
+
+        known.people.insert("ana".to_owned(), (start, person));
+        assert_eq!(known.missing(ids(), start), ["ion"]);
+        assert_eq!(known.missing(ids(), start + FRESH).len(), 2);
+
+        known.refused = Some(start);
+        assert!(known.missing(ids(), start).is_empty());
+        assert_eq!(known.missing(ids(), start + BREAK), ["ion"]);
+    }
 }
