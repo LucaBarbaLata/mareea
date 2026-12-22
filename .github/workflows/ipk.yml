@@ -21,6 +21,34 @@ env:
   TARGET: armv7-unknown-linux-gnueabi
 
 jobs:
+  # a release waits for this too: nothing goes out that fails it
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install ALSA to build against
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libasound2-dev
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check the style
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --workspace
+
+      - name: Check the UI and the scripts for the TV
+        run: |
+          crates/sonorad/tools/check_ui.sh
+          find crates/sonorad -name '*.sh' -not -path '*/target/*' -print0 | xargs -0 -n1 sh -n
+
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -66,7 +94,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [check, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -45,6 +45,15 @@ cargo-zigbuild clippy -p sonorad -p soloist -p spotify --all-targets --target ar
 crates/sonorad/deploy.sh <tv address> [all|ui]
 ```
 
+On the computer itself, what GitHub also runs on every push (a release waits for it; it needs ALSA's development package):
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+crates/sonorad/tools/check_ui.sh      # whether Chromium 79 can read the UI; needs node
+```
+
 Plain `cargo clippy --target` finds no C compiler for the TV and leaves a broken CMake cache behind: use the line above.
 The README says what the build needs outside git.
 

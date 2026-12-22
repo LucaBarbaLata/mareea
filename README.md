@@ -191,7 +191,7 @@ The other crates are [Sonora](https://github.com/sonorahq/sonora)'s, the native 
 
 ### Releasing
 
-Push a tag, and GitHub builds that version, publishes it with its IPK and notes from the commits since the last one, and offers it in
+Push a tag, and GitHub lints, tests and builds that version, publishes it with its IPK and notes from the commits since the last one, and offers it in
 Homebrew Channel (the `repo` branch):
 
 ```sh
