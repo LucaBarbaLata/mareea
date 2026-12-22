@@ -78,7 +78,7 @@
   function loadLibrary() { Object.keys(shelves).forEach(function (id) { loadShelf(id); }); }
 
   var SORTS = { recent: 'Recent', name: 'A\u2013Z', creator: 'Creator' };
-  var words = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+  var alphabet = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 
   // An artist has no creator: by name then.
   function sortOn() { return set.library_sort === 'creator' && shelfOn === 'artists-grid' ? 'name' : set.library_sort; }
@@ -87,8 +87,8 @@
   function inOrder(items) {
     var far = items.length + 1e6, order = {
       recent: function (x, y) { return (x.recent === undefined ? far : x.recent) - (y.recent === undefined ? far : y.recent); },
-      name: function (x, y) { return words.compare(x.name, y.name); },
-      creator: function (x, y) { return words.compare(x.by || '', y.by || '') || words.compare(x.name, y.name); }
+      name: function (x, y) { return alphabet.compare(x.name, y.name); },
+      creator: function (x, y) { return alphabet.compare(x.by || '', y.by || '') || alphabet.compare(x.name, y.name); }
     };
     return items.map(function (item, i) { return { item: item, i: i }; }).sort(function (a, b) {
       var x = a.item, y = b.item;
