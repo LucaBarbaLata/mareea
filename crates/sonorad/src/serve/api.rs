@@ -27,9 +27,9 @@ use super::pages::{
 };
 use super::sleep::Sleep;
 use super::system::{
-    cache_clear, lossless_cancel, lossless_install, lossless_key, lossless_pair, lossless_qr,
-    lossless_remove, lossless_status, perf_report, perf_run, read_about, settings, settings_set,
-    ui_seen, update, ws,
+    about_qr, cache_clear, lossless_cancel, lossless_install, lossless_key, lossless_pair,
+    lossless_qr, lossless_remove, lossless_status, perf_report, perf_run, read_about, settings,
+    settings_set, ui_seen, update, ws,
 };
 use super::{App, Inner, Repeat, Status, locked, slider_volume, ui_folder};
 
@@ -101,6 +101,7 @@ pub(super) fn routes(app: Arc<App>, token: crate::guard::Token) -> Router {
         .route("/api/lossless/cancel", post(lossless_cancel))
         .route("/api/lossless/remove", post(lossless_remove))
         .route("/api/lossless/qr", get(lossless_qr))
+        .route("/api/about/qr", get(about_qr))
         .route("/ws", get(ws))
         .fallback_service(ServeDir::new(ui_folder()))
         .layer(crate::guard::cors())

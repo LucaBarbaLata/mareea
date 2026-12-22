@@ -682,6 +682,9 @@ body.lite .ly.far { filter: none; opacity: .4; }
 .set-row.fact.words { display: block; padding: 22px 30px; }
 .set-row.fact.words .set-text { display: block; padding: 0; }
 .set-row.fact.words i { margin: 0; line-height: 1.45; }
+/* a code to scan from the couch */
+.set-row.fact.code { padding: 22px 30px; }
+.set-qr { flex: none; width: 300px; height: 300px; border-radius: 18px; background: #fff center / cover no-repeat; }
 .switch { position: relative; width: 76px; height: 44px; border-radius: 22px; background: rgba(255, 255, 255, .2); transition: background .2s var(--ease); }
 .switch::after {
   content: ''; position: absolute; top: 4px; left: 4px; width: 36px; height: 36px; border-radius: 50%; background: #fff;

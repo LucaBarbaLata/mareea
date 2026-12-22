@@ -143,12 +143,22 @@ fn as_it_is(error: anyhow::Error) -> anyhow::Error {
 
 /// The page to paste the API key on, as a QR code for a phone on the same network.
 pub(super) async fn lossless_qr(State(app): AppState) -> Response {
+    page_qr(&app, "/key.html")
+}
+
+/// The whole app, as a QR code for a phone on the same network.
+pub(super) async fn about_qr(State(app): AppState) -> Response {
+    page_qr(&app, "/")
+}
+
+/// A page of sonorad's for another device, its token with it so nobody types one.
+fn page_qr(app: &App, page: &str) -> Response {
     let token = app
         .token
         .as_ref()
         .map(|token| format!("?token={token}"))
         .unwrap_or_default();
-    let code = about::address().and_then(|address| qr_svg(&format!("{address}/key.html{token}")));
+    let code = about::address().and_then(|address| qr_svg(&format!("{address}{page}{token}")));
     match code {
         Some(code) => ([(header::CONTENT_TYPE, "image/svg+xml")], code).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),

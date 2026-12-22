@@ -40,6 +40,7 @@
       { label: 'Mareea', fact: a.version + (newer ? '' : newer === null ? ', the newest' : '') },
       newer ? { label: 'Mareea ' + newer.version + ' is out', note: 'Homebrew Channel installs it, ' + newer.size_mb + ' MB. Mareea closes meanwhile', run: offerUpdate, text: 'Update' } : null,
       { key: 'updates', label: 'Look for updates', note: 'Asks GitHub for the newest version at every start' },
+      a.address ? { label: 'Mareea on your phone', qr: 'about/qr', note: 'Scan the code with a phone on the same Wi-Fi as the TV' } : null,
       { label: 'Build', fact: a.commit ? a.commit + ', ' + a.date : 'Unknown' },
       { label: 'Built on', fact: 'Sonora ' + a.sonora },
       a.soloist ? { label: 'Spotify Soloist', fact: a.soloist } : null,
@@ -48,8 +49,8 @@
       { label: 'Running for', fact: span(a.uptime_s) },
       { label: 'Memory', fact: a.memory_mb + ' MB' + (a.soloist ? ' and Soloist ' + a.soloist_mb + ' MB' : '') + (a.memory_free_mb ? ', ' + gigabytes(a.memory_free_mb) + ' free on the TV' : '') },
       a.disk_free_mb ? { label: 'Storage', fact: gigabytes(a.disk_free_mb) + ' free' } : null,
-      a.address ? { label: 'On a laptop or phone', fact: a.address.replace('http://', '') } : null,
-      a.address && a.token ? { label: 'The first time, add', fact: '/?token=' + a.token } : null,
+      a.address ? { label: 'On a laptop', fact: a.address.replace('http://', '') } : null,
+      a.address && a.token ? { label: 'The first time there, add', fact: '/?token=' + a.token } : null,
       { words: 'Made for this TV on top of Sonora (GPL-3.0-or-later) and librespot (MIT). Icons by Hugeicons (MIT) and Lucide (ISC), set in Inter (OFL). Not made by or with Spotify or LG.' }
     ]; } }
   ];
@@ -95,6 +96,11 @@
 
   function setRow(row) {
     if (row.words) return h('button', { class: 'set-row fact words focusable' }, [h('span', { class: 'set-text' }, [h('i', { text: row.words })])]);
+    if (row.qr) {
+      return h('button', { class: 'set-row fact code focusable' }, [
+        h('span', { class: 'set-text' }, [h('b', { text: row.label }), h('i', { text: row.note })]),
+        h('span', { class: 'set-qr', style: 'background-image:' + cssUrl(endpoint(row.qr)) })]);
+    }
     var value = h('span', { class: 'set-value' });
     var el = h('button', { class: 'set-row focusable' + (row.fact !== undefined ? ' fact' : '') }, [
       h('span', { class: 'set-text' }, [h('b', { text: row.label }), row.note ? h('i', { text: row.note }) : null]), value]);
