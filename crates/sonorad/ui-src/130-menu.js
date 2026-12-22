@@ -371,8 +371,10 @@
 
   // An album or an artist page, from wherever the menu was opened (the player closes first).
   function goTo(item) {
+    var from = menu.from;
     closeMenu(true);
     if (player.open) closePlayer();
+    else if (from && usable(from)) from.focus({ preventScroll: true });   // where Back comes back to
     openItem(item);
   }
 
