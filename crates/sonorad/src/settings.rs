@@ -123,3 +123,54 @@ fn path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
     PathBuf::from(home).join(FILE)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_only_what_is_named() {
+        let was = Settings::default();
+        let now = was
+            .with(&serde_json::json!({"autoplay": false, "night": "always"}))
+            .unwrap();
+        assert!(!now.autoplay);
+        assert_eq!(now.night, Night::Always);
+        assert_eq!(
+            now,
+            Settings {
+                autoplay: false,
+                night: Night::Always,
+                ..was
+            }
+        );
+    }
+
+    #[test]
+    fn refuses_what_is_no_setting() {
+        let was = Settings::default();
+        assert!(was.with(&serde_json::json!({"nonsense": 1})).is_err());
+        assert!(was.with(&serde_json::json!({"autoplay": "maybe"})).is_err());
+        assert!(was.with(&serde_json::json!([1])).is_err());
+    }
+
+    #[test]
+    fn keeps_values_within_bounds() {
+        let now = Settings::default()
+            .with(&serde_json::json!({"slider_max": 900, "night_light": 0, "lyrics_shift": -5000}))
+            .unwrap();
+        assert_eq!(
+            (now.slider_max, now.night_light, now.lyrics_shift),
+            (100, 3, -1000)
+        );
+    }
+
+    /// A file an older or a newer Mareea wrote still counts for what this one knows.
+    #[test]
+    fn reads_another_versions_file() {
+        let read: Settings =
+            serde_json::from_str(r#"{"autoplay": false, "from_the_future": 3}"#).unwrap();
+        assert!(!read.autoplay);
+        assert_eq!(read.slider_max, Settings::default().slider_max);
+    }
+}

@@ -61,7 +61,12 @@ pub async fn look() -> Result<Option<Newer>> {
         .text()
         .await
         .context("cannot read the list of releases")?;
-    let list: List = serde_json::from_str(&body).context("cannot read the list of releases")?;
+    pick(&body, env!("CARGO_PKG_VERSION"))
+}
+
+/// The release `list` offers, when it is newer than `own`.
+fn pick(list: &str, own: &str) -> Result<Option<Newer>> {
+    let list: List = serde_json::from_str(list).context("cannot read the list of releases")?;
     let Manifest {
         version,
         ipk_url,
@@ -73,7 +78,7 @@ pub async fn look() -> Result<Option<Newer>> {
         .find(|package| package.id == APP)
         .context("the list of releases has no Mareea")?
         .manifest;
-    let own = numbers(env!("CARGO_PKG_VERSION")).context("cannot read this version")?;
+    let own = numbers(own).context("cannot read this version")?;
     if numbers(&version).context("cannot read the newest version")? <= own {
         return Ok(None);
     }
@@ -98,4 +103,48 @@ fn numbers(version: &str) -> Option<[u32; 3]> {
         .map(|part| part.parse().ok())
         .collect::<Option<_>>()?;
     parts.try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(version: &str, url: &str, sha256: &str) -> String {
+        serde_json::json!({"packages": [
+            {"id": "some.other.app", "manifest": {"version": "9.9.9", "ipkUrl": "x", "ipkHash": {"sha256": "x"}, "ipkSize": 1}},
+            {"id": APP, "manifest": {"version": version, "ipkUrl": url, "ipkHash": {"sha256": sha256}, "ipkSize": 11_534_337}},
+        ]})
+        .to_string()
+    }
+
+    fn offered(version: &str) -> String {
+        list(
+            version,
+            &format!("{RELEASES}v{version}/a.ipk"),
+            &"a1".repeat(32),
+        )
+    }
+
+    #[test]
+    fn offers_only_what_is_newer() {
+        let newer = pick(&offered("1.10.0"), "1.9.9").unwrap().unwrap();
+        assert_eq!((newer.version.as_str(), newer.size_mb), ("1.10.0", 12));
+        assert_eq!(pick(&offered("1.4.1"), "1.4.1").unwrap(), None);
+        assert_eq!(pick(&offered("1.4.1"), "1.5.0").unwrap(), None);
+    }
+
+    #[test]
+    fn takes_a_release_from_nowhere_else() {
+        let hash = "a1".repeat(32);
+        assert!(pick(&list("2.0.0", "https://example.com/a.ipk", &hash), "1.0.0").is_err());
+        assert!(
+            pick(
+                &list("2.0.0", &format!("{RELEASES}a.ipk"), "short"),
+                "1.0.0"
+            )
+            .is_err()
+        );
+        assert!(pick(&list("2.0", &format!("{RELEASES}a.ipk"), &hash), "1.0.0").is_err());
+        assert!(pick(r#"{"packages": []}"#, "1.0.0").is_err());
+    }
 }

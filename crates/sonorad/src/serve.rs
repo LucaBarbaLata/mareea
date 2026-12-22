@@ -1067,6 +1067,101 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl App {
+    /// With nothing queued and nothing read yet. `soloist`: whether Spotify's Soloist plays here.
+    fn new(
+        me: MeDto,
+        api: Arc<dyn MusicApi>,
+        player: Box<dyn Player>,
+        tv_volume: Option<TvVolume>,
+        token: Option<String>,
+        settings: Settings,
+        soloist: bool,
+    ) -> Self {
+        Self {
+            me,
+            link: api.connect(),
+            api,
+            player,
+            inner: Mutex::new(Inner {
+                queue: Vec::new(),
+                original: Vec::new(),
+                index: 0,
+                queued: 0,
+                radio: 0,
+                extra: HashSet::new(),
+                handed: false,
+                theirs: HashSet::new(),
+                shuffle: false,
+                repeat: Repeat::Off,
+                context: None,
+                foreign: None,
+                loaded: Instant::now(),
+                claimed: false,
+                listed_volume: tv_volume.is_some().then_some(LISTED_VOLUME),
+                sleep: None,
+                jam: JamSeen::default(),
+                failures: Failures::default(),
+                unloaded: false,
+                loads: 0,
+                status: Status {
+                    state: "idle",
+                    // the TV says its own in a moment; until then nothing may be counted from a full one
+                    volume: if tv_volume.is_some() { 0.0 } else { 1.0 },
+                    volume_step: if tv_volume.is_some() { 0.01 } else { 0.1 },
+                    repeat: Repeat::Off.as_str(),
+                    ..Status::default()
+                },
+                remote: None,
+                local_at: None,
+            }),
+            saved: Mutex::new(HashSet::new()),
+            lyric_sources: lyric_sources(),
+            lyrics_cache: Mutex::new(HashMap::new()),
+            lists: Mutex::new(HashMap::new()),
+            stashed_lists: Mutex::new(HashMap::new()),
+            stashed_home: Mutex::new(None),
+            stashing: Mutex::new(()),
+            library: Mutex::new(None),
+            albums: Mutex::new(None),
+            artists: Mutex::new(None),
+            mosaics: AtomicBool::new(false),
+            home: Mutex::new(None),
+            genres: Mutex::new(None),
+            genre_pages: Mutex::new(HashMap::new()),
+            home_reading: tokio::sync::Mutex::new(()),
+            genres_reading: tokio::sync::Mutex::new(()),
+            ui_turn: AtomicU64::new(0),
+            ui_away: AtomicBool::new(true),
+            ui_covered: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
+            start_turn: AtomicU64::new(0),
+            radios: Mutex::new(HashMap::new()),
+            songs: Mutex::new(HashMap::new()),
+            edited: Mutex::new(None),
+            editing: Notify::new(),
+            listed: Mutex::new(None),
+            handing: Notify::new(),
+            sent_start: Mutex::new(None),
+            started_at: Mutex::new(None),
+            moved: Notify::new(),
+            tv_volume,
+            device_name: device_name(),
+            lossless: Arc::default(),
+            roster_devices: Mutex::new(Vec::new()),
+            sent: Mutex::new(None),
+            tx: broadcast::channel(64).0,
+            settings: Mutex::new(settings),
+            token,
+            born: Instant::now(),
+            seq: AtomicU64::new(
+                SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_millis() as u64),
+            ),
+            soloist,
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         locked(&self.inner)
     }
@@ -3819,94 +3914,19 @@ pub async fn run(
         false => 1.0,
     };
     let (player, mut events) = session.playback.start(playback_config(gain));
-    let (tx, _) = broadcast::channel(64);
     let token = crate::guard::Token::load();
-    let app = Arc::new(App {
-        me: MeDto {
+    let app = Arc::new(App::new(
+        MeDto {
             id: session.profile.id.clone(),
             name: session.profile.display_name.clone(),
         },
-        api: session.api.clone(),
+        session.api.clone(),
         player,
-        inner: Mutex::new(Inner {
-            queue: Vec::new(),
-            original: Vec::new(),
-            index: 0,
-            queued: 0,
-            radio: 0,
-            extra: HashSet::new(),
-            handed: false,
-            theirs: HashSet::new(),
-            shuffle: false,
-            repeat: Repeat::Off,
-            context: None,
-            foreign: None,
-            loaded: Instant::now(),
-            claimed: false,
-            listed_volume: tv_volume.is_some().then_some(LISTED_VOLUME),
-            sleep: None,
-            jam: JamSeen::default(),
-            failures: Failures::default(),
-            unloaded: false,
-            loads: 0,
-            status: Status {
-                state: "idle",
-                // the TV says its own in a moment; until then nothing may be counted from a full one
-                volume: if tv_volume.is_some() { 0.0 } else { 1.0 },
-                volume_step: if tv_volume.is_some() { 0.01 } else { 0.1 },
-                repeat: Repeat::Off.as_str(),
-                ..Status::default()
-            },
-            remote: None,
-            local_at: None,
-        }),
-        saved: Mutex::new(HashSet::new()),
-        lyric_sources: lyric_sources(),
-        lyrics_cache: Mutex::new(HashMap::new()),
-        lists: Mutex::new(HashMap::new()),
-        stashed_lists: Mutex::new(HashMap::new()),
-        stashed_home: Mutex::new(None),
-        stashing: Mutex::new(()),
-        library: Mutex::new(None),
-        albums: Mutex::new(None),
-        artists: Mutex::new(None),
-        mosaics: AtomicBool::new(false),
-        home: Mutex::new(None),
-        genres: Mutex::new(None),
-        genre_pages: Mutex::new(HashMap::new()),
-        home_reading: tokio::sync::Mutex::new(()),
-        genres_reading: tokio::sync::Mutex::new(()),
-        ui_turn: AtomicU64::new(0),
-        ui_away: AtomicBool::new(true),
-        ui_covered: AtomicBool::new(false),
-        quitting: AtomicBool::new(false),
-        start_turn: AtomicU64::new(0),
-        radios: Mutex::new(HashMap::new()),
-        songs: Mutex::new(HashMap::new()),
-        edited: Mutex::new(None),
-        editing: Notify::new(),
-        listed: Mutex::new(None),
-        handing: Notify::new(),
-        sent_start: Mutex::new(None),
-        started_at: Mutex::new(None),
-        moved: Notify::new(),
-        link: session.api.connect(),
         tv_volume,
-        device_name: device_name(),
-        lossless: Arc::default(),
-        roster_devices: Mutex::new(Vec::new()),
-        sent: Mutex::new(None),
-        tx,
-        settings: Mutex::new(Settings::load()),
-        token: token.asked(),
-        born: Instant::now(),
-        seq: AtomicU64::new(
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |since| since.as_millis() as u64),
-        ),
-        soloist: soloist::ready(),
-    });
+        token.asked(),
+        Settings::load(),
+        soloist::ready(),
+    ));
     if let Some(found) = stashed.join().ok().flatten() {
         app.unstash(found);
     }
@@ -4118,7 +4138,25 @@ pub async fn run(
         liked.stash_now("after the read-ahead").await;
     });
 
-    let router = Router::new()
+    let router = routes(app, token);
+    let bind = bind_address();
+    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    println!("sonorad: listening on http://{bind}");
+    log::info!(
+        "serve: answering {} ms after the start, Spotify's sign-in included",
+        since_start()
+    );
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The API and the UI's files, for those `guard` lets in.
+fn routes(app: Arc<App>, token: crate::guard::Token) -> Router {
+    Router::new()
         .route("/api/me", get(me))
         .route("/api/home", get(home))
         .route("/api/playlists", get(playlists))
@@ -4181,21 +4219,7 @@ pub async fn run(
             token,
             crate::guard::guard,
         ))
-        .with_state(app);
-
-    let bind = bind_address();
-    let listener = tokio::net::TcpListener::bind(&bind).await?;
-    println!("sonorad: listening on http://{bind}");
-    log::info!(
-        "serve: answering {} ms after the start, Spotify's sign-in included",
-        since_start()
-    );
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await?;
-    Ok(())
+        .with_state(app)
 }
 
 /// The name this TV goes by in Spotify's apps.
@@ -5265,3 +5289,6 @@ async fn client(mut socket: WebSocket, app: Arc<App>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

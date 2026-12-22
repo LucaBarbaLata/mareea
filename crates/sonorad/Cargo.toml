@@ -28,5 +28,8 @@ spotify.workspace = true
 tokio.workspace = true
 tower-http = { version = "0.6", default-features = false, features = ["cors", "fs"] }
 
+[dev-dependencies]
+async-trait.workspace = true
+
 [lints]
 workspace = true

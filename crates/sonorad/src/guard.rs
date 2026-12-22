@@ -23,6 +23,11 @@ const COOKIE: &str = "sonorad";
 pub struct Token(Option<Arc<str>>);
 
 impl Token {
+    #[cfg(test)]
+    pub fn of(token: &str) -> Self {
+        Self(Some(token.into()))
+    }
+
     /// What another device has to bring, or none when the check is off.
     pub fn asked(&self) -> Option<String> {
         self.0.as_deref().map(str::to_owned)
@@ -167,4 +172,53 @@ pub fn cors() -> CorsLayer {
         }))
         .allow_methods([Method::GET, Method::POST])
         .allow_headers([header::CONTENT_TYPE])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECRET: Option<&str> = Some("run");
+
+    fn come(local: bool, path: &str, query: &str, cookie: &str) -> Entry {
+        entry(
+            "token",
+            SECRET,
+            local,
+            path,
+            query,
+            [cookie].into_iter().filter(|cookie| !cookie.is_empty()),
+        )
+    }
+
+    #[test]
+    fn the_tv_needs_the_runs_secret() {
+        assert_eq!(come(true, "/api/state", "", ""), Entry::Refused);
+        assert_eq!(come(true, "/ws", "", ""), Entry::Refused);
+        assert_eq!(come(true, "/api/play", "key=wrong", ""), Entry::Refused);
+        assert_eq!(come(true, "/api/play", "id=1&key=run", ""), Entry::Open);
+        assert_eq!(come(true, "/ws", "key=run", ""), Entry::Open);
+        assert_eq!(come(true, "/hi/home.svg", "", ""), Entry::Open);
+    }
+
+    #[test]
+    fn the_network_needs_the_token() {
+        assert_eq!(come(false, "/", "", ""), Entry::Refused);
+        assert_eq!(come(false, "/api/state", "key=run", ""), Entry::Refused);
+        assert_eq!(come(false, "/", "token=token", ""), Entry::WithCookie);
+        assert_eq!(
+            come(false, "/api/state", "", "a=b; sonorad=token"),
+            Entry::Open
+        );
+        assert_eq!(come(false, "/", "", "sonorad=other"), Entry::Refused);
+    }
+
+    /// Started by hand there is no secret, and an empty one must not open the door.
+    #[test]
+    fn no_secret_opens_nothing() {
+        let come = |query| entry("token", None, true, "/api/state", query, [].into_iter());
+        assert_eq!(come("key="), Entry::Refused);
+        assert_eq!(come("key"), Entry::Refused);
+        assert_eq!(come("token=token"), Entry::WithCookie);
+    }
 }
