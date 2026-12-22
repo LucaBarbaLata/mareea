@@ -215,7 +215,7 @@
   function playFrom(item, index, shuffle, from, track) {
     post('play?kind=' + encodeURIComponent(item.kind) + '&id=' + encodeURIComponent(item.id || '') + '&index=' + index +
       (track ? '&track=' + encodeURIComponent(track.id) : '') + '&shuffle=' + !!shuffle)
-      .then(function (s) { if (from && s) openPlayer(from); });
+      .then(function (s) { if (s) playedLast(item); if (from && s) openPlayer(from); });
   }
 
   $('d-play').addEventListener('click', function () { if (detail.item) playFrom(detail.item, 0, false); });
@@ -281,7 +281,7 @@
   function playItem(item) {
     if (item.kind === 'genre') { openGenre(item); return; }
     toast('Starting ' + item.name);
-    post('play?kind=' + encodeURIComponent(item.kind) + '&id=' + encodeURIComponent(item.id || ''));
+    post('play?kind=' + encodeURIComponent(item.kind) + '&id=' + encodeURIComponent(item.id || '')).then(function (s) { if (s) playedLast(item); });
   }
 
   // A row's covers all load once it is a screen away (1100 px), so moving along it never shows a gap

@@ -1,8 +1,30 @@
   // ---------- hero ----------
+  // What was played last from here, a list and not a song: the top of Home offers it while nothing
+  // plays, over the restarts too. Until there is one it is the first thing on Home (`featured`).
+  var LAST_KEY = 'mareea.last';
+  var lastPlayed = null;
+  try { lastPlayed = JSON.parse(localStorage.getItem(LAST_KEY)); } catch (e) { /* none, or private mode */ }
+  function playedLast(item) {
+    if (!/^(playlist|album|artist|liked|radio)$/.test(item.kind)) return;
+    lastPlayed = { kind: item.kind, id: item.id, name: item.name, subtitle: item.by !== undefined ? item.by : item.subtitle, cover: item.cover || (item.covers && item.covers[0]) || null };
+    try { localStorage.setItem(LAST_KEY, JSON.stringify(lastPlayed)); } catch (e) { /* private mode */ }
+  }
+  // It may have a new name or cover since.
+  function lastAmong(items) {
+    if (!lastPlayed) return;
+    items.forEach(function (item) { if (item.kind === lastPlayed.kind && item.id === lastPlayed.id) playedLast(item); });
+    if (!playing()) renderHero();
+  }
+  function offered() { return lastPlayed ? { item: lastPlayed, section: 'Played last' } : featured; }
+  function heroWords(item) {
+    if (item.kind === 'playlist') return item.subtitle ? 'By ' + item.subtitle : '';
+    return item.kind === 'album' || item.kind === 'liked' ? '' : item.kind === 'artist' ? 'Artist' : item.subtitle || '';
+  }
+
   function renderHero(changed) {
     var hero = $('hero');
     var art;
-    var cls = 'hero';
+    var cls = 'hero', liked = false;
     if (playing()) {
       var t = status.track;
       cls += ' playing' + (running() ? '' : ' paused');
@@ -16,24 +38,30 @@
       setIcon($('hero-play-icon'), running() ? 'pause-solid' : 'play-solid');
       setText($('hero-dur'), clock(status.duration_ms));
       art = t.cover;
-    } else if (featured) {
+    } else if (offered()) {
+      var it = offered().item;
       cls += ' featured';
-      var by = featured.item.subtitle || '';
-      setText($('hero-kicker'), featured.section);
-      setText($('hero-title'), featured.item.name);
-      setText($('hero-artist'), featured.item.kind === 'album' ? by : '');
-      setText($('hero-album'), featured.item.kind === 'album' || !by ? '' : 'By ' + by);
+      setText($('hero-kicker'), offered().section);
+      setText($('hero-title'), it.name);
+      setText($('hero-artist'), it.kind === 'album' ? it.subtitle || '' : '');
+      setText($('hero-album'), heroWords(it));
       setText($('hero-play-label'), 'Play');
       setIcon($('hero-play-icon'), 'play-solid');
-      art = featured.item.cover;
+      art = it.cover;
+      liked = it.kind === 'liked';
     } else {
       return;
     }
     hero.className = cls;
     if (changed) replay(hero, 'swap');
+    if ($('hero-art').classList.contains('liked-art') !== liked) {
+      $('hero-art').classList.toggle('liked-art', liked);
+      $('hero-art').innerHTML = '';
+      if (liked) $('hero-art').appendChild(icon('heart-solid'));
+    }
     if (hero.__art !== art) {
       hero.__art = art;
-      $('hero-art').style.backgroundImage = cssUrl(sized(art, 'large'));
+      $('hero-art').style.backgroundImage = art ? cssUrl(sized(art, 'large')) : '';   // the Liked Songs' is in the styles
       $('hero-glow').style.backgroundImage = cssUrl(sized(art, 'medium'));
     }
     // the ambient follows the focus; here it only moves when what plays (or is featured) changed
@@ -42,13 +70,13 @@
 
   $('hero-play').addEventListener('click', function () {
     if (playing()) post('toggle');
-    else if (featured) playItem(featured.item);
+    else if (offered()) playItem(offered().item);
   });
   $('hero-prev').addEventListener('click', function () { post('prev'); });
   $('hero-next').addEventListener('click', function () { post('next'); });
   $('hero-cover').addEventListener('click', function () {
     if (playing()) openPlayer($('hero-art'));
-    else if (featured) openItem(featured.item);
+    else if (offered()) openItem(offered().item);
   });
   $('hero-open').addEventListener('click', function () { openPlayer($('hero-art')); });
 

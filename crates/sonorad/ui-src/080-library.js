@@ -60,6 +60,7 @@
       shelf.loaded = true;
       shelf.list = shelf.items(list);
       drawShelf(grid, shelf);
+      lastAmong(shelf.list);
       if (shelf.stale) { shelf.stale = false; loadShelf(id, true); }
       drawSave();
     }, function (e) {

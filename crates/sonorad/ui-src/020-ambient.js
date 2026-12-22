@@ -14,7 +14,7 @@
     else if (view === 'detail' && detail.item && detail.item.cover) cover = detail.item.cover;
     else if (view === 'genre' && genre.item && genre.item.cover) cover = genre.item.cover;
     else if (playing()) cover = status.track.cover;
-    else if (featured) cover = featured.item.cover;
+    else if (offered()) cover = offered().item.cover || (featured && featured.item.cover);
     if (cover) ambient(cover, moved);
   }
 
