@@ -553,6 +553,79 @@ async fn renames_the_listeners_playlists_and_takes_out_only_those_of_others() {
 }
 
 #[tokio::test]
+async fn moves_a_song_within_a_playlist_and_refuses_when_it_is_not_what_was_shown() {
+    let (app, _) = app();
+    let address = served(app.clone()).await;
+    let listed = async || -> Vec<String> {
+        let songs = app.api.playlist_tracks("gym").await.unwrap();
+        songs.into_iter().filter_map(|song| song.id).collect()
+    };
+    let before = listed().await;
+    let shown = app.list("playlist", "gym").await.unwrap();
+    assert_eq!(shown.len(), before.len());
+    let ask_move = |id: &str, from: usize, to: usize| {
+        format!("playlist/move?playlist=gym&id={id}&from={from}&to={to}")
+    };
+
+    let (status, _) = ask(&address, true, &ask_move(&before[2], 2, 5)).await;
+    assert_eq!(status, 200);
+    let mut wanted = before.clone();
+    let song = wanted.remove(2);
+    wanted.insert(5, song);
+    assert_eq!(listed().await, wanted);
+    let kept = app.list("playlist", "gym").await.unwrap();
+    assert_eq!(
+        kept[5].id.as_ref(),
+        Some(&before[2]),
+        "the page's next answer"
+    );
+
+    // back up, to the very top
+    let (status, _) = ask(&address, true, &ask_move(&before[2], 5, 0)).await;
+    assert_eq!((status, &listed().await[0]), (200, &before[2]));
+
+    // another song is there by now, or the place does not exist
+    let order = listed().await;
+    for wrong in [
+        ask_move(&before[9], 0, 3),
+        ask_move(&order[0], 0, order.len()),
+    ] {
+        let (status, why) = ask(&address, true, &wrong).await;
+        assert_eq!(status, 500);
+        assert!(why.starts_with("This playlist has changed"), "{why}");
+    }
+    // changed on the phone since the page was drawn
+    app.api
+        .remove_track_from_playlist("gym", &order[7])
+        .await
+        .unwrap();
+    let (status, _) = ask(&address, true, &ask_move(&order[0], 0, 3)).await;
+    assert_eq!(status, 500);
+    assert_eq!(listed().await[0], order[0], "nothing moved");
+}
+
+#[test]
+fn a_moved_song_goes_past_the_ones_that_do_not_play() {
+    let song = |id: &str| Track {
+        id: Some(id.trim_end_matches('-').to_owned()),
+        playable: !id.ends_with('-'),
+        ..Track::default()
+    };
+    let moved = |from, to| {
+        let mut songs: Vec<Track> = ["a", "b-", "c", "d", "e-", "f"].map(song).to_vec();
+        let done = super::pages::move_listed(&mut songs, from, to);
+        let ids: Vec<String> = songs.into_iter().filter_map(|song| song.id).collect();
+        done.then(|| ids.concat())
+    };
+    // listed are a, c, d, f
+    assert_eq!(moved(0, 1).as_deref(), Some("bcadef"));
+    assert_eq!(moved(3, 0).as_deref(), Some("fabcde"));
+    assert_eq!(moved(1, 3).as_deref(), Some("abdefc"));
+    assert_eq!(moved(2, 2).as_deref(), Some("abcdef"));
+    assert_eq!(moved(0, 4), None);
+}
+
+#[tokio::test]
 async fn pins_what_spotify_lets_it_and_says_where_everything_stands() {
     let (app, _) = app();
     let address = served(app.clone()).await;

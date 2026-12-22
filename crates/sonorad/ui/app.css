@@ -537,6 +537,13 @@ body.lite .ly.far { filter: none; opacity: .4; }
 .p-queue .trk .al { display: none; }
 .tracklist { padding: 10px var(--gutter) 0 0; }
 .q-list.tracklist { padding: 4px 8px 40px 4px; overflow-x: hidden; }
+/* a song on its way to another place in its playlist (067-move.js), and the rows that make room for it */
+.carrying .trk { transition: transform .18s var(--ease); }
+body.tv .carrying .trk { transition: transform .18s var(--ease); }
+.tracklist:not(.windowed) .trk.carried { position: relative; }
+.trk.carried { z-index: 2; background: rgb(72, 72, 78) !important; box-shadow: 0 18px 40px rgba(0, 0, 0, .5), inset 0 0 0 3px var(--ink) !important; }
+.trk.carried .n { color: var(--ink); }
+
 /* a long list: only the rows around the focus are in the page, each at its own place (see windowed()) */
 .tracklist.windowed { position: relative; padding: 0; }
 /* an explicit width: Chromium 79 shrinks an absolutely placed <button> to its content between left and right */

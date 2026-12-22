@@ -7,6 +7,7 @@
     opts = opts || {};
     if (item.kind === 'track') { playItem(item); return; }
     if (item.kind === 'genre') { openGenre(item); return; }
+    carryStop();
     // from one page to another (an artist's album): Back draws the first one again
     if (view === 'detail' && detail.item && !opts.back) {
       stack.push({ view: 'detail', item: detail.item, find: detail.find, scroll: $('main').scrollTop, focusKey: focusKey(document.activeElement) });

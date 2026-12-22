@@ -267,6 +267,7 @@
       { key: 'queue', icon: 'queue-add', label: 'Add to queue', run: function () { queueSong(t, false); } },
       { key: 'like', icon: liked ? 'heart-solid' : 'heart', label: liked ? 'Remove from Liked Songs' : 'Add to Liked Songs', run: function () { closeMenu(); likeSong(t.id, !liked); } },
       { key: 'playlist', icon: 'playlist-add', label: 'Add to playlist', more: true, run: menuPlaylists },
+      menu.list && detail.find === null && detail.tracks.length > 1 ? { key: 'move', icon: 'move', label: 'Move in this playlist', run: function () { carrySong(menu.from); } } : null,
       menu.list ? { key: 'remove', icon: 'playlist-remove', label: 'Remove from this playlist', run: function () { removeFromPlaylist(t, menu.list); } } : null,
       { key: 'radio', icon: 'radio', label: 'Go to song radio', run: function () { songRadio(t); } }
     ].filter(Boolean);

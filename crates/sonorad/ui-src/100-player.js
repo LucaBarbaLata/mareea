@@ -55,6 +55,7 @@
 
   function openPlayer(fromEl) {
     if (!playing() || player.open) return;
+    carryStop();
     var t0 = Date.now();
     // filled while still closed, so it does not replay its swap animations (each forced a layout)
     renderPlayer(true);

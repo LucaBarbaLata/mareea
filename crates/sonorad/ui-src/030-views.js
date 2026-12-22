@@ -5,6 +5,7 @@
 
   function show(name, push) {
     var from = view;
+    carryStop();
     if (push && view !== name) stack.push({ view: view, scroll: $('main').scrollTop, focus: document.activeElement });
     if (!push) stack = [];
     view = name;

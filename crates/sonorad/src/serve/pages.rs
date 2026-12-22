@@ -14,7 +14,7 @@ use super::dto::{
     SectionDto, TrackDto, UserDto, album_dto, dto, playlist, popular_albums,
 };
 use super::library::Saves;
-use super::lists::list_key;
+use super::lists::{list_key, playable};
 use super::words::LyricsDto;
 use super::{Status, locked};
 
@@ -362,6 +362,62 @@ pub(super) async fn playlist_remove(
     app.read_again("playlist", query.playlist, shown);
     app.library_moved(None);
     Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+pub(super) struct PlaylistMoveQuery {
+    pub(super) playlist: String,
+    pub(super) id: String,
+    /// Where it is and where it goes, among the songs the playlist's page lists.
+    pub(super) from: usize,
+    pub(super) to: usize,
+}
+
+/// A song to another place in one of the listener's playlists. Both places count in the list its page
+/// was answered; one that is no longer what Spotify has is refused, as the song would land elsewhere.
+pub(super) async fn playlist_move(
+    State(app): AppState,
+    Query(query): Query<PlaylistMoveQuery>,
+) -> ApiResult<Status> {
+    let shown = app.list("playlist", &query.playlist).await?;
+    let mut songs = app.api.playlist_tracks(&query.playlist).await?;
+    songs.retain(|track| track.id.is_some());
+    let ids = |songs: &[Track]| -> Vec<String> {
+        songs.iter().filter_map(|track| track.id.clone()).collect()
+    };
+    let seen = ids(&songs);
+    let same = ids(&playable(songs.clone())) == ids(&shown);
+    let there = shown.get(query.from).and_then(|track| track.id.as_ref()) == Some(&query.id);
+    if !same || !there || !move_listed(&mut songs, query.from, query.to) {
+        app.read_again("playlist", query.playlist, shown);
+        return Err(told("This playlist has changed meanwhile, so nothing was moved").into());
+    }
+    app.api
+        .reorder_playlist(&query.playlist, &seen, &ids(&songs))
+        .await?;
+    log::info!(
+        "serve: moved {} from {} to {} in the playlist {}",
+        query.id,
+        query.from + 1,
+        query.to + 1,
+        app.playlist_name(&query.playlist)
+    );
+    let kept = app.keep(list_key("playlist", &query.playlist), songs);
+    app.read_again("playlist", query.playlist, kept);
+    app.library_moved(None);
+    Ok(Json(app.status()))
+}
+
+/// Moves a song of `songs` from one place to another, both counted among the playable ones, as a page
+/// lists only those: it goes past the unplayable ones in between. False when there is no such place.
+pub(super) fn move_listed(songs: &mut Vec<Track>, from: usize, to: usize) -> bool {
+    let listed: Vec<usize> = (0..songs.len()).filter(|&at| songs[at].playable).collect();
+    let (Some(&from), Some(&to)) = (listed.get(from), listed.get(to)) else {
+        return false;
+    };
+    let song = songs.remove(from);
+    songs.insert(to, song);
+    true
 }
 
 #[derive(Deserialize)]

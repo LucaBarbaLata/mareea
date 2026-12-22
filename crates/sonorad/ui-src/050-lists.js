@@ -197,6 +197,7 @@
         made.push(el);
       }
       from = a; to = b;
+      if (carry.on) makeRoom();   // rows drawn while a song is carried past them
       afterFrame(function () {
         made.forEach(function (el) { if (el.__thumb && el.isConnected) el.__thumb.style.backgroundImage = cssUrl(sized(el.__track.cover, 'small')); });
       });
@@ -298,6 +299,7 @@
     var item = detail.item;
     getList(path).then(function (data) {
       if (detail.item !== item) return;
+      carryStop();
       var box = $('d-list'), had = document.activeElement, scroll = $('main').scrollTop;
       // the row that has the focus, or gets it back once the menu or the player over the page closes
       var held = [had, menu.open && menu.from, undo.on && undo.from, player.open && player.returnFocus].filter(function (el) { return el && box.contains(el); })[0];

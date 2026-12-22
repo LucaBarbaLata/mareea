@@ -149,6 +149,7 @@
 
     if (wizard.open) { wizardKey(e, k); return; }
     if (menu.open) { menuKey(e, k); return; }
+    if (carry.on && carryKey(e, k)) return;
 
     if (player.open && aim.on && aimKey(k, e.repeat)) { e.preventDefault(); wake(); return; }
     if (player.open) {
@@ -221,7 +222,7 @@
 
   // the pointer's button held on one opens its menu too; the click that ends that press is not a pick
   document.addEventListener('mousedown', function (e) {
-    if (e.button !== 0 || menu.open) return;
+    if (e.button !== 0 || menu.open || carry.on) return;
     var el = e.target.closest ? e.target.closest('.trk, .card') : null;
     if (el && (songOf(el) || itemOf(el))) holdStart(el, true);
   }, true);
@@ -241,5 +242,5 @@
   document.addEventListener('mouseover', function (e) {
     var el = e.target.closest ? e.target.closest('.focusable') : null;
     // not the lyrics: they would stop and turn to the line picked just as the pointer reaches for one
-    if (el && el !== document.activeElement && usable(el) && el.tagName !== 'INPUT' && el.id !== 'p-lyrics') el.focus({ preventScroll: true });
+    if (el && !carry.on && el !== document.activeElement && usable(el) && el.tagName !== 'INPUT' && el.id !== 'p-lyrics') el.focus({ preventScroll: true });
   });
