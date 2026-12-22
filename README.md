@@ -1,3 +1,4 @@
+### ⚠️ This app is still in an experimental stage, feel free to try it and report any problems!
 <div align="center">
 
 <img src="./crates/sonorad/ui/logo.svg" alt="" width="72" height="72">
