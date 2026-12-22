@@ -45,6 +45,14 @@
     setTimeout(function () { flyer.classList.remove('flying'); if (done) done(); }, 640);
   }
 
+  // `.moving` while the player opens or closes: its frosted pills are plain meanwhile (app.css).
+  var MOVING = 1300;
+  function moving() {
+    player.el.classList.add('moving');
+    clearTimeout(player.movingTimer);
+    player.movingTimer = setTimeout(function () { player.el.classList.remove('moving'); }, MOVING);
+  }
+
   function openPlayer(fromEl) {
     if (!playing() || player.open) return;
     var t0 = Date.now();
@@ -57,6 +65,7 @@
     if (player.night) wake();
     var el = player.el;
     el.classList.remove('parked', 'active');
+    moving();
     el.classList.toggle('lyrics-off', !player.lyricsOn);
     el.classList.toggle('queue-on', player.queueOn);
     // it was laid out while parked at opacity 0, so the fade starts without a forced layout
@@ -213,6 +222,7 @@
     clearTimeout(player.idleTimer);
     var el = player.el;
     var to = heroVisible && view === 'home' ? $('hero-art') : $('dock-art');
+    moving();
     el.classList.remove('active');
     document.body.classList.remove('player-open', 'player-night', 'player-active');
     fly(to, true);

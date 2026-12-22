@@ -772,6 +772,9 @@ body.tv .card .title { transition: none; }
 body.tv .section h2 { transition: transform .45s var(--spring); }
 /* the page behind the player only fades on the TV: scaling it moved a full-screen layer every frame */
 body.tv.player-open .chrome { transform: none; }
+/* and it goes and comes at once, under the player's own fade: two full-screen fades over each other took the
+   player's opening to ~30 fps; with the glass below left out as well it is ~44 (on the TV, 2026-12-22) */
+body.tv .chrome { transition: none; }
 body.tv .trk, body.tv .dock-open { transition: none; }
 /* genre tiles: no blurred shadows (a rotated cover's shadow and the name's took the Search page's
    first paint to over a second on the TV), and the colour comes at once */
@@ -799,6 +802,9 @@ body.plain-sheets .menu-panel { -webkit-backdrop-filter: none !important; backdr
 .p-tools { box-shadow: 0 18px 44px rgba(0, 0, 0, .38), inset 0 1px 0 rgba(255, 255, 255, .28); }
 .tool { color: rgba(245, 245, 247, .8); }
 .tool.on { background: rgba(255, 255, 255, .2); }
+
+/* while the player opens or closes, what is behind its pills moves: blurring that anew every frame waits until it is still */
+body.tv .player.moving .p-tools, body.tv .player.moving .p-jam { -webkit-backdrop-filter: none; backdrop-filter: none; }
 
 /* Spotify Jam: who is listening, in a frosted pill at the player's bottom left (above the cover in night mode) */
 .p-jam {
