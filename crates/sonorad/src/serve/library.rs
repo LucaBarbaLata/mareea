@@ -101,11 +101,43 @@ impl App {
         }
     }
 
+    /// Which change to the library made here was the last.
+    fn turn(&self) -> u64 {
+        self.library_turn.load(Ordering::Acquire)
+    }
+
+    /// Counts a change made here, once Spotify took it.
+    fn turned(&self) {
+        self.library_turn.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Keeps what a read brought that began at `turn`; answers what was kept instead when the library
+    /// was changed here meanwhile.
+    fn keep_read<T>(
+        &self,
+        turn: u64,
+        slot: &Mutex<Option<(Instant, Arc<T>)>>,
+        read: Arc<T>,
+    ) -> Arc<T> {
+        let mut kept = locked(slot);
+        match kept.as_ref() {
+            Some((_, now)) if self.turn() != turn => now.clone(),
+            _ => {
+                *kept = Some((Instant::now(), read.clone()));
+                read
+            }
+        }
+    }
+
     /// What Spotify's own list of the library says of everything in it, by uri. None when it cannot
     /// be had: what a shelf knew from before stands then.
     async fn marks(&self) -> Option<Arc<HashMap<String, Mark>>> {
         let mut kept = self.marks.lock().await;
-        if kept.0.is_some_and(|at| at.elapsed() < MARKS_FRESH) {
+        let turn = self.turn();
+        if kept
+            .0
+            .is_some_and(|(at, of)| of == turn && at.elapsed() < MARKS_FRESH)
+        {
             return Some(kept.1.clone());
         }
         let targets = match tokio::time::timeout(MARKS_WAIT, self.api.pin_targets()).await {
@@ -130,7 +162,7 @@ impl App {
                 (target.uri, mark)
             })
             .collect();
-        *kept = (Some(Instant::now()), Arc::new(marks));
+        *kept = (Some((Instant::now(), turn)), Arc::new(marks));
         Some(kept.1.clone())
     }
 
@@ -161,6 +193,7 @@ impl App {
                 }
             }),
             Some(what) => {
+                self.turned();
                 if let Some((_, list)) = locked(self.saves(what)).as_mut() {
                     for saved in Arc::make_mut(list).iter_mut().filter(|s| s.id == id) {
                         saved.mark.pinned = pinned;
@@ -202,6 +235,7 @@ impl App {
 
     /// Reads the saved albums or followed artists and keeps them, the latest first.
     pub(super) async fn read_saved(&self, what: Saves) -> Result<Arc<Vec<SavedDto>>> {
+        let turn = self.turn();
         let read = async {
             match what {
                 Saves::Albums => self.read_albums().await,
@@ -226,8 +260,7 @@ impl App {
             .unwrap_or_default();
         }
         let list: Arc<Vec<SavedDto>> = Arc::new(list.into_iter().map(|(_, saved)| saved).collect());
-        *locked(self.saves(what)) = Some((Instant::now(), list.clone()));
-        Ok(list)
+        Ok(self.keep_read(turn, self.saves(what), list))
     }
 
     /// The saved albums and when each was saved.
@@ -262,6 +295,7 @@ impl App {
 
     /// Has them read again after a change made here.
     pub(super) fn saves_moved(self: &Arc<Self>, what: Saves) {
+        self.turned();
         let shown = locked(self.saves(what))
             .as_ref()
             .map(|(_, list)| list.clone());
@@ -299,6 +333,7 @@ impl App {
     /// Changes the kept library as a change made here will come back from Spotify, so the UIs have it
     /// at once and not only after the next read.
     pub(super) fn library_now(&self, change: impl FnOnce(&mut Vec<PlaylistDto>)) {
+        self.turned();
         if let Some((_, list)) = locked(&self.library).as_mut() {
             change(Arc::make_mut(list));
         }
@@ -357,6 +392,7 @@ impl App {
     /// Reads the library's playlists and keeps them. What a read could not tell comes from the
     /// list kept before: an owner Spotify answered only by account id, a mosaic.
     pub(super) async fn read_library(&self) -> Result<Arc<Vec<PlaylistDto>>> {
+        let turn = self.turn();
         let (fresh, marks) = tokio::join!(self.api.playlists(), self.marks());
         let fresh = fresh?;
         let before = locked(&self.library).as_ref().map(|(_, list)| list.clone());
@@ -391,8 +427,7 @@ impl App {
             })
             .collect();
         let list = Arc::new(list);
-        *locked(&self.library) = Some((Instant::now(), list.clone()));
-        Ok(list)
+        Ok(self.keep_read(turn, &self.library, list))
     }
 
     /// Draws the mosaic of every kept playlist without a picture (the covers of its first

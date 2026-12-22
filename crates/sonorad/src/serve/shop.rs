@@ -86,6 +86,8 @@ pub(super) struct Shop {
     albums: Mutex<Vec<String>>,
     artists: Mutex<Vec<String>>,
     pins: Mutex<Vec<String>>,
+    /// How long its own list of the library is under way, with what it says as of when it was asked.
+    pub(super) delay: Mutex<Duration>,
     /// The Liked Songs, with when they were liked.
     liked: Mutex<Vec<(String, i64)>>,
     /// The songs of the playlists that were changed.
@@ -118,6 +120,7 @@ impl Default for Shop {
             albums: Mutex::new(vec!["al0".to_owned(), "al7".to_owned(), "al14".to_owned()]),
             artists: Mutex::new(vec!["ar1".to_owned(), "ar3".to_owned()]),
             pins: Mutex::default(),
+            delay: Mutex::default(),
             liked: Mutex::new(
                 (0..320)
                     .map(|n| (format!("s{}", n * 7), LIKED_LAST - n as i64 * 86_400))
@@ -377,6 +380,8 @@ impl MusicApi for Shop {
             ));
         }
         all.sort_by_key(|t| !t.pinned);
+        let delay = *locked(&self.delay);
+        tokio::time::sleep(delay).await;
         Ok(Some(all))
     }
     async fn set_pinned(&self, uri: &str, pinned: bool) -> Result<PinOutcome> {

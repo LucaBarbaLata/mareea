@@ -11,6 +11,11 @@ use super::warm::Stash;
 use super::*;
 
 fn app() -> (Arc<App>, Asked) {
+    app_of(Arc::new(Shop::default()))
+}
+
+/// The app on a made-up Spotify the test keeps hold of.
+fn app_of(shop: Arc<Shop>) -> (Arc<App>, Asked) {
     // as main does, before anything makes an HTTP client; the second time it says it is there already
     let _ = rustls::crypto::ring::default_provider().install_default();
     let asked = Asked::default();
@@ -19,7 +24,7 @@ fn app() -> (Arc<App>, Asked) {
             id: "me".to_owned(),
             name: "Me".to_owned(),
         },
-        Arc::new(Shop::default()),
+        shop,
         Box::new(Deck(asked.clone())),
         None,
         None,
@@ -523,6 +528,39 @@ async fn pins_what_spotify_lets_it_and_says_where_everything_stands() {
     assert!(stands("gym").await.pinned && !stands("rain").await.pinned);
     let albums = app.read_saved(super::library::Saves::Albums).await.unwrap();
     assert!(albums.iter().find(|a| a.id == "al7").unwrap().mark.pinned);
+}
+
+/// Seen on the TV: a read of the library that was under way as something was pinned came in after it, and
+/// the pin went away again.
+#[tokio::test]
+async fn a_read_from_before_a_change_does_not_take_it_back() {
+    let shop = Arc::new(Shop::default());
+    let (app, _) = app_of(shop.clone());
+    let shown = app.read_library().await.unwrap();
+    app.read_saved(super::library::Saves::Albums).await.unwrap();
+    app.marks.lock().await.0 = None;
+    *locked(&shop.delay) = Duration::from_millis(80);
+
+    let (lists, albums) = (app.clone(), app.clone());
+    let under_way = tokio::spawn(async move { lists.library_again(shown).await });
+    let and_albums =
+        tokio::spawn(async move { albums.read_saved(super::library::Saves::Albums).await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    app.pin("playlist", "gym", true).await.unwrap();
+    app.pin("album", "al7", true).await.unwrap();
+    under_way.await.unwrap();
+    and_albums.await.unwrap().unwrap();
+
+    let gym =
+        |list: &[super::dto::PlaylistDto]| list.iter().any(|p| p.id == "gym" && p.mark.pinned);
+    let al7 = |list: &[super::dto::SavedDto]| list.iter().any(|a| a.id == "al7" && a.mark.pinned);
+    assert!(gym(&app.library().await.unwrap()));
+    assert!(al7(&app
+        .saved(super::library::Saves::Albums)
+        .await
+        .unwrap()));
+    // and what was read before it is not taken for news by the next read
+    assert!(gym(&app.read_library().await.unwrap()));
 }
 
 #[tokio::test]

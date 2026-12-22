@@ -280,9 +280,9 @@ type Shelf = (Instant, Arc<Vec<PlaylistDto>>);
 
 /// What is saved of one kind and when it was last read, or a read of it started.
 type Saved = (Instant, Arc<Vec<SavedDto>>);
-/// Where everything of the library stands in Spotify's own list of it, by uri, and when that was read;
-/// no time has it read again.
-type Marks = (Option<Instant>, Arc<HashMap<String, Mark>>);
+/// Where everything of the library stands in Spotify's own list of it, by uri, and when that was read
+/// and at which `library_turn`; without those it is read again.
+type Marks = (Option<(Instant, u64)>, Arc<HashMap<String, Mark>>);
 
 /// The home feed and when it was last read, or a read of it started.
 type Feed = (Instant, Arc<Vec<SectionDto>>);
@@ -328,6 +328,9 @@ struct App {
     library: Mutex<Option<Shelf>>,
     /// The library's saved albums and followed artists, kept like the playlists.
     albums: Mutex<Option<Saved>>,
+    /// Counts the changes made to the library here. A read of it that began before the last one
+    /// has the library from before that, and is dropped: the read after the change is on its way.
+    library_turn: AtomicU64,
     /// Held while they are read, so the shelves that ask together share one read.
     marks: tokio::sync::Mutex<Marks>,
     artists: Mutex<Option<Saved>>,
@@ -469,6 +472,7 @@ impl App {
             stashing: Mutex::new(()),
             library: Mutex::new(None),
             albums: Mutex::new(None),
+            library_turn: AtomicU64::new(0),
             marks: tokio::sync::Mutex::default(),
             artists: Mutex::new(None),
             mosaics: AtomicBool::new(false),
