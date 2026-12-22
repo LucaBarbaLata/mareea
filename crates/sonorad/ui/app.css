@@ -766,6 +766,10 @@ body.tv .ly.far { filter: none; }
 body.tv .card:focus .art { box-shadow: var(--ring), 0 18px 40px rgba(0, 0, 0, .55); }
 /* focus rings appear at once: a transitioned shadow or fill repaints its element every frame */
 body.tv .card .art { transition: transform .3s var(--spring); }
+/* so do a card's name and its row's heading: their colour fading repainted the row on every frame of a step
+   (on the TV Home went from 29 to 35 fps without it, 2026-12-22) */
+body.tv .card .title { transition: none; }
+body.tv .section h2 { transition: transform .45s var(--spring); }
 /* the page behind the player only fades on the TV: scaling it moved a full-screen layer every frame */
 body.tv.player-open .chrome { transform: none; }
 body.tv .trk, body.tv .dock-open { transition: none; }
