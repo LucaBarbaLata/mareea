@@ -561,6 +561,7 @@ body.lite .ly.far { filter: none; opacity: .4; }
 }
 .chip + .chip { margin-left: 14px; }
 .chip.on { background: var(--ink); color: var(--void); }
+.chip.sort { margin-left: auto; margin-right: var(--gutter); }
 .chip:focus { box-shadow: var(--ring); transform: scale(1.05); }
 .grid { display: flex; flex-wrap: wrap; margin: 20px 0 0 -20px; padding-right: var(--gutter); }
 .grid .card { margin: 0 0 40px 20px; flex: 0 0 264px; padding: 16px; }

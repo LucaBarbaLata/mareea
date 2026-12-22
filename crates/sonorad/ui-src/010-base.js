@@ -55,7 +55,8 @@
   // and at every change; until then its defaults stand.
   var set = {
     autoplay: true, upnext: true, idle_player: 1, lyrics: true, lyrics_words: true, lyrics_shift: 0,
-    night: 'last', night_light: 12, ambient: true, slider_max: 40, sleep_off: true, updates: true, welcomed: true
+    night: 'last', night_light: 12, ambient: true, slider_max: 40, sleep_off: true, updates: true, welcomed: true,
+    library_sort: 'recent'
   };
 
   // ---------- fit the 1920x1080 plane into any window ----------

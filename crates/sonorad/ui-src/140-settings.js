@@ -177,6 +177,7 @@
       applyLayout();
     }
     if (set.lyrics_words !== was.lyrics_words && lyricsCache[lyr.id]) renderLyrics(lyricsCache[lyr.id]);
+    drawSort();
     each($('set-rows').children, function (el) { if (el.__row && el.__row.key) drawValue(el); });
   }
 

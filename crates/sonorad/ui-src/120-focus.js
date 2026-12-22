@@ -47,9 +47,11 @@
     var inPlace = cur && cur.classList && cur.classList.contains('focusable') && usable(cur);
     // the lyrics are as tall as the screen, so nothing lies below them for the geometry to find
     if (inPlace && dir === 'up' && canAim() && ((cur.id === 'p-seek' && !remote()) || cur.closest('.p-tools'))) { focus($('p-lyrics')); return; }
-    // sideways a card leads to the others of its row, and past the last one nowhere: not up to the gear
-    if (inPlace && cur.classList.contains('card') && (dir === 'left' || dir === 'right')) {
-      var row = Array.prototype.filter.call(cur.parentNode.children, function (el) { return el.classList.contains('card') && el.classList.contains('focusable') && el.offsetTop === cur.offsetTop; });
+    // sideways a card or a chip leads to the others of its row, and past the last one nowhere: not up to
+    // the gear, nor down to a card
+    var kind = inPlace && (cur.classList.contains('card') ? 'card' : cur.classList.contains('chip') && 'chip');
+    if (kind && (dir === 'left' || dir === 'right')) {
+      var row = Array.prototype.filter.call(cur.parentNode.children, function (el) { return el.classList.contains(kind) && el.offsetTop === cur.offsetTop && usable(el); });
       var beside = nearest(cur, dir, row);
       if (beside) focus(beside);
       return;

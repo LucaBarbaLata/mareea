@@ -68,14 +68,35 @@
 
   function loadLibrary() { Object.keys(shelves).forEach(function (id) { loadShelf(id); }); }
 
-  // What is pinned stands first, in Spotify's order of the pins.
+  var SORTS = { recent: 'Recent', name: 'A\u2013Z', creator: 'Creator' };
+  var words = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+
+  // An artist has no creator: by name then.
+  function sortOn() { return set.library_sort === 'creator' && shelfOn === 'artists-grid' ? 'name' : set.library_sort; }
+
+  // What is pinned stands first, in Spotify's order of the pins, and the rest in the order asked for.
   function inOrder(items) {
+    var far = items.length + 1e6, order = {
+      recent: function (x, y) { return (x.recent === undefined ? far : x.recent) - (y.recent === undefined ? far : y.recent); },
+      name: function (x, y) { return words.compare(x.name, y.name); },
+      creator: function (x, y) { return words.compare(x.by || '', y.by || '') || words.compare(x.name, y.name); }
+    };
     return items.map(function (item, i) { return { item: item, i: i }; }).sort(function (a, b) {
       var x = a.item, y = b.item;
       if (!x.pinned !== !y.pinned) return x.pinned ? -1 : 1;
-      return (x.pinned && x.recent - y.recent) || a.i - b.i;
+      return order[x.pinned ? 'recent' : set.library_sort](x, y) || a.i - b.i;
     }).map(function (one) { return one.item; });
   }
+
+  function drawSort() {
+    setText($('lib-sort'), 'Sort: ' + SORTS[sortOn()]);
+    Object.keys(shelves).forEach(function (id) { if (shelves[id].loaded) drawShelf($(id), shelves[id]); });
+  }
+
+  $('lib-sort').addEventListener('click', function () {
+    var kinds = Object.keys(SORTS).filter(function (by) { return by !== 'creator' || shelfOn !== 'artists-grid'; });
+    change('library_sort', kinds[(kinds.indexOf(sortOn()) + 1) % kinds.length]);
+  });
 
   function drawShelf(grid, shelf) {
     var items = inOrder(shelf.list), drawn = JSON.stringify(items);
@@ -104,12 +125,13 @@
     if (found || view === 'library') focus(found || document.querySelector('.chip.on'), true);
   }
 
-  each(document.querySelectorAll('.chip'), function (chip) {
+  each(document.querySelectorAll('.chip[data-shelf]'), function (chip) {
     chip.addEventListener('click', function () {
       shelfOn = chip.getAttribute('data-shelf');
-      each(document.querySelectorAll('.chip'), function (c) { c.classList.toggle('on', c === chip); });
+      each(document.querySelectorAll('.chip[data-shelf]'), function (c) { c.classList.toggle('on', c === chip); });
       Object.keys(shelves).forEach(function (id) { $(id).classList.toggle('hidden', id !== shelfOn); });
       loadShelf(shelfOn);
+      drawSort();
     });
   });
 

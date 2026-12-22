@@ -19,6 +19,17 @@ pub enum Night {
     Never,
 }
 
+/// The order of the Library's shelves, under what is pinned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sort {
+    /// What was played or added last first, as Spotify has it.
+    Recent,
+    Name,
+    /// By who made the playlist or the album; artists by name.
+    Creator,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -47,6 +58,7 @@ pub struct Settings {
     pub updates: bool,
     /// Whether the first start's wizard has been through its last page.
     pub welcomed: bool,
+    pub library_sort: Sort,
 }
 
 impl Default for Settings {
@@ -65,6 +77,7 @@ impl Default for Settings {
             sleep_off: true,
             updates: true,
             welcomed: false,
+            library_sort: Sort::Recent,
         }
     }
 }
