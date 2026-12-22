@@ -28,7 +28,7 @@ const MORE_BY: usize = 20;
 const VARIOUS_ARTISTS: &str = "0LyfQWJT6nXafLPZqxe9Of";
 /// How many songs the catalogue is told an artist page already ranks: as many as it ranks itself,
 /// so it reads no releases for more.
-const ARTIST_KNOWN: usize = 30;
+pub(super) const ARTIST_KNOWN: usize = 30;
 
 pub(super) async fn me(State(app): AppState) -> ApiResult<MeDto> {
     Ok(Json(MeDto {
@@ -37,8 +37,13 @@ pub(super) async fn me(State(app): AppState) -> ApiResult<MeDto> {
     }))
 }
 
+/// Spotify's rows, with new releases from the followed artists after the first of them.
 pub(super) async fn home(State(app): AppState) -> ApiResult<Vec<SectionDto>> {
-    Ok(Json((*app.home().await?).clone()))
+    let mut rows = (*app.home().await?).clone();
+    if let Some(new) = app.new_releases() {
+        rows.insert(rows.len().min(1), new);
+    }
+    Ok(Json(rows))
 }
 
 pub(super) async fn genres(State(app): AppState) -> ApiResult<Arc<Vec<ItemDto>>> {

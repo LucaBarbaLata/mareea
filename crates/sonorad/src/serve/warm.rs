@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::dto::{ItemDto, PlaylistDto, SavedDto, SectionDto};
 use super::lists::{lasting, list_key};
+use super::releases::Releases;
 use super::words::LyricsDto;
 use super::{App, LISTS, LYRICS_KEPT, Sheet, locked};
 
@@ -32,6 +33,7 @@ pub struct Stash {
     pub(super) lyrics: Vec<Arc<LyricsDto>>,
     /// Recently played, which is read from nowhere else.
     pub(super) recent: Arc<Vec<Track>>,
+    pub(super) releases: Arc<Releases>,
 }
 
 impl App {
@@ -57,6 +59,7 @@ impl App {
             lists,
             lyrics,
             recent,
+            releases,
         } = found.stash;
         let now = Instant::now();
         let counts = format!(
@@ -71,6 +74,7 @@ impl App {
         );
         *locked(&self.stashed_home) = home;
         *locked(&self.recent) = recent;
+        *locked(&self.releases) = releases;
         *locked(&self.genres) = genres.map(|genres| (now, genres));
         *locked(&self.library) = library.map(|library| (now, library));
         *locked(&self.albums) = albums.map(|albums| (now, albums));
@@ -139,6 +143,7 @@ impl App {
                 .map(|(_, sheet)| sheet)
                 .collect(),
             recent: self.recent(),
+            releases: locked(&self.releases).clone(),
         }
     }
 

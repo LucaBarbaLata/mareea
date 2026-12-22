@@ -182,6 +182,13 @@ pub(super) struct GenreDto {
     pub(super) sections: Vec<SectionDto>,
 }
 
+pub(super) fn section(title: &str, items: Vec<ItemDto>) -> SectionDto {
+    SectionDto {
+        title: title.to_owned(),
+        items,
+    }
+}
+
 /// Browse rows as the UI draws them, without the empty ones and the cards it cannot open.
 pub(super) fn sections(list: &[GenreSection]) -> Vec<SectionDto> {
     list.iter()

@@ -5,6 +5,7 @@ use music::{Album, PlaybackEvent};
 
 use super::api::routes;
 use super::dto::albums_before_box_sets;
+use super::library::Saves;
 use super::lists::{list_key, newest_first, same_tracks};
 use super::shop::{Asked, Deck, Shop, picture, song, songs};
 use super::warm::Stash;
@@ -419,6 +420,63 @@ async fn home_is_the_last_runs_at_first_and_says_when_it_changed() {
     assert!(told.try_recv().is_err(), "the same again is no news");
 }
 
+#[tokio::test]
+async fn new_releases_get_a_row_on_home_and_are_looked_for_once_a_day() {
+    let shop = Arc::new(Shop::default());
+    let (app, _) = app_of(shop.clone());
+    let address = served(app.clone()).await;
+    let titles = async || -> Vec<String> {
+        let (_, text) = ask(&address, false, "home").await;
+        let rows: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|row| row["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let before = titles().await;
+    let mut told = app.tx.subscribe();
+    let home_news = |told: &mut tokio::sync::broadcast::Receiver<String>| {
+        let mut news = 0;
+        while let Ok(said) = told.try_recv() {
+            news += usize::from(said == r#"{"list":"home"}"#);
+        }
+        news
+    };
+    app.look_for_releases(Duration::ZERO).await.unwrap();
+    let after = titles().await;
+    assert_eq!(after[1], "New from artists you follow");
+    assert_eq!((after.len(), home_news(&mut told)), (before.len() + 1, 1));
+    // followed are ar1 and ar3, with one from 9 and one from 27 days ago
+    let row = serde_json::to_value(app.new_releases()).unwrap();
+    let ids: Vec<&str> = row["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["al1", "al3"]);
+
+    // the next run has them at once, and does not ask again the same day
+    let json = serde_json::to_string(&app.stash()).unwrap();
+    let (next, _) = app_of(shop);
+    next.unstash(found("me", serde_json::from_str(&json).unwrap()));
+    let mut told = next.tx.subscribe();
+    assert_eq!(serde_json::to_value(next.new_releases()).unwrap(), row);
+    let kept = locked(&next.releases).clone();
+    next.look_for_releases(Duration::ZERO).await.unwrap();
+    assert!(
+        Arc::ptr_eq(&kept, &locked(&next.releases)),
+        "nobody was asked"
+    );
+    assert_eq!(home_news(&mut told), 0);
+
+    // following one more is a reason to ask before the day is over
+    next.api.set_artist_saved("ar2", true).await.unwrap();
+    next.read_saved(Saves::Artists).await.unwrap();
+    next.look_for_releases(Duration::ZERO).await.unwrap();
+    let row = serde_json::to_string(&next.new_releases()).unwrap();
+    assert!(row.contains("al2"), "{row}");
+}
+
 #[test]
 fn another_accounts_stash_is_left_alone() {
     let (app, _) = app();
@@ -508,6 +566,14 @@ async fn on_made_up_music() {
     let liked = app.api.saved_tracks().await.unwrap();
     *locked(&app.saved) = liked.into_iter().filter_map(|t| t.id).collect();
     tokio::spawn(app.clone().keep_up());
+    let new_after = std::env::var("MADE_UP_NEW_AFTER")
+        .ok()
+        .and_then(|secs| secs.parse().ok())
+        .unwrap_or(4);
+    tokio::spawn(
+        app.clone()
+            .watch_releases(Duration::from_secs(new_after), Duration::from_millis(100)),
+    );
     tokio::spawn(async move {
         // what a player would say: a load plays at once, and the clock runs while it plays
         let (mut at, mut on) = (Duration::ZERO, false);

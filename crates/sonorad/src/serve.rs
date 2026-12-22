@@ -59,6 +59,7 @@ mod life;
 mod lists;
 mod pages;
 mod queue;
+mod releases;
 mod sleep;
 mod system;
 mod warm;
@@ -324,6 +325,8 @@ struct App {
     stashed_home: Mutex<Option<Arc<Vec<SectionDto>>>>,
     /// The songs that played here, the last one first (`history`).
     recent: Mutex<Arc<Vec<Track>>>,
+    /// What the followed artists put out lately, as last looked for (`releases`).
+    releases: Mutex<Arc<releases::Releases>>,
     /// Held while a stash is written, so two writes never meet (`stash_now`).
     stashing: Mutex<()>,
     /// The library's playlists, answered at once and read again in the background.
@@ -471,6 +474,7 @@ impl App {
             stashed_lists: Mutex::new(HashMap::new()),
             stashed_home: Mutex::new(None),
             recent: Mutex::default(),
+            releases: Mutex::default(),
             stashing: Mutex::new(()),
             library: Mutex::new(None),
             albums: Mutex::new(None),
@@ -716,6 +720,10 @@ pub async fn run(
         app.unstash(found);
     }
     tokio::spawn(app.clone().stash_every());
+    tokio::spawn(
+        app.clone()
+            .watch_releases(releases::FIRST_LOOK, releases::BETWEEN),
+    );
 
     // With Soloist and the TV's own volume, a volume the phone sets on Soloist stands there and is
     // not followed. Unfollowed, the crate would put its own back, a command that can reach a phone.

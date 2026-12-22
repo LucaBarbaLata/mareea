@@ -206,6 +206,11 @@ fn release(n: usize) -> Album {
         artist_refs: vec![artist_ref(n % ARTISTS.len())],
         cover: Some(cover(&format!("al{n}"))),
         year: 2025 - n as i32 / 6,
+        // the newest of each artist's: today, nine days ago, eighteen...
+        release_date: match n {
+            0..6 => super::releases::days_ago(n as u64 * 9),
+            _ => String::new(),
+        },
         track_count: 10,
         release_type: match n / 6 {
             2 => ReleaseType::Ep,
