@@ -63,8 +63,11 @@ Rust backend. It runs only while it is open.
 
 ## Features
 
-- **Home, Search and Library**: Spotify's home feed, search with its genres, your playlists, saved albums and followed
-  artists, and pages for albums, playlists, artists and genres.
+- **Home, Search and Library**: Spotify's home feed, search with a best match, filters and its genres, your playlists,
+  saved albums and followed artists, sorted your way with your pins on top, and pages for albums, playlists, artists,
+  profiles and genres.
+- **Your library from the couch**: save, pin and rename playlists, find a song in a long one by typing, and undo a
+  removal.
 - **Lossless as an add-on**: 320 kbps through librespot as it comes, and FLAC through Spotify's Soloist once you ask for it. It is
   downloaded from inside the app and can be removed again, so it takes no room unless you want it.
 - **Set up with your phone**: pick the TV in the Spotify app and you are signed in. Nothing to type with the remote.
@@ -74,9 +77,9 @@ Rust backend. It runs only while it is open.
   the same in Spotify's apps, what your phone plays shows up and can be steered from the TV, *Play on this TV* moves
   it over, and a Jam starts from a QR code.
 - **Radio** of a song, album, playlist or artist, and autoplay when the queue runs out.
-- **Made for the couch**: the D-pad and the Magic Remote's pointer, a song's menu on a held OK, a night mode that dims
-  the whole screen, a sleep timer that turns the TV off, a volume slider that never takes the TV to full, and no screen
-  saver over the player.
+- **Made for the couch**: the D-pad and the Magic Remote's pointer, a menu on a held OK, a night mode that dims the
+  whole screen, shows the time and can come on by itself, a sleep timer that turns the TV off, a volume slider that
+  never takes the TV to full, and no screen saver over the player.
 - **Nothing in the background**: the app starts its backend when it opens and ends it when you leave. Closed, it takes
   no memory, no CPU and no place on your phone's device list.
 
