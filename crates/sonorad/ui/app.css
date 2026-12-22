@@ -240,6 +240,9 @@ body.entering #hero { animation: enterHero .9s var(--ease) .32s both; }
   margin-top: 18px; font-weight: 600; font-size: 22px; color: rgba(245, 245, 247, .9);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .2s;
 }
+/* the words of a name too long for its place, on their way to its end (125-slide.js) */
+.sliding { text-overflow: clip !important; }
+.slide { display: inline-block; white-space: nowrap; will-change: transform; }
 .card .sub { margin-top: 4px; font-size: 18px; color: var(--mist); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .sub .icon { width: 17px; height: 17px; margin-right: 7px; vertical-align: -2px; color: var(--ink); }
 .card:focus .art { transform: translateY(-6px) scale(1.06); box-shadow: var(--ring); }
