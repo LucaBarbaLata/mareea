@@ -78,7 +78,8 @@ const DRAIN_BUFFERS: u32 = 4;
 /// Whether device streams may be paused. Off with SONORA_KEEP_STREAM=1: an ALSA chain that ends in
 /// the null plugin (webOS, piped into pacat) keeps polling ready while paused and floods EBADFD,
 /// so there the stream runs on silence instead.
-static PAUSABLE: LazyLock<bool> = LazyLock::new(|| std::env::var_os("SONORA_KEEP_STREAM").is_none());
+static PAUSABLE: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("SONORA_KEEP_STREAM").is_none());
 
 /// The device stream every output in the process mixes into.
 /// It runs at the rate the device runs at and closes when the last output on it drops.
