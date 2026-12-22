@@ -221,7 +221,8 @@
     var ws;
     try { ws = new WebSocket('ws://' + (FROM_APP ? '127.0.0.1:8961' : location.host) + '/ws' + (secret ? '?key=' + secret : '')); }
     catch (e) { setTimeout(connect, 3000); return; }
-    ws.onopen = function () { online(true); };
+    // what sonorad said before the socket was open is not said again
+    ws.onopen = function () { online(true); if (homeLoaded) homeChanged(); };
     ws.onmessage = function (m) {
       var msg;
       try { msg = JSON.parse(m.data); } catch (e) { return; }

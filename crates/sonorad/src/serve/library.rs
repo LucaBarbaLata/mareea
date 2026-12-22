@@ -26,9 +26,6 @@ const GENRES_FRESH: Duration = Duration::from_secs(6 * 60 * 60);
 const GENRE_FRESH: Duration = Duration::from_secs(10 * 60);
 /// How many genre pages are kept; the oldest read goes first.
 const GENRES_KEPT: usize = 12;
-/// How long the first look at the home feed waits for this run's read before it takes the one the
-/// last run stashed: Home changes every day, so the stashed one is only for a slow or failed read.
-const HOME_WAIT: Duration = Duration::from_millis(1500);
 /// How long after Spotify says a playlist or the library changed it is read again: an edit of
 /// several songs is said once for each.
 const CHANGE_SETTLE: Duration = Duration::from_secs(1);
@@ -496,44 +493,39 @@ impl App {
         }
     }
 
-    /// The home feed, at once when it is kept (read again in the background once it is
-    /// `HOME_FRESH` old; the UI gets the new one the next time it starts), else a fresh read.
+    /// The home feed, at once when it is kept (read again in the background once it is `HOME_FRESH`
+    /// old) or the last run stashed it (read again right away), else a fresh read. A UI answered with an
+    /// older one is told when the new one differs (`read_home`).
     pub(super) async fn home(self: &Arc<Self>) -> Result<Arc<Vec<SectionDto>>> {
-        let Some((kept, again)) = look(&self.home, HOME_FRESH) else {
-            let Some(stashed) = locked(&self.stashed_home).clone() else {
-                return self.read_home().await;
-            };
-            // the read goes on with the read-ahead's, should this look give up on it
-            return match tokio::time::timeout(HOME_WAIT, self.read_home()).await {
-                Ok(Ok(fresh)) => Ok(fresh),
-                Ok(Err(error)) => {
-                    log::warn!(
-                        "serve: cannot read the home feed, answering the last run's: {error:#}"
-                    );
-                    Ok(stashed)
-                }
-                Err(_) => {
-                    log::info!("serve: the home feed is slow to come, answering the last run's");
-                    Ok(stashed)
-                }
-            };
+        let (kept, again) = match look(&self.home, HOME_FRESH) {
+            Some(kept) => kept,
+            None => {
+                let Some(stashed) = locked(&self.stashed_home).clone() else {
+                    return self.read_home().await;
+                };
+                (stashed, true)
+            }
         };
         if again {
             let app = self.clone();
             tokio::spawn(async move {
                 if let Err(error) = app.read_home().await {
-                    log::debug!("serve: cannot read the home feed again: {error:#}");
+                    log::warn!(
+                        "serve: cannot read the home feed again, the last one stays: {error:#}"
+                    );
                 }
             });
         }
         Ok(kept)
     }
 
-    /// Reads the home feed and keeps it, or waits for the read under way and takes its answer.
+    /// Reads the home feed and keeps it, or waits for the read under way and takes its answer. Every
+    /// UI hears of one that is not what was answered until now.
     pub(super) async fn read_home(&self) -> Result<Arc<Vec<SectionDto>>> {
         let asked = Instant::now();
         let _reading = self.home_reading.lock().await;
-        if let Some((at, kept)) = locked(&self.home).as_ref()
+        let before = locked(&self.home).clone();
+        if let Some((at, kept)) = &before
             && *at >= asked
         {
             return Ok(kept.clone());
@@ -541,6 +533,12 @@ impl App {
         let feed = self.api.home().await?;
         let sections = Arc::new(sections(&feed.sections));
         *locked(&self.home) = Some((Instant::now(), sections.clone()));
+        let shown = before
+            .map(|(_, shown)| shown)
+            .or_else(|| locked(&self.stashed_home).take());
+        if shown.is_some_and(|shown| home_json(&shown) != home_json(&sections)) {
+            let _ = self.tx.send(r#"{"list":"home"}"#.to_owned());
+        }
         Ok(sections)
     }
 
@@ -610,4 +608,9 @@ impl App {
         kept.insert(id.to_owned(), (Instant::now(), page.clone()));
         Ok(page)
     }
+}
+
+/// The home feed as a UI gets it, to tell whether it changed.
+fn home_json(sections: &[SectionDto]) -> String {
+    serde_json::to_string(sections).unwrap_or_default()
 }

@@ -1,5 +1,5 @@
   // ---------- home ----------
-  var homeLoaded = false, homeShownOnce = false;
+  var homeLoaded = false, homeShownOnce = false, homeDrawn = '';
   var HOME_FIRST = 3;   // rows whose cards are built at once; the others as they near the screen
   function skeleton(box) {
     forgetRows(box);
@@ -20,11 +20,14 @@
     });
   }, { root: $('main'), rootMargin: ROW_WINDOW }) : null;
 
+  function windowedRow(section) {
+    var el = h('div', { class: 'section windowed' }, [h('h2', { text: section.title }), h('div', { class: 'row' })]);
+    el.__items = section.items;
+    return el;
+  }
   function drawRows(box, sections) {
     sections.forEach(function (section, i) {
-      var r = h('div', { class: 'row' });
-      var el = h('div', { class: 'section windowed' }, [h('h2', { text: section.title }), r]);
-      el.__items = section.items;
+      var el = windowedRow(section);
       box.appendChild(el);
       if (i < HOME_FIRST || !rowWindow) buildRow(el);
       if (rowWindow) rowWindow.observe(el);
@@ -67,6 +70,96 @@
     return found;
   }
 
+  // Home is drawn from what sonorad kept of the last run, and read again meanwhile. What changed comes
+  // in here once nobody has pressed anything for HOME_REST, or at once where nobody sees it: under the
+  // splash, or with another page or the player on screen.
+  var HOME_REST = 1200;
+  var homeNews = null, homeNewsTimer = null, homeNewsEarly = false;
+  function homeChanged() {
+    if (!homeLoaded) { homeNewsEarly = true; return; }   // loadHome looks again once it has drawn
+    api('home').then(function (sections) {
+      homeNews = sections;
+      renewWhenResting();
+    }).catch(function () { /* the rows on screen stay */ });
+  }
+  function renewWhenResting() {
+    clearTimeout(homeNewsTimer);
+    if (!homeNews) return;
+    var seen = view === 'home' && !player.open && !splashOn && !document.hidden;
+    var rest = seen ? HOME_REST - (Date.now() - lastInput) : 0;
+    if (seen && menu.open) rest = Math.max(rest, HOME_REST);
+    if (rest > 0) { homeNewsTimer = setTimeout(renewWhenResting, rest); return; }
+    var sections = homeNews;
+    homeNews = null;
+    if (JSON.stringify(sections) === homeDrawn) return;
+    homeDrawn = JSON.stringify(sections);
+    renewRows($('sections'), sections);
+  }
+
+  // Puts `sections` in place of the rows drawn. A row that is the same stays, one that changed gets its
+  // new cards, and the row in use (it has the focus, or gets it back once what is over Home closes) is
+  // left alone and stays where it is on the screen, so nothing moves away from under the listener.
+  function renewRows(box, sections) {
+    var rows = Array.prototype.slice.call(box.querySelectorAll('.section.windowed'));
+    var used = [document.activeElement, menu.open && menu.from, player.open && player.returnFocus]
+      .concat(stack.map(function (s) { return s.focus; }))
+      .filter(function (el) { return el && box.contains(el); })
+      .map(function (el) { return el.closest('.section'); });
+    var anchor = view === 'home' && used[0] || null, top = anchor ? anchor.offsetTop : 0;
+    var changed = 0;
+    var next = sections.map(function (section) {
+      var row = rows.filter(function (row) { return row.querySelector('h2').textContent === section.title; })[0];
+      if (!row) { changed++; return windowedRow(section); }
+      rows.splice(rows.indexOf(row), 1);
+      if (used.indexOf(row) < 0 && JSON.stringify(row.__items) !== JSON.stringify(section.items)) {
+        changed++;
+        renewRow(row, section.items);
+      }
+      return row;
+    });
+    rows.forEach(function (row) {
+      // one in use that is no longer on Home stays until the next start
+      if (used.indexOf(row) >= 0) { next.splice(Math.min(Array.prototype.indexOf.call(box.children, row), next.length), 0, row); return; }
+      changed++;
+      if (rowWindow) rowWindow.unobserve(row);
+      box.removeChild(row);
+    });
+    if (!splashOn) box.classList.remove('reveal');   // rows that come now are simply there
+    // the others are put around the row in use: moved itself, it would lose the focus
+    var from = anchor ? next.indexOf(anchor) : -1, beside = anchor;
+    next.slice(0, Math.max(from, 0)).reverse().forEach(function (row) {
+      if (row.nextSibling !== beside) box.insertBefore(row, beside);
+      beside = row;
+    });
+    beside = anchor;
+    next.slice(from + 1).forEach(function (row) {
+      var place = beside ? beside.nextSibling : box.firstChild;
+      if (place !== row) box.insertBefore(row, place);
+      beside = row;
+    });
+    next.forEach(function (row, i) {
+      if (i < HOME_FIRST || !rowWindow) buildRow(row);
+      if (rowWindow) rowWindow.observe(row);
+    });
+    if (anchor && anchor.offsetTop !== top) $('main').scrollTop += anchor.offsetTop - top;
+    report('ui: home changed since the last run, ' + changed + ' of ' + next.length + ' rows drawn again');
+  }
+  // the cards that stay are kept, with their covers
+  function renewRow(section, items) {
+    section.__items = items;
+    if (!section.__built) return;
+    var r = section.querySelector('.row'), old = {};
+    each(r.children, function (el) { old[JSON.stringify(el.__item)] = el; });
+    var cards = items.map(function (item) {
+      var key = JSON.stringify(item), el = old[key];
+      delete old[key];
+      if (!el) { el = card(item, 'row'); el.__paint(); }
+      return el;
+    });
+    r.innerHTML = '';
+    cards.forEach(function (el) { r.appendChild(el); });
+  }
+
   // Rows about to be dropped stop being watched, like cards (the observers would keep them alive).
   function forgetRows(box) {
     each(box.querySelectorAll('.section'), function (section) {
@@ -97,6 +190,8 @@
         if (!featured && section.items.length) featured = { item: section.items[0], section: section.title };
       });
       drawRows(box, sections);
+      homeDrawn = JSON.stringify(sections);
+      if (homeNewsEarly) { homeNewsEarly = false; homeChanged(); }
       var built = Date.now() - asked - data;
       renderHero(!playing());
       if (!homeShownOnce) {

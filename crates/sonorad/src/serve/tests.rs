@@ -361,6 +361,21 @@ async fn what_was_read_comes_back_in_the_next_run() {
     assert!(locked(&next.saved).contains("b"), "the hearts are there");
 }
 
+#[tokio::test]
+async fn home_is_the_last_runs_at_first_and_says_when_it_changed() {
+    let (first, _) = app();
+    let fresh = first.read_home().await.unwrap();
+    let (second, _) = app();
+    *locked(&second.stashed_home) = Some(Arc::new(fresh[1..].to_vec()));
+    let mut told = second.tx.subscribe();
+    assert_eq!(second.home().await.unwrap().len(), fresh.len() - 1);
+    let news = tokio::time::timeout(Duration::from_secs(5), told.recv()).await;
+    assert_eq!(news.unwrap().unwrap(), r#"{"list":"home"}"#);
+    assert_eq!(second.home().await.unwrap().len(), fresh.len());
+    second.read_home().await.unwrap();
+    assert!(told.try_recv().is_err(), "the same again is no news");
+}
+
 #[test]
 fn another_accounts_stash_is_left_alone() {
     let (app, _) = app();

@@ -290,6 +290,7 @@
   function listChanged(path) {
     var shelf = { playlists: 'library-grid', albums: 'albums-grid', artists: 'artists-grid' }[path];
     if (shelf) { loadShelf(shelf, true); return; }
+    if (path === 'home') { homeChanged(); return; }
     delete lists[path];
     if (path === 'liked') infos = {};
     if (view !== 'detail' || !detail.item || listPath(detail.item) !== path) return;
