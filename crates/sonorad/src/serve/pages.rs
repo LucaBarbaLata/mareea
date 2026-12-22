@@ -1,0 +1,344 @@
+//! The endpoints the UI's pages read, and those that change the listener's library.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use anyhow::anyhow;
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use music::{ArtistFacts, Track};
+use serde::{Deserialize, Serialize};
+
+use super::api::{ApiResult, AppState};
+use super::dto::{
+    ArtistDto, GenreDto, ItemDto, MeDto, PlaylistDto, SavedDto, SearchDto, SectionDto, TrackDto,
+    album_dto, dto, playlist, popular_albums,
+};
+use super::library::Saves;
+use super::lists::list_key;
+use super::words::LyricsDto;
+use super::{Status, locked};
+
+/// The songs at the top of an artist page.
+const ARTIST_TOP: usize = 5;
+/// How many songs the catalogue is told an artist page already ranks: as many as it ranks itself,
+/// so it reads no releases for more.
+const ARTIST_KNOWN: usize = 30;
+
+pub(super) async fn me(State(app): AppState) -> ApiResult<MeDto> {
+    Ok(Json(MeDto {
+        id: app.me.id.clone(),
+        name: app.me.name.clone(),
+    }))
+}
+
+pub(super) async fn home(State(app): AppState) -> ApiResult<Vec<SectionDto>> {
+    Ok(Json((*app.home().await?).clone()))
+}
+
+pub(super) async fn genres(State(app): AppState) -> ApiResult<Arc<Vec<ItemDto>>> {
+    Ok(Json(app.genres().await?))
+}
+
+pub(super) async fn genre_page(
+    State(app): AppState,
+    Path(id): Path<String>,
+) -> ApiResult<Arc<GenreDto>> {
+    Ok(Json(app.genre(&id).await?))
+}
+
+pub(super) async fn playlists(State(app): AppState) -> ApiResult<Vec<PlaylistDto>> {
+    Ok(Json((*app.library().await?).clone()))
+}
+
+pub(super) async fn liked_tracks(State(app): AppState) -> ApiResult<Vec<TrackDto>> {
+    Ok(Json(
+        app.page_list("liked", "").await?.iter().map(dto).collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+pub(super) struct LyricsParams {
+    pub(super) id: Option<String>,
+}
+
+pub(super) async fn get_lyrics(
+    State(app): AppState,
+    Query(params): Query<LyricsParams>,
+) -> ApiResult<LyricsDto> {
+    let track = {
+        let inner = app.lock();
+        let remote = inner.remote.as_ref().and_then(|r| r.track.as_ref());
+        match params.id {
+            Some(id) => inner
+                .queue
+                .iter()
+                .chain(remote)
+                .find(|t| t.id.as_deref() == Some(id.as_str()))
+                .cloned(),
+            None => remote.or_else(|| inner.queue.get(inner.index)).cloned(),
+        }
+    };
+    let Some(track) = track else {
+        return Err(anyhow!("that track is not in the queue").into());
+    };
+    let sheet = app.lyrics_for(&track).await;
+    Ok(Json((*sheet).clone()))
+}
+
+pub(super) async fn playlist_tracks(
+    State(app): AppState,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<TrackDto>> {
+    let list = app.page_list("playlist", &id).await?;
+    Ok(Json(list.iter().map(dto).collect()))
+}
+
+pub(super) async fn album_tracks(
+    State(app): AppState,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<TrackDto>> {
+    let list = app.page_list("album", &id).await?;
+    Ok(Json(list.iter().map(dto).collect()))
+}
+
+/// An artist page: the most played songs, then the artist's own albums, the most popular first.
+/// The albums rank by the songs `artist_tracks` read, so the catalogue is only asked for the
+/// releases: handed as many ranked songs as Spotify ranks itself, it reads no releases for more,
+/// and it runs beside the song list instead of after it.
+pub(super) async fn artist_page(
+    State(app): AppState,
+    Path(id): Path<String>,
+) -> ApiResult<ArtistDto> {
+    let known = vec![Track::default(); ARTIST_KNOWN];
+    let (songs, catalogue, facts) = tokio::join!(
+        app.fetch_list("artist", &id),
+        app.api.artist_catalogue(&id, &known),
+        app.api.artist_facts(&id)
+    );
+    let songs = songs?;
+    let facts = facts.unwrap_or_else(|error| {
+        log::warn!("serve: no popular releases or biography of artist {id}: {error:#}");
+        ArtistFacts::default()
+    });
+    let releases = match catalogue {
+        Ok(catalogue) => catalogue.albums,
+        Err(error) => {
+            log::warn!("serve: cannot list the albums of artist {id}: {error:#}");
+            Vec::new()
+        }
+    };
+    Ok(Json(ArtistDto {
+        top: songs.iter().take(ARTIST_TOP).map(dto).collect(),
+        albums: popular_albums(releases, &facts.popular, &songs)
+            .iter()
+            .map(album_dto)
+            .collect(),
+        count: songs.len(),
+        listeners: facts.monthly_listeners,
+        bio: facts.biography,
+    }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SearchQuery {
+    pub(super) q: String,
+}
+
+pub(super) async fn search(
+    State(app): AppState,
+    Query(query): Query<SearchQuery>,
+) -> ApiResult<SearchDto> {
+    let q = query.q.as_str();
+    let (found, albums, lists, artists) = tokio::join!(
+        app.api.search(q),
+        app.api.search_albums(q),
+        app.api.search_playlists(q),
+        app.api.search_artists(q),
+    );
+    Ok(Json(SearchDto {
+        tracks: app
+            .keep(list_key("search", q), found?)
+            .iter()
+            .map(dto)
+            .collect(),
+        albums: albums.unwrap_or_default(),
+        playlists: lists.unwrap_or_default().iter().map(playlist).collect(),
+        artists: artists.unwrap_or_default(),
+    }))
+}
+
+#[derive(Serialize)]
+pub(super) struct ArtistRefDto {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) cover: Option<String>,
+}
+
+/// What a song's menu needs beyond its row: whether it is liked, and its artists and album to go to.
+#[derive(Serialize)]
+pub(super) struct TrackInfoDto {
+    pub(super) id: String,
+    pub(super) liked: bool,
+    pub(super) artists: Vec<ArtistRefDto>,
+    pub(super) album_id: Option<String>,
+    pub(super) album: String,
+    pub(super) cover: Option<String>,
+}
+
+/// A radio as a list to look at first, kept so `play?kind=radio` plays what was shown.
+pub(super) async fn radio_tracks(
+    State(app): AppState,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<TrackDto>> {
+    let list = app.list("radio", &id).await?;
+    Ok(Json(list.iter().map(dto).collect()))
+}
+
+pub(super) async fn track_info(
+    State(app): AppState,
+    Path(id): Path<String>,
+) -> ApiResult<TrackInfoDto> {
+    let track = app.find_track(&id).await?;
+    let refs: Vec<(String, String)> = track
+        .artist_refs
+        .iter()
+        .filter_map(|a| Some((a.id.clone()?, a.name.clone())))
+        .collect();
+    let pictures = match refs.is_empty() {
+        true => HashMap::new(),
+        false => app
+            .api
+            .artist_images(refs.iter().map(|(id, _)| id.clone()).collect())
+            .await
+            .unwrap_or_default(),
+    };
+    Ok(Json(TrackInfoDto {
+        liked: locked(&app.saved).contains(&id),
+        artists: refs
+            .into_iter()
+            .map(|(id, name)| ArtistRefDto {
+                cover: pictures.get(&id).cloned(),
+                id,
+                name,
+            })
+            .collect(),
+        album_id: track.album_id.clone(),
+        album: track.album.clone(),
+        cover: track.cover.clone(),
+        id,
+    }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct PlaylistSongQuery {
+    pub(super) playlist: String,
+    pub(super) id: String,
+}
+
+/// A song into one of the listener's playlists, unless it is there already. The kept list is
+/// read again, so a page showing it is drawn again with the song.
+pub(super) async fn playlist_add(
+    State(app): AppState,
+    Query(query): Query<PlaylistSongQuery>,
+) -> ApiResult<Status> {
+    let name = app.playlist_name(&query.playlist);
+    let shown = app.list("playlist", &query.playlist).await?;
+    if shown
+        .iter()
+        .any(|t| t.id.as_deref() == Some(query.id.as_str()))
+    {
+        return Err(anyhow!("Already in {name}").into());
+    }
+    app.api
+        .add_track_to_playlist(&query.playlist, &query.id)
+        .await?;
+    log::info!("serve: added {} to the playlist {name}", query.id);
+    app.read_again("playlist", query.playlist, shown);
+    app.library_moved(None);
+    Ok(Json(app.status()))
+}
+
+/// A song out of one of the listener's playlists: the first of it, when it is there more than once.
+pub(super) async fn playlist_remove(
+    State(app): AppState,
+    Query(query): Query<PlaylistSongQuery>,
+) -> ApiResult<Status> {
+    let shown = app.list("playlist", &query.playlist).await?;
+    app.api
+        .remove_track_from_playlist(&query.playlist, &query.id)
+        .await?;
+    log::info!(
+        "serve: removed {} from the playlist {}",
+        query.id,
+        app.playlist_name(&query.playlist)
+    );
+    app.read_again("playlist", query.playlist, shown);
+    app.library_moved(None);
+    Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+pub(super) struct PlaylistNewQuery {
+    pub(super) name: String,
+    /// The song it starts with.
+    pub(super) id: String,
+}
+
+/// A new playlist of the listener's with one song in it.
+pub(super) async fn playlist_new(
+    State(app): AppState,
+    Query(query): Query<PlaylistNewQuery>,
+) -> ApiResult<Status> {
+    let name = query.name.trim();
+    if name.is_empty() {
+        return Err(anyhow!("The playlist needs a name").into());
+    }
+    let playlist = app.api.create_playlist(name).await?;
+    log::info!("serve: made the playlist {name}");
+    // there already even if the song does not go in, so the library is read either way
+    let added = app.api.add_track_to_playlist(&playlist, &query.id).await;
+    let shown = locked(&app.library).as_ref().map(|(_, list)| list.clone());
+    if let Some(shown) = shown {
+        let reader = app.clone();
+        tokio::spawn(async move { reader.library_again(shown).await });
+    }
+    if let Err(error) = added {
+        return Err(anyhow!("Made {name}, but the song did not go in: {error:#}").into());
+    }
+    Ok(Json(app.status()))
+}
+
+pub(super) async fn albums(State(app): AppState) -> ApiResult<Arc<Vec<SavedDto>>> {
+    Ok(Json(app.saved(Saves::Albums).await?))
+}
+
+pub(super) async fn artists(State(app): AppState) -> ApiResult<Arc<Vec<SavedDto>>> {
+    Ok(Json(app.saved(Saves::Artists).await?))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SaveQuery {
+    pub(super) id: String,
+    pub(super) saved: bool,
+}
+
+/// An album into the Library's saved ones or out of them, which are read again after it.
+pub(super) async fn album_save(
+    State(app): AppState,
+    Query(query): Query<SaveQuery>,
+) -> ApiResult<Status> {
+    app.api.set_album_saved(&query.id, query.saved).await?;
+    app.saves_moved(Saves::Albums);
+    Ok(Json(app.status()))
+}
+
+/// Follows an artist, or no longer.
+pub(super) async fn artist_follow(
+    State(app): AppState,
+    Query(query): Query<SaveQuery>,
+) -> ApiResult<Status> {
+    app.api.set_artist_saved(&query.id, query.saved).await?;
+    app.saves_moved(Saves::Artists);
+    Ok(Json(app.status()))
+}

@@ -17,6 +17,10 @@ crates/music/ sound/     provider traits and models; decoders, output, equalizer
 crates/lyrics/ lyric-sources/ logic/ widevine/
 ```
 
+`src/serve.rs` holds the backend's state (`App`, `Inner`) and `serve/` what it does, a file for each part: `queue` (what plays and
+comes next), `follow` (keeping up with Soloist's own queue), `connect`, `lists`, `library`, `words` (lyrics), `sleep`, `warm` (the
+stash), `life`, and the endpoints in `api`, `pages` and `system`.
+
 Everything but `crates/sonorad` is Sonora's, taken at the upstream commit `UPSTREAM` names, with changes in `music`, `soloist`,
 `sound` and `spotify`. Keep those changes small and the paths as they are, so upstream's later changes still apply as patches.
 

@@ -179,7 +179,7 @@ Channel. It takes a downloaded `.ipk` as a second argument too.
 
 | Path | What it is |
 | --- | --- |
-| `crates/sonorad/src` | the backend: `serve.rs` (API, queue, Connect, the app's lifetime), `setup.rs` (the first start), `lossless.rs` (the add-on), `update.rs` |
+| `crates/sonorad/src` | the backend: `serve.rs` (its state and start) with `serve/` (API, queue, library, Connect, the app's lifetime), `setup.rs` (the first start), `lossless.rs` (the add-on), `update.rs` |
 | `crates/sonorad/ui-src` | the TV's UI in parts, which every build joins into `ui/app.js` (`tools/join_ui.py`) |
 | `crates/sonorad/ui` | its page and styles, the splash, the logo (`logo.svg`) and the phone's page for the API key (`key.html`) |
 | `crates/sonorad/webos` | the app: loader, `bin/start.sh`, Soloist's scripts, `build_ipk.py`, `build_lossless.py`, `render_icons.py` |
