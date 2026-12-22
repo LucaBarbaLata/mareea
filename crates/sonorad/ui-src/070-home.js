@@ -169,6 +169,18 @@
     forgetCards(box);
   }
 
+  // Does `what` after `ms`, or once the keys rest for a moment, so it does not hold up a walk over Home:
+  // at the latest REST_LATEST after that.
+  var REST = 700, REST_LATEST = 8000;
+  function whenResting(what, ms) {
+    var from = Date.now() + ms;
+    setTimeout(function look() {
+      var busy = REST - (Date.now() - lastInput);
+      if (busy > 0 && Date.now() - from < REST_LATEST) { setTimeout(look, busy); return; }
+      what();
+    }, ms);
+  }
+
   var homeAskedAt = -1;
   // Home that did not load is asked for again by itself, less and less often.
   var HOME_AGAIN = [3000, 6000, 12000, 30000];
@@ -213,9 +225,9 @@
             ', dom ready ' + (pt.domContentLoadedEventEnd - pt.navigationStart) + ', home asked ' + homeAskedAt + ' (data ' + data + ', rows ' + built + '), home drawn ' + drawn + ' ms, fonts ' + fonts + net);
         });
       }
-      // the library and the genres are read while Home is looked at, so their tabs open at once
-      setTimeout(function () { loadLibrary(); }, 1500);
-      setTimeout(function () { loadGenres(); }, 2500);
+      // the library and the genres are drawn while Home is looked at, so their tabs open at once
+      whenResting(loadLibrary, 3000);
+      whenResting(loadGenres, 4500);
       if (!document.activeElement || document.activeElement === document.body) focus($('hero-play'));
     }).catch(function (e) {
       // with sonorad away, its coming back asks (online())

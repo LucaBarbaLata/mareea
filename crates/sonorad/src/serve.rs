@@ -129,6 +129,11 @@ const LYRICS_KEPT: usize = 50;
 const APP: &str = "com.lucariki.mareea";
 /// What is in front instead of Mareea without the app having been left.
 const SCREEN_SAVER_APP: &str = "com.webos.app.screensaver";
+/// How long the read-ahead waits once Home is read, and between one list and the next, when the last run
+/// stashed what it reads: all of it can be shown already, and reading it takes the TV's processor from
+/// the first look at Home.
+const READ_AHEAD_AFTER: Duration = Duration::from_secs(8);
+const READ_AHEAD_PAUSE: Duration = Duration::from_millis(500);
 /// How many songs of the queue the UI lists.
 const QUEUE_SHOWN: usize = 60;
 
@@ -824,6 +829,13 @@ pub async fn run(
         if let Err(error) = liked.read_home().await {
             log::warn!("serve: cannot read the home feed ahead: {error:#}");
         }
+        let pause = match locked(&liked.library).is_some() {
+            true => READ_AHEAD_PAUSE,
+            false => Duration::ZERO,
+        };
+        if !pause.is_zero() {
+            tokio::time::sleep(READ_AHEAD_AFTER).await;
+        }
         match liked.api.saved_tracks().await {
             Ok(list) => {
                 let ids: HashSet<String> = list.iter().filter_map(|t| t.id.clone()).collect();
@@ -849,6 +861,7 @@ pub async fn run(
             }
             Err(error) => log::warn!("serve: cannot read liked songs: {error:#}"),
         }
+        tokio::time::sleep(pause).await;
         // the last run's, if it stashed them, which a UI may have been answered already
         let shown = locked(&liked.library)
             .as_ref()
@@ -868,6 +881,7 @@ pub async fn run(
         }
         let mut read = 0;
         for list in library.iter().take(WARM_PLAYLISTS) {
+            tokio::time::sleep(pause).await;
             match liked.fetch_list("playlist", &list.id).await {
                 Ok(_) => read += 1,
                 Err(error) => log::debug!("serve: cannot read ahead {}: {error:#}", list.id),
@@ -880,6 +894,7 @@ pub async fn run(
             Err(error) => log::warn!("serve: cannot read the genres ahead: {error:#}"),
         }
         for what in [Saves::Albums, Saves::Artists] {
+            tokio::time::sleep(pause).await;
             let path = what.path();
             let shown = locked(liked.saves(what))
                 .as_ref()
