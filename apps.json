@@ -12,21 +12,21 @@
       "id": "com.lucariki.mareea",
       "title": "Mareea",
       "iconUri": "https://raw.githubusercontent.com/LucaBarbaLata/mareea/repo/icon.png",
-      "manifestUrl": "https://github.com/LucaBarbaLata/mareea/releases/download/v1.6.0/com.lucariki.mareea.manifest.json",
+      "manifestUrl": "https://github.com/LucaBarbaLata/mareea/releases/download/v1.7.0/com.lucariki.mareea.manifest.json",
       "manifest": {
         "id": "com.lucariki.mareea",
-        "version": "1.6.0",
+        "version": "1.7.0",
         "type": "web",
         "title": "Mareea",
         "appDescription": "Spotify made for the couch, on rooted LG TVs",
         "iconUri": "https://raw.githubusercontent.com/LucaBarbaLata/mareea/repo/icon.png",
         "sourceUrl": "https://github.com/LucaBarbaLata/mareea",
         "rootRequired": true,
-        "ipkUrl": "https://github.com/LucaBarbaLata/mareea/releases/download/v1.6.0/com.lucariki.mareea_1.6.0_all.ipk",
+        "ipkUrl": "https://github.com/LucaBarbaLata/mareea/releases/download/v1.7.0/com.lucariki.mareea_1.7.0_all.ipk",
         "ipkHash": {
-          "sha256": "f369fc7df0a6979eb9c053977219eeef536afae3c4e924ea6c18ad09554d2cca"
+          "sha256": "e059e1081532e143d3d3646d9eb6e4fef12da3120a4a26bd02ae6d1a5981f140"
         },
-        "ipkSize": 10839648
+        "ipkSize": 10917854
       },
       "pool": "main",
       "category": "multimedia",
