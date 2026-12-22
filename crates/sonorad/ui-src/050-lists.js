@@ -298,7 +298,7 @@
       if (detail.item !== item) return;
       var box = $('d-list'), had = document.activeElement, scroll = $('main').scrollTop;
       // the row that has the focus, or gets it back once the menu or the player over the page closes
-      var held = [had, menu.open && menu.from, player.open && player.returnFocus].filter(function (el) { return el && box.contains(el); })[0];
+      var held = [had, menu.open && menu.from, undo.on && undo.from, player.open && player.returnFocus].filter(function (el) { return el && box.contains(el); })[0];
       var key = focusKey(held);
       if (held && held.__track && item.kind !== 'artist') {
         // its song may be further up or down now, and the scroll goes with it; gone, the next one has its place
@@ -314,6 +314,7 @@
       drawPlace(placeIn(key));
       var now = byKey(key) || $('d-play');
       if (menu.open && menu.from === held) menu.from = now;
+      if (undo.on && undo.from === held) undo.from = now;
       if (player.open && player.returnFocus === held) player.returnFocus = now;
       if (!had || !had.isConnected) focus(now, true);
       report('ui: ' + path + ' changed, drawn again');

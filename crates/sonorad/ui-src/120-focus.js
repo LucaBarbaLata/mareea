@@ -4,6 +4,7 @@
     if (wizard.open) return false;
     if (el.closest('#menu')) return menu.open;
     if (menu.open) return false;
+    if (el === undo.button) return undo.on;
     var inPlayer = !!el.closest('#player');
     if (outsidePlayer) return !inPlayer;
     if (el.id === 'p-lyrics' && !canAim()) return false;
@@ -133,6 +134,14 @@
 
   document.addEventListener('keydown', function (e) {
     var k = e.keyCode;
+    if (undo.on && !menu.open && !wizard.open && document.activeElement === undo.button) {
+      if (k === KEY.ENTER || k === KEY.BACK || k === KEY.ESC) {
+        e.preventDefault();
+        if (k !== KEY.ENTER) endUndo(); else if (!e.repeat) undo.button.click();
+        return;
+      }
+      endUndo();
+    }
     var dirs = {}; dirs[KEY.LEFT] = 'left'; dirs[KEY.RIGHT] = 'right'; dirs[KEY.UP] = 'up'; dirs[KEY.DOWN] = 'down';
     var media = k === KEY.PLAY || k === KEY.PAUSE || k === KEY.STOP || k === KEY.FF || k === KEY.RW;
     var active = document.activeElement;

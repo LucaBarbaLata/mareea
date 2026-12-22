@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use tower_http::services::ServeDir;
 
 use super::dto::{TrackDto, dto};
+use super::lists::list_key;
 use super::lists::place_of;
 use super::pages::{
     album_save, album_tracks, albums, artist_follow, artist_page, artists, genre_page, genres,
@@ -461,6 +462,8 @@ pub(super) struct LikeQuery {
     pub(super) saved: bool,
     /// The song, else the one playing.
     pub(super) id: Option<String>,
+    /// It was just taken out, and goes back as liked when it was.
+    undo: Option<bool>,
 }
 
 async fn like(State(app): AppState, Query(query): Query<LikeQuery>) -> ApiResult<Status> {
@@ -472,7 +475,20 @@ async fn like(State(app): AppState, Query(query): Query<LikeQuery>) -> ApiResult
             .map(|t| t.id)
             .ok_or_else(|| told("Nothing is playing"))?,
     };
-    app.api.set_track_saved(&id, query.saved).await?;
+    let since = locked(&app.taken)
+        .liked
+        .take()
+        .filter(|(song, _)| *song == id && query.undo == Some(true));
+    match since {
+        Some((_, since)) if query.saved => app.api.restore_saved_track(&id, since).await?,
+        _ => app.api.set_track_saved(&id, query.saved).await?,
+    }
+    if !query.saved {
+        let kept = locked(&app.lists)
+            .get(&list_key("liked", ""))
+            .and_then(|(_, list)| list.iter().find(|t| t.id.as_deref() == Some(&id))?.added_at);
+        locked(&app.taken).liked = kept.map(|since| (id.clone(), since));
+    }
     app.forget_liked();
     {
         let mut saved = locked(&app.saved);

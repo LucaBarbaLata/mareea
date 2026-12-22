@@ -396,6 +396,8 @@ async fn on_made_up_music() {
     };
     let router = routes(app.clone(), crate::guard::Token::of("letmein"))
         .route("/made-up/{name}", axum::routing::get(svg));
+    let liked = app.api.saved_tracks().await.unwrap();
+    *locked(&app.saved) = liked.into_iter().filter_map(|t| t.id).collect();
     tokio::spawn(app.clone().keep_up());
     tokio::spawn(async move {
         // what a player would say: a load plays at once, and the clock runs while it plays

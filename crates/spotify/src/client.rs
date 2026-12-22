@@ -103,6 +103,10 @@ impl MusicApi for LibrespotClient {
         collection2::set_track_saved(&self.session, track_id, saved).await
     }
 
+    async fn restore_saved_track(&self, track_id: &str, added_at: i64) -> Result<()> {
+        collection2::restore_track(&self.session, track_id, added_at).await
+    }
+
     async fn track(&self, track_id: &str) -> Result<Track> {
         collection::track(&self.session, track_id).await
     }

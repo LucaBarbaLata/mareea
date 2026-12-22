@@ -255,12 +255,7 @@
   $('p-like').addEventListener('click', function () {
     replay(this, 'pop');
     var add = !(status && status.liked), id = currentId();
-    delete lists.liked;
-    post('like?saved=' + add).then(function (s) {
-      if (!s) return;
-      likedNow(id, add);
-      toast(add ? 'Added to Liked Songs' : 'Removed from Liked Songs');
-    });
+    likeSong(id, add);
   });
   $('p-lyrics-btn').addEventListener('click', function () {
     // night mode has no lyrics: asking for them leaves it

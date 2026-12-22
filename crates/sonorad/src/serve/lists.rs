@@ -64,6 +64,22 @@ impl App {
     }
 
     /// Reads a collection's tracks fresh and keeps the playable ones for `play`.
+    /// Moves the song `id`, just added at the end of a playlist, up to `row`.
+    pub(super) async fn last_to(&self, playlist: &str, id: &str, row: usize) -> Result<()> {
+        let list = self.api.playlist_tracks(playlist).await?;
+        let seen: Vec<String> = list.into_iter().filter_map(|track| track.id).collect();
+        let last = seen.len().saturating_sub(1);
+        if seen.last().map(String::as_str) != Some(id) {
+            return Err(anyhow!("it is not the last one there"));
+        }
+        let mut wanted = seen.clone();
+        wanted[row.min(last)..].rotate_right(1);
+        match row < last {
+            true => self.api.reorder_playlist(playlist, &seen, &wanted).await,
+            false => Ok(()),
+        }
+    }
+
     pub(super) async fn fetch_list(&self, kind: &str, id: &str) -> Result<Arc<Vec<Track>>> {
         let list = match kind {
             "playlist" => self.api.playlist_tracks(id).await?,

@@ -185,6 +185,12 @@ pub trait MusicApi: Send + Sync {
 
     async fn set_track_saved(&self, track_id: &str, saved: bool) -> Result<()>;
 
+    /// Saves a track again that was just taken out, as saved at `added_at` (in seconds since 1970), so
+    /// it goes back to its old place. A provider that keeps no such date saves it as new.
+    async fn restore_saved_track(&self, track_id: &str, _added_at: i64) -> Result<()> {
+        self.set_track_saved(track_id, true).await
+    }
+
     /// Reads what the file itself says, for a provider whose tracks are files.
     async fn track_tags(&self, _track_id: &str) -> Result<TrackTags> {
         anyhow::bail!("this provider cannot edit tags")

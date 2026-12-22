@@ -193,11 +193,36 @@
   var toastTimer = null;
   function toast(text, ms) {
     var t = $('toast');
+    endUndo();
     t.textContent = text;
     t.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { t.classList.remove('show'); }, ms || 3200);
   }
+
+  // What was taken out can go back while its toast is there. The toast's button has the focus, so OK
+  // undoes it; any other key goes on from `from`, where the focus was.
+  var UNDO_FOR = 6000;
+  var undo = { on: false, from: null, button: h('button', { id: 'undo', class: 'undo focusable', text: 'Undo' }), run: null };
+  function toastUndo(text, run) {
+    toast(text, UNDO_FOR);
+    undo.on = true;
+    undo.run = run;
+    undo.from = document.activeElement;
+    $('toast').appendChild(undo.button);
+    $('toast').classList.add('asks');
+    focus(undo.button, true);
+    setTimeout(function () { if (undo.on && undo.run === run) endUndo(); }, UNDO_FOR);
+  }
+  function endUndo() {
+    if (!undo.on) return;
+    var held = document.activeElement === undo.button, from = refound(undo.from);
+    undo.on = false;
+    undo.from = null;
+    $('toast').classList.remove('asks', 'show');
+    if (held && !menu.open) focus(from && usable(from) ? from : player.open ? $('p-toggle') : activeTab(), true);
+  }
+  undo.button.addEventListener('click', function () { var run = undo.run; endUndo(); run(); });
 
   // The time that many minutes after midnight.
   function timeOf(min) { return Math.floor(min / 60) + ':' + (min % 60 < 10 ? '0' : '') + min % 60; }

@@ -113,7 +113,7 @@
     shelf.drawn = drawn;
     var had = document.activeElement;
     // the card that has the focus, or gets it back once the menu or the player over the page closes
-    var held = [had, menu.open && menu.from, player.open && player.returnFocus].filter(function (el) { return el && grid.contains(el); })[0];
+    var held = [had, menu.open && menu.from, undo.on && undo.from, player.open && player.returnFocus].filter(function (el) { return el && grid.contains(el); })[0];
     var key = focusKey(held), place = held ? [].indexOf.call(grid.children, held) : 0;
     var scroll = $('main').scrollTop;
     forgetCards(grid);
@@ -128,6 +128,7 @@
     if (!found && grid.querySelector('.card')) found = grid.children[Math.min(place, grid.children.length - 1)];   // it is gone: the one in its place
     if (held !== had) {
       if (menu.open && menu.from === held) menu.from = found;
+      if (undo.on && undo.from === held) undo.from = found;
       if (player.open && player.returnFocus === held) player.returnFocus = found;
       return;
     }
@@ -188,7 +189,7 @@
       var kept = keptOf(item);   // the shelf may have been read again meanwhile
       if (save) kept[item.id] = kept[item.id] || {}; else delete kept[item.id];
       drawSave();
-      if (item.kind === 'artist') toast(save ? 'Following ' + item.name : 'No longer following ' + item.name);
-      else toast(save ? 'Saved to your ' + item.kind + 's' : 'Removed from your ' + item.kind + 's');
+      if (save) toast(item.kind === 'artist' ? 'Following ' + item.name : 'Saved to your ' + item.kind + 's');
+      else toastUndo(item.kind === 'artist' ? 'No longer following ' + item.name : 'Removed from your ' + item.kind + 's', function () { saveItem(item, true); });
     });
   }

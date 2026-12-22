@@ -265,7 +265,7 @@
     var rows = [
       { key: 'next', icon: 'next', label: 'Play next', run: function () { queueSong(t, true); } },
       { key: 'queue', icon: 'queue-add', label: 'Add to queue', run: function () { queueSong(t, false); } },
-      { key: 'like', icon: liked ? 'heart-solid' : 'heart', label: liked ? 'Remove from Liked Songs' : 'Add to Liked Songs', run: function () { likeSong(t, !liked); } },
+      { key: 'like', icon: liked ? 'heart-solid' : 'heart', label: liked ? 'Remove from Liked Songs' : 'Add to Liked Songs', run: function () { closeMenu(); likeSong(t.id, !liked); } },
       { key: 'playlist', icon: 'playlist-add', label: 'Add to playlist', more: true, run: menuPlaylists },
       menu.list ? { key: 'remove', icon: 'playlist-remove', label: 'Remove from this playlist', run: function () { removeFromPlaylist(t, menu.list); } } : null,
       { key: 'radio', icon: 'radio', label: 'Go to song radio', run: function () { songRadio(t); } }
@@ -336,7 +336,11 @@
   function removeFromPlaylist(t, p) {
     closeMenu();
     post('playlist/remove?playlist=' + encodeURIComponent(p.id) + '&id=' + encodeURIComponent(t.id)).then(function (s) {
-      if (s) toast('Removed from ' + p.name);
+      if (s) toastUndo('Removed from ' + p.name, function () {
+        post('playlist/add?playlist=' + encodeURIComponent(p.id) + '&id=' + encodeURIComponent(t.id) + '&undo=true').then(function (s) {
+          if (s) toast('Back in ' + p.name);
+        });
+      });
     });
   }
 
@@ -349,12 +353,14 @@
     });
   }
 
-  function likeSong(t, saved) {
-    closeMenu();
-    post('like?saved=' + saved + '&id=' + encodeURIComponent(t.id)).then(function (s) {
+  // `back`: it was just taken out, and goes back to its place.
+  function likeSong(id, saved, back) {
+    delete lists.liked;
+    post('like?saved=' + saved + '&id=' + encodeURIComponent(id) + (back ? '&undo=true' : '')).then(function (s) {
       if (!s) return;
-      likedNow(t.id, saved);
-      toast(saved ? 'Added to Liked Songs' : 'Removed from Liked Songs');
+      likedNow(id, saved);
+      if (saved) toast(back ? 'Back in Liked Songs' : 'Added to Liked Songs');
+      else toastUndo('Removed from Liked Songs', function () { likeSong(id, true, true); });
     });
   }
 

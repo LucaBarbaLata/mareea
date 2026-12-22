@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use http::header::{ACCEPT, CONTENT_TYPE};
@@ -55,6 +55,20 @@ pub async fn set_track_saved(session: &Session, track_id: &str, saved: bool) -> 
     .await
 }
 
+/// Saves a track with the date it had been saved at before.
+pub async fn restore_track(session: &Session, track_id: &str, added_at: i64) -> Result<()> {
+    let added_at = added_at
+        .try_into()
+        .context("the date exceeds the collection timestamp range")?;
+    write(
+        session,
+        COLLECTION,
+        &format!("spotify:track:{track_id}"),
+        Some(added_at),
+    )
+    .await
+}
+
 pub async fn set_album_saved(session: &Session, album_id: &str, saved: bool) -> Result<()> {
     set_saved(
         session,
@@ -76,21 +90,31 @@ pub async fn set_artist_saved(session: &Session, artist_id: &str, saved: bool) -
 }
 
 async fn set_saved(session: &Session, set: &str, uri: &str, saved: bool) -> Result<()> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("cannot read the current time")?;
     let added_at = match saved {
-        true => now
-            .as_secs()
-            .try_into()
-            .context("current time exceeds the collection timestamp range")?,
-        false => 0,
+        true => Some(
+            now()?
+                .as_secs()
+                .try_into()
+                .context("current time exceeds the collection timestamp range")?,
+        ),
+        false => None,
     };
+    write(session, set, uri, added_at).await
+}
 
+fn now() -> Result<Duration> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("cannot read the current time")
+}
+
+/// Has `uri` in the set as added at `added_at`, or out of it.
+async fn write(session: &Session, set: &str, uri: &str, added_at: Option<i32>) -> Result<()> {
+    let now = now()?;
     let mut item = Writer::default();
     item.string(ITEM_URI, uri);
-    item.int32(ITEM_ADDED_AT, added_at);
-    item.bool(ITEM_REMOVED, !saved);
+    item.int32(ITEM_ADDED_AT, added_at.unwrap_or(0));
+    item.bool(ITEM_REMOVED, added_at.is_none());
 
     let sequence = UPDATE.fetch_add(1, Ordering::Relaxed);
     let update_id = format!(

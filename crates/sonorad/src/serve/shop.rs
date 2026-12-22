@@ -54,6 +54,8 @@ impl Player for Deck {
 
 /// How many pins it takes, as few as Spotify does.
 const PINS: usize = 4;
+/// When the first of the Liked Songs was liked.
+const LIKED_LAST: i64 = 1_790_000_000;
 const NOTHING: &str = "the made-up Spotify has nothing of this";
 const ARTISTS: [&str; 6] = [
     "Paper Lanterns",
@@ -84,6 +86,10 @@ pub(super) struct Shop {
     albums: Mutex<Vec<String>>,
     artists: Mutex<Vec<String>>,
     pins: Mutex<Vec<String>>,
+    /// The Liked Songs, with when they were liked.
+    liked: Mutex<Vec<(String, i64)>>,
+    /// The songs of the playlists that were changed.
+    songs: Mutex<HashMap<String, Vec<String>>>,
     /// Set, most of it cannot be reached. A search for `broken` sets it, one for `mended` ends it.
     down: AtomicBool,
 }
@@ -112,6 +118,12 @@ impl Default for Shop {
             albums: Mutex::new(vec!["al0".to_owned(), "al7".to_owned(), "al14".to_owned()]),
             artists: Mutex::new(vec!["ar1".to_owned(), "ar3".to_owned()]),
             pins: Mutex::default(),
+            liked: Mutex::new(
+                (0..320)
+                    .map(|n| (format!("s{}", n * 7), LIKED_LAST - n as i64 * 86_400))
+                    .collect(),
+            ),
+            songs: Mutex::default(),
             down: AtomicBool::new(false),
         }
     }
@@ -145,6 +157,11 @@ pub(super) fn song(id: &str) -> Track {
 /// A song for each letter.
 pub(super) fn songs(letters: &str) -> Vec<Track> {
     letters.chars().map(|c| song(&c.to_string())).collect()
+}
+
+/// The song `id` stands for: `s<n>` is `made(n)`, anything else is `song`.
+fn known(id: &str) -> Track {
+    number(id, "s").map_or_else(|_| song(id), made)
 }
 
 /// The `n`th song of the made-up catalogue, `s<n>`: on the album `n / 10`, whose artist is `n / 10 % 6`.
@@ -213,6 +230,14 @@ fn number(id: &str, kind: &str) -> Result<usize> {
 }
 
 impl Shop {
+    async fn change(&self, id: &str, how: impl FnOnce(&mut Vec<String>)) -> Result<()> {
+        let mut songs = self.playlist_tracks(id).await?;
+        let mut ids = songs.drain(..).filter_map(|song| song.id).collect();
+        how(&mut ids);
+        locked(&self.songs).insert(id.to_owned(), ids);
+        Ok(())
+    }
+
     fn up(&self) -> Result<()> {
         match self.down.load(Ordering::Relaxed) {
             true => Err(anyhow!("error sending request for url: dns error")),
@@ -286,17 +311,27 @@ impl MusicApi for Shop {
         Ok(ids.into_iter().map(|id| (id.clone(), cover(&id))).collect())
     }
     async fn saved_tracks(&self) -> Result<Vec<Track>> {
-        let liked = |n: usize| Track {
-            added_at: Some(1_790_000_000 - n as i64 * 86_400),
-            ..made(n * 7)
+        let liked = locked(&self.liked).clone();
+        let track = |(id, at): (String, i64)| {
+            let mut track = known(&id);
+            track.added_at = Some(at);
+            track
         };
-        Ok((0..320).map(liked).collect())
+        Ok(liked.into_iter().map(track).collect())
     }
-    async fn set_track_saved(&self, _: &str, _: bool) -> Result<()> {
+    async fn set_track_saved(&self, id: &str, saved: bool) -> Result<()> {
+        locked(&self.liked).retain(|(song, _)| song != id);
+        match saved {
+            true => self.restore_saved_track(id, LIKED_LAST + 3_600).await,
+            false => Ok(()),
+        }
+    }
+    async fn restore_saved_track(&self, id: &str, at: i64) -> Result<()> {
+        locked(&self.liked).push((id.to_owned(), at));
         Ok(())
     }
     async fn track(&self, id: &str) -> Result<Track> {
-        Ok(number(id, "s").map_or_else(|_| song(id), made))
+        Ok(known(id))
     }
     async fn track_playcount(&self, _: &str) -> Result<Option<u64>> {
         Ok(None)
@@ -391,11 +426,23 @@ impl MusicApi for Shop {
     async fn set_playlist_public(&self, _: &str, _: bool) -> Result<()> {
         Ok(())
     }
-    async fn add_track_to_playlist(&self, _: &str, _: &str) -> Result<()> {
-        Ok(())
+    async fn add_track_to_playlist(&self, id: &str, track: &str) -> Result<()> {
+        self.change(id, |songs| songs.push(track.to_owned())).await
     }
-    async fn remove_track_from_playlist(&self, _: &str, _: &str) -> Result<()> {
-        Ok(())
+    async fn remove_track_from_playlist(&self, id: &str, track: &str) -> Result<()> {
+        self.change(id, |songs| {
+            if let Some(at) = songs.iter().position(|song| song == track) {
+                songs.remove(at);
+            }
+        })
+        .await
+    }
+    async fn reorder_playlist(&self, id: &str, seen: &[String], wanted: &[String]) -> Result<()> {
+        self.change(id, |songs| {
+            assert_eq!(songs, seen);
+            *songs = wanted.to_vec();
+        })
+        .await
     }
     async fn saved_albums(&self) -> Result<Vec<Album>> {
         self.up()?;
@@ -464,6 +511,9 @@ impl MusicApi for Shop {
     }
     async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>> {
         self.up()?;
+        if let Some(songs) = locked(&self.songs).get(id) {
+            return Ok(songs.iter().map(|id| known(id)).collect());
+        }
         if id == "mix" {
             return Ok(songs("abcd"));
         }

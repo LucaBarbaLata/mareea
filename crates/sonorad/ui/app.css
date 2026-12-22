@@ -483,6 +483,9 @@ body.lite .ly.far { filter: none; opacity: .4; }
   opacity: 0; transition: opacity .25s var(--ease), transform .35s var(--spring); pointer-events: none;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.asks { padding: 10px 10px 10px 26px; pointer-events: auto; white-space: nowrap; }
+.undo { margin-left: 22px; padding: 9px 22px; border-radius: 999px; background: var(--ink); color: var(--void); font-size: 20px; font-weight: 600; }
+.undo:focus { box-shadow: var(--ring); }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }

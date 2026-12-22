@@ -296,12 +296,22 @@ type GenrePage = (Instant, Arc<GenreDto>);
 /// A lyrics sheet and when it was found.
 type Sheet = (Instant, Arc<LyricsDto>);
 
+/// What was taken out last of Liked Songs and of a playlist, for Undo to put back where it was.
+#[derive(Default)]
+struct Taken {
+    /// The song, and when it had been liked.
+    liked: Option<(String, i64)>,
+    /// The playlist, the song and its row there.
+    listed: Option<(String, String, usize)>,
+}
+
 struct App {
     me: MeDto,
     api: Arc<dyn MusicApi>,
     player: Box<dyn Player>,
     inner: Mutex<Inner>,
     saved: Mutex<HashSet<String>>,
+    taken: Mutex<Taken>,
     lyric_sources: Vec<Arc<dyn LyricsProvider>>,
     lyrics_cache: Mutex<HashMap<String, Sheet>>,
     /// Track lists the UI was shown, by `list_key`, so playing from one starts at once and with
@@ -450,6 +460,7 @@ impl App {
                 local_at: None,
             }),
             saved: Mutex::new(HashSet::new()),
+            taken: Mutex::default(),
             lyric_sources: lyric_sources(),
             lyrics_cache: Mutex::new(HashMap::new()),
             lists: Mutex::new(HashMap::new()),

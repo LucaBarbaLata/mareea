@@ -308,6 +308,8 @@ pub(super) async fn track_info(
 pub(super) struct PlaylistSongQuery {
     pub(super) playlist: String,
     pub(super) id: String,
+    /// For adding: it was just taken out, and goes back to its place.
+    pub(super) undo: Option<bool>,
 }
 
 /// A song into one of the listener's playlists, unless it is there already. The kept list is
@@ -318,15 +320,21 @@ pub(super) async fn playlist_add(
 ) -> ApiResult<Status> {
     let name = app.playlist_name(&query.playlist);
     let shown = app.list("playlist", &query.playlist).await?;
-    if shown
-        .iter()
-        .any(|t| t.id.as_deref() == Some(query.id.as_str()))
-    {
+    let back = locked(&app.taken).listed.take().filter(|(list, song, _)| {
+        query.undo == Some(true) && (list, song) == (&query.playlist, &query.id)
+    });
+    let there = |t: &Track| t.id.as_deref() == Some(query.id.as_str());
+    if back.is_none() && shown.iter().any(there) {
         return Err(told(format!("Already in {name}")).into());
     }
     app.api
         .add_track_to_playlist(&query.playlist, &query.id)
         .await?;
+    if let Some((_, _, row)) = back
+        && let Err(error) = app.last_to(&query.playlist, &query.id, row).await
+    {
+        log::warn!("serve: {} stays at the end of {name}: {error:#}", query.id);
+    }
     log::info!("serve: added {} to the playlist {name}", query.id);
     app.read_again("playlist", query.playlist, shown);
     app.library_moved(None);
@@ -342,6 +350,10 @@ pub(super) async fn playlist_remove(
     app.api
         .remove_track_from_playlist(&query.playlist, &query.id)
         .await?;
+    locked(&app.taken).listed = shown
+        .iter()
+        .position(|t| t.id.as_deref() == Some(query.id.as_str()))
+        .map(|row| (query.playlist.clone(), query.id.clone(), row));
     log::info!(
         "serve: removed {} from the playlist {}",
         query.id,
