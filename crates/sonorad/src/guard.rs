@@ -102,7 +102,7 @@ fn entry<'a>(
             .split('&')
             .any(|pair| pair.split_once('=') == Some((name, value)))
     };
-    if local && (!asks || secret.is_some_and(|secret| brings("key", secret))) {
+    if local && secret.is_some_and(|secret| brings("key", secret)) {
         return Entry::Open;
     }
     let cookie = |pair: &str| pair.trim().split_once('=') == Some((COOKIE, token));
@@ -111,6 +111,7 @@ fn entry<'a>(
     }
     match brings("token", token) {
         true => Entry::WithCookie,
+        false if local && !asks => Entry::Open,
         false => Entry::Refused,
     }
 }
@@ -199,6 +200,8 @@ mod tests {
         assert_eq!(come(true, "/api/play", "id=1&key=run", ""), Entry::Open);
         assert_eq!(come(true, "/ws", "key=run", ""), Entry::Open);
         assert_eq!(come(true, "/hi/home.svg", "", ""), Entry::Open);
+        // a browser on the machine itself: the page it opens has to leave it the cookie
+        assert_eq!(come(true, "/", "token=token", ""), Entry::WithCookie);
     }
 
     #[test]
