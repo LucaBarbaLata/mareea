@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use music::{
-    Lyrics, LyricsHit, LyricsProvider, LyricsQuery, LyricsWord, MusicApi, Track, TrackKey,
+    Lyrics, LyricsHit, LyricsLine, LyricsProvider, LyricsQuery, LyricsWord, MusicApi, Track,
+    TrackKey,
 };
 
 /// How many Liked Songs are looked at unless told otherwise, spread over all of them.
@@ -30,6 +31,13 @@ const STREWN: i64 = 800;
 const FAR: i64 = 1500;
 /// A distance nobody sees.
 const CLOSE: i64 = 40;
+/// Words closer together than this were not sung but written down wrongly: so many of them in a row,
+/// or a whole line of them on average.
+const CRAMMED: Duration = Duration::from_millis(60);
+const CRAMMED_RUN: usize = 3;
+const CRAMMED_LINE: Duration = Duration::from_millis(70);
+/// A sheet with more than one such line in this many is wrong in the others as well.
+const SOUND: usize = 20;
 
 /// The sheet to show of the `ranked` ones: the first that keeps a steady distance from Spotify's
 /// among those timed as finely as the best, moved onto Spotify's timing. Without Spotify's sheet, or
@@ -72,6 +80,71 @@ pub fn aligned(ranked: &[LyricsHit]) -> Option<LyricsHit> {
         hit.lyrics = moved(&hit.lyrics, -gap.median);
     }
     Some(hit)
+}
+
+/// Takes out the word times nobody can sing. LrcLib has sheets anyone can send in, and in some the
+/// words of a line all light up at once, or half of them after a pause. Such a line is left to its
+/// own start and end, and a sheet with too many of them is no longer one timed word by word, so a
+/// better one is shown before it. Sources that answer for their sheets (`trust`) are left alone.
+pub fn plausible(hits: &mut [LyricsHit]) {
+    for hit in hits.iter_mut().filter(|hit| hit.trust == 0) {
+        let Lyrics::Synced { lines } = &hit.lyrics else {
+            continue;
+        };
+        let wrong = |line: &LyricsLine| {
+            let lanes = line.secondary.iter().map(|lane| &lane.words);
+            std::iter::once(&line.words)
+                .chain(lanes)
+                .flatten()
+                .any(|words| crammed(words))
+        };
+        let worded = lines.iter().filter(|line| line.worded()).count();
+        let broken = lines.iter().filter(|line| wrong(line)).count();
+        if broken == 0 {
+            continue;
+        }
+        let all = broken * SOUND > worded;
+        log::debug!(
+            "lyrics: {broken} of {worded} lines of {}'s {} have impossible word times",
+            hit.source,
+            hit.title
+        );
+        let mut lines = lines.to_vec();
+        for line in lines.iter_mut().filter(|line| all || wrong(line)) {
+            line.words = None;
+            for lane in &mut line.secondary {
+                lane.words = None;
+            }
+        }
+        hit.lyrics = Lyrics::Synced {
+            lines: lines.into(),
+        };
+    }
+}
+
+/// Whether the words of a line follow each other faster than anyone sings.
+fn crammed(words: &[LyricsWord]) -> bool {
+    let starts: Vec<Duration> = words
+        .iter()
+        .filter(|word| !word.text.trim().is_empty())
+        .map(|word| word.start)
+        .collect();
+    let (Some(first), Some(last)) = (starts.first(), starts.last()) else {
+        return false;
+    };
+    let steps = starts.len() as u32 - 1;
+    if steps < 2 {
+        return false;
+    }
+    let mut run = 0;
+    let hurried = starts.windows(2).any(|pair| {
+        run = match pair[1].saturating_sub(pair[0]) < CRAMMED {
+            true => run + 1,
+            false => 0,
+        };
+        run >= CRAMMED_RUN
+    });
+    hurried || last.saturating_sub(*first) < CRAMMED_LINE * steps
 }
 
 /// The same lyrics, every time in them `by` ms later (earlier below 0).
@@ -249,4 +322,63 @@ fn starts(lyrics: &Lyrics) -> HashMap<String, Vec<i64>> {
         }
     }
     starts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sheet of `good` lines sung a word every 300 ms and `bad` ones sung all at once.
+    fn sheet(good: usize, bad: usize, trust: u32) -> LyricsHit {
+        let line = |at: usize, step: u64| {
+            let start = Duration::from_secs(at as u64 * 5);
+            let word = |n: u64| LyricsWord {
+                start: start + Duration::from_millis(n * step),
+                end: start + Duration::from_millis(n * step),
+                text: format!("w{n} "),
+            };
+            LyricsLine {
+                start,
+                text: "w0 w1 w2 w3 w4".to_owned(),
+                words: Some((0..5).map(word).collect()),
+                ..LyricsLine::default()
+            }
+        };
+        let lines: Vec<LyricsLine> = (0..good + bad)
+            .map(|at| line(at, if at < good { 300 } else { 20 }))
+            .collect();
+        LyricsHit {
+            source: "LrcLib",
+            trust,
+            lyrics: Lyrics::Synced {
+                lines: lines.into(),
+            },
+            instrumental: false,
+            title: "Song".to_owned(),
+            artist: "Artist".to_owned(),
+            album: None,
+            duration: None,
+            writers: Vec::new(),
+        }
+    }
+
+    fn worded(hit: &LyricsHit) -> usize {
+        let Lyrics::Synced { lines } = &hit.lyrics else {
+            return 0;
+        };
+        lines.iter().filter(|line| line.worded()).count()
+    }
+
+    #[test]
+    fn word_times_nobody_can_sing_are_left_out() {
+        let mut hits = [
+            sheet(40, 0, 0),
+            sheet(40, 1, 0),
+            sheet(38, 6, 0),
+            sheet(38, 6, 25),
+        ];
+        plausible(&mut hits);
+        let left: Vec<usize> = hits.iter().map(worded).collect();
+        assert_eq!(left, [40, 40, 0, 44], "the last source answers for its own");
+    }
 }

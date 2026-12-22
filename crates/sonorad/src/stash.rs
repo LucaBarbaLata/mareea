@@ -17,8 +17,9 @@ use anyhow::{Context as _, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-/// Raised whenever what serve stashes changes shape, so a stash of another shape is left unread.
-const VERSION: u32 = 1;
+/// Raised whenever what serve stashes changes shape, so a stash of another shape is left unread, or
+/// when what older ones hold is not to be shown any more (2: lyrics with impossible word times).
+const VERSION: u32 = 2;
 const FILE: &str = ".cache/sonora/sonorad-stash.json";
 
 /// What this process wrote last, as a hash, so the same stash is not written again.

@@ -93,6 +93,7 @@ impl App {
             }
         }
         let priority: Vec<String> = LYRICS_PRIORITY.iter().map(|s| (*s).to_owned()).collect();
+        crate::sheets::plausible(&mut hits);
         let ranked = logic::lyrics::ordered(&query, hits, &priority, true);
         let shown = crate::sheets::aligned(&ranked);
         let mut sheet = lyrics_dto(&id, shown.as_ref());
