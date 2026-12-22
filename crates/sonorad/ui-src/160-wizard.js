@@ -135,7 +135,7 @@
 
   function losslessDo(what) {
     clearTimeout(wizard.timer);
-    ask('lossless/' + what, {}).then(losslessPage).catch(function (e) { toast(e.message, 6000); watchLossless(); });
+    ask('lossless/' + what, {}).then(losslessPage).catch(function (e) { toast(said(e), 6000); watchLossless(); });
   }
   function watchLossless() {
     clearTimeout(wizard.timer);

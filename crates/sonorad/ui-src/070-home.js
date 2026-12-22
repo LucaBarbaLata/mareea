@@ -125,7 +125,8 @@
     }).catch(function (e) {
       // with sonorad away, its coming back asks (online())
       if (!reachable) { $('sections').innerHTML = ''; return; }
-      if (!homeTries) toast('Home did not load, trying again: ' + e.message);
+      var button = failed($('sections'), 'Home', e, loadHome);
+      if (focusLost()) focus(button);
       homeTimer = setTimeout(function () { if (!homeLoaded) loadHome(); }, HOME_AGAIN[Math.min(homeTries++, HOME_AGAIN.length - 1)]);
     });
   }

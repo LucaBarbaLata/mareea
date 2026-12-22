@@ -70,9 +70,10 @@
       });
     }).catch(function (e) {
       if (detail.item !== item) return;
-      box.innerHTML = '';
       box.className = 'tracklist';
-      box.appendChild(h('div', { class: 'empty', text: 'Could not load the songs: ' + e.message }));
+      var what = item.kind === 'radio' ? 'This radio' : item.kind === 'liked' ? 'Liked Songs' : 'This ' + KIND[item.kind].toLowerCase();
+      var button = failed(box, what, e, function () { openItem(item, { back: { scroll: 0 } }); });
+      if (focusLost() || document.activeElement === $('d-play')) focus(button);
     });
   }
 

@@ -94,13 +94,13 @@
     startedAt = Date.now();
     var bridge = luna('luna://org.webosbrew.hbchannel.service/exec', { command: START }, function (reply, raw) {
       if (reply.returnValue === false) {
-        splashSay('Homebrew Channel could not start sonorad: ' + (reply.errorText || raw) + '. Is the TV still rooted?');
+        splashSay('Homebrew Channel could not start the music service: ' + (reply.errorText || raw) + '. Is the TV still rooted?');
         return;
       }
       secretFrom(reply);
       if (!execAt) execAt = Date.now();
     });
-    if (!bridge && FROM_APP) splashSay('This TV gives the app no Luna bridge, so it cannot start sonorad.');
+    if (!bridge && FROM_APP) splashSay('This TV does not let the app start its music service.');
   }
   function untilAnswering(then, first) {
     var x = new XMLHttpRequest();
@@ -120,7 +120,7 @@
     function again() {
       var now = Date.now();
       if (now - startedAt > START_AGAIN) startSonorad();
-      if (now - launchedAt > SLOW) splashSay('sonorad has not answered for ' + Math.round((now - launchedAt) / 1000) + ' seconds. See /tmp/mareea.log on the TV.');
+      if (now - launchedAt > SLOW) splashSay('The music service has not answered for ' + Math.round((now - launchedAt) / 1000) + ' seconds. If this goes on, restart the TV.');
       setTimeout(function () { untilAnswering(then, false); }, POLL);
     }
   }

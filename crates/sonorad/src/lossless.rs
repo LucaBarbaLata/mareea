@@ -111,10 +111,10 @@ impl Lossless {
     /// Takes the API key the listener pasted, on the TV or on their phone.
     pub fn take_key(&self, key: &str) -> Result<()> {
         let key = key.trim();
-        ensure!(!key.is_empty(), "paste the API key first");
+        ensure!(!key.is_empty(), "Paste the API key first");
         ensure!(
             key.len() <= KEY_LIMIT && !key.contains(char::is_whitespace),
-            "that does not look like an API key"
+            "That does not look like an API key"
         );
         let mut now = self.now();
         now.key = Some(key.to_owned());
@@ -129,7 +129,7 @@ impl Lossless {
         F: Future<Output = Result<(), String>> + Send + 'static,
     {
         let mut now = self.now();
-        ensure!(now.stage == Stage::Idle, "it is still at the last step");
+        ensure!(now.stage == Stage::Idle, "It is still at the last step");
         now.stage = stage;
         now.percent = 0;
         now.trouble = None;
@@ -186,7 +186,7 @@ impl Lossless {
         ended: impl FnOnce(bool) + Send + 'static,
     ) -> Result<()> {
         let Some(key) = self.now().key.clone() else {
-            bail!("the API key is missing");
+            bail!("The API key is missing");
         };
         let lossless = self.clone();
         self.begin(Stage::Pairing, async move {

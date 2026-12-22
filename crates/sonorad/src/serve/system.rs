@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use super::api::{ApiResult, AppState, qr_svg};
+use super::api::{ApiResult, AppState, qr_svg, told};
 use super::{App, settings_json};
 use crate::about::{self, About};
 use crate::lossless::{LosslessDto, Stage};
@@ -84,16 +84,18 @@ pub(super) async fn lossless_status(State(app): AppState) -> ApiResult<LosslessD
 
 pub(super) async fn lossless_install(State(app): AppState) -> ApiResult<LosslessDto> {
     let installed = app.clone();
-    app.lossless.install(move |paired| {
-        if !paired {
-            return;
-        }
-        if let Err(error) = soloist::enable(true) {
-            log::warn!("lossless: cannot switch Soloist on: {error:#}");
-        }
-        installed.lossless.stand(Stage::Ready);
-        tokio::spawn(installed.restart("lossless is set up"));
-    })?;
+    app.lossless
+        .install(move |paired| {
+            if !paired {
+                return;
+            }
+            if let Err(error) = soloist::enable(true) {
+                log::warn!("lossless: cannot switch Soloist on: {error:#}");
+            }
+            installed.lossless.stand(Stage::Ready);
+            tokio::spawn(installed.restart("lossless is set up"));
+        })
+        .map_err(as_it_is)?;
     lossless_status(State(app)).await
 }
 
@@ -107,14 +109,14 @@ pub(super) async fn lossless_key(
     State(app): AppState,
     Json(body): Json<KeyBody>,
 ) -> ApiResult<LosslessDto> {
-    app.lossless.take_key(&body.key)?;
-    app.pair_lossless()?;
+    app.lossless.take_key(&body.key).map_err(as_it_is)?;
+    app.pair_lossless().map_err(as_it_is)?;
     lossless_status(State(app)).await
 }
 
 /// Tries the pairing again with the key given before.
 pub(super) async fn lossless_pair(State(app): AppState) -> ApiResult<LosslessDto> {
-    app.pair_lossless()?;
+    app.pair_lossless().map_err(as_it_is)?;
     lossless_status(State(app)).await
 }
 
@@ -132,6 +134,11 @@ pub(super) async fn lossless_remove(State(app): AppState) -> ApiResult<LosslessD
     app.lossless.stand(Stage::Removing);
     tokio::spawn(app.clone().restart("lossless is to be removed"));
     lossless_status(State(app)).await
+}
+
+/// The add-on's own refusals are written for the listener.
+fn as_it_is(error: anyhow::Error) -> anyhow::Error {
+    told(error.to_string())
 }
 
 /// The page to paste the API key on, as a QR code for a phone on the same network.

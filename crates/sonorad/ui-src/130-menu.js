@@ -296,7 +296,7 @@
         rows.push({ thumb: p.cover || (p.covers && p.covers[0]) || null, label: p.name, key: p.id, run: function () { addToPlaylist(t, p); } });
       });
       menuRows(rows, 'playlists');
-    }).catch(function (e) { toast('Playlists did not load: ' + e.message); menuMain(); });
+    }).catch(function (e) { toast('Your playlists did not load. ' + said(e)); menuMain(); });
   }
 
   // A new playlist with the song in it, named after it unless another name is typed.

@@ -157,7 +157,7 @@ pub async fn guard(
             );
             (
                 StatusCode::UNAUTHORIZED,
-                "sonorad: open this page once with ?token=<the token in /media/developer/mareea/token on the TV>",
+                "Mareea: open this page once with the address and the token its Settings show under About.",
             )
                 .into_response()
         }

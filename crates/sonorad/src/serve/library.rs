@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use music::{GenreItem, PinOutcome};
 
+use super::api::told;
 use super::dto::{
     GenreDto, ItemDto, Mark, PlaylistDto, SavedDto, SectionDto, item, playlist, sections,
     shelf_json,
@@ -145,9 +146,9 @@ impl App {
         match self.api.set_pinned(&uri(kind, id), pinned).await? {
             PinOutcome::Updated => {}
             PinOutcome::LimitReached => {
-                bail!("Spotify takes no more pins. Unpin something first.")
+                return Err(told("Spotify takes no more pins. Unpin something first."));
             }
-            PinOutcome::Outside => bail!("Only what is in your library can be pinned"),
+            PinOutcome::Outside => return Err(told("Only what is in your library can be pinned")),
         }
         log::info!(
             "serve: a {kind} is {}",

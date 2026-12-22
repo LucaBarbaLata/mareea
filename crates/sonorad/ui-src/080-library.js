@@ -64,8 +64,13 @@
       drawSave();
     }, function (e) {
       shelf.ask = null;
-      if (!shelf.loaded) { grid.innerHTML = ''; shelf.lead.forEach(function (item) { grid.appendChild(card(item)); }); }
-      if (view === 'library' && shelfOn === id) toast(shelf.name + ' did not load: ' + e.message);
+      if (shelf.loaded) return;   // what was read before still stands
+      grid.innerHTML = '';
+      shelf.lead.forEach(function (item) { grid.appendChild(card(item)); });
+      var box = h('div', { class: 'failed' });
+      var button = failed(box, shelf.name, e, function () { loadShelf(id); focus(document.querySelector('.chip.on')); });
+      grid.appendChild(box);
+      if (view === 'library' && shelfOn === id && focusLost()) focus(button);
     });
   }
 

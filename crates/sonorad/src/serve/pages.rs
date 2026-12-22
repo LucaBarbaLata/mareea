@@ -3,13 +3,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anyhow::anyhow;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use music::{Album, ArtistFacts, ReleaseType, Track};
 use serde::{Deserialize, Serialize};
 
-use super::api::{ApiResult, AppState};
+use super::api::{ApiResult, AppState, told};
 use super::dto::{
     AlbumDto, ArtistDto, GenreDto, ItemDto, MeDto, MoreDto, PlaylistDto, SavedDto, SearchDto,
     SectionDto, TrackDto, UserDto, album_dto, dto, playlist, popular_albums,
@@ -86,7 +85,7 @@ pub(super) async fn get_lyrics(
         }
     };
     let Some(track) = track else {
-        return Err(anyhow!("that track is not in the queue").into());
+        return Err(told("That song is no longer in the queue").into());
     };
     let sheet = app.lyrics_for(&track).await;
     Ok(Json((*sheet).clone()))
@@ -193,7 +192,7 @@ pub(super) async fn user_page(State(app): AppState, Path(id): Path<String>) -> A
         None => id,
     };
     if id.is_empty() {
-        return Err(anyhow!("Spotify does not say who made it").into());
+        return Err(told("Spotify does not say who made it").into());
     }
     let user = app.api.user(&id).await?;
     let mut playlists: Vec<PlaylistDto> = user.playlists.iter().map(playlist).collect();
@@ -323,7 +322,7 @@ pub(super) async fn playlist_add(
         .iter()
         .any(|t| t.id.as_deref() == Some(query.id.as_str()))
     {
-        return Err(anyhow!("Already in {name}").into());
+        return Err(told(format!("Already in {name}")).into());
     }
     app.api
         .add_track_to_playlist(&query.playlist, &query.id)
@@ -367,7 +366,7 @@ pub(super) async fn playlist_new(
 ) -> ApiResult<Status> {
     let name = query.name.trim();
     if name.is_empty() {
-        return Err(anyhow!("The playlist needs a name").into());
+        return Err(told("The playlist needs a name").into());
     }
     let playlist = app.api.create_playlist(name).await?;
     log::info!("serve: made the playlist {name}");
@@ -379,7 +378,11 @@ pub(super) async fn playlist_new(
         tokio::spawn(async move { reader.library_again(shown).await });
     }
     if let Err(error) = added {
-        return Err(anyhow!("Made {name}, but the song did not go in: {error:#}").into());
+        log::warn!(
+            "serve: {} did not go into the new playlist: {error:#}",
+            query.id
+        );
+        return Err(told(format!("Made {name}, but the song did not go in")).into());
     }
     Ok(Json(app.status()))
 }
@@ -396,7 +399,7 @@ pub(super) async fn playlist_save(
         .iter()
         .any(|p| p.id == query.id && p.own);
     if own {
-        return Err(anyhow!("This playlist is your own").into());
+        return Err(told("This playlist is your own").into());
     }
     match query.saved {
         true => app.api.add_playlist_to_library(&query.id).await?,
@@ -438,7 +441,7 @@ pub(super) async fn playlist_rename(
 ) -> ApiResult<Status> {
     let name = query.name.trim();
     if name.is_empty() {
-        return Err(anyhow!("The playlist needs a name").into());
+        return Err(told("The playlist needs a name").into());
     }
     let own = app
         .library()
@@ -446,7 +449,7 @@ pub(super) async fn playlist_rename(
         .iter()
         .any(|p| p.id == query.id && p.own);
     if !own {
-        return Err(anyhow!("Only your own playlists can be renamed").into());
+        return Err(told("Only your own playlists can be renamed").into());
     }
     app.api.rename_playlist(&query.id, name).await?;
     app.library_now(|lists| {

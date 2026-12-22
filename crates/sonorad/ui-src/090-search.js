@@ -22,8 +22,7 @@
       if (!list.length) grid.appendChild(h('div', { class: 'empty', text: 'No genres to browse right now.' }));
     }, function (e) {
       genresAsk = null;
-      grid.innerHTML = '';
-      if (view === 'search') toast('Genres did not load: ' + e.message);
+      failed(grid, 'Genres', e, function () { loadGenres(); focus($('search-input')); });
     });
   }
 
@@ -90,8 +89,8 @@
       }
     }).catch(function (e) {
       if (genre.item !== item) return;
-      box.innerHTML = '';
-      box.appendChild(h('div', { class: 'empty', text: 'Could not load this genre: ' + e.message }));
+      var button = failed(box, 'This genre', e, function () { openGenre(item, { back: { scroll: 0 } }); });
+      if (focusLost() || document.activeElement === holder) focus(button);
     });
   }
 
@@ -136,11 +135,7 @@
     }).catch(function (e) {
       if (q !== lastQuery) return;
       lastQuery = null;   // the same words can be asked again
-      box.innerHTML = '';
-      box.appendChild(h('div', { class: 'empty', text: 'Search failed: ' + e.message }));
-      var again = h('button', { class: 'pill ghost focusable', text: 'Try again' });
-      again.addEventListener('click', function () { runSearch(q); focus($('search-input')); });
-      box.appendChild(again);
+      failed(box, 'What you searched for', e, function () { searchNow(q); });
       if (foundFocus) focusFound();
     });
   }
@@ -279,7 +274,7 @@
         // looked at anew: it can still be near the screen
         watch.unobserve(end);
         watch.observe(end);
-      }, function (e) { end.textContent = 'No more for now: ' + e.message; });
+      }, function (e) { end.textContent = 'The rest did not load. ' + said(e); });
     }, { root: $('main'), rootMargin: '900px 0px' });
     watch.observe(end);
   }

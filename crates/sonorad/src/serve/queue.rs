@@ -4,11 +4,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use logic::station;
 use music::connect::{Collection, Command};
 use music::{PlaybackEvent, Track};
 
+use super::api::told;
 use super::dto::{TrackDto, dto};
 use super::lists::{place_of, playable};
 use super::sleep::Sleep;
@@ -39,7 +40,7 @@ impl App {
     ) -> Result<()> {
         let list = playable(list);
         if list.is_empty() {
-            return Err(anyhow!("nothing playable"));
+            return Err(told("Nothing here can be played"));
         }
         let mut inner = self.lock();
         if let Some(on) = shuffle.filter(|on| *on != inner.shuffle) {
@@ -325,7 +326,7 @@ impl App {
             Some(track) => place_of(&inner.queue, index, track),
             None => Some(index).filter(|at| *at < inner.queue.len()),
         }
-        .ok_or_else(|| anyhow!("That song is no longer in the queue"))?;
+        .ok_or_else(|| told("That song is no longer in the queue"))?;
         // queued songs jumped over are gone by; jumping back, a new one goes right after the jump
         inner.queued = match index > inner.index {
             true => inner.queued.saturating_sub(index - inner.index),

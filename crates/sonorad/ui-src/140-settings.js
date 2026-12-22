@@ -79,7 +79,7 @@
     api('about').then(function (a) {
       about = a;
       if (view === 'settings' && category && category.about) drawCategory();
-    }).catch(function (e) { toast('Could not read this: ' + e.message); });
+    }).catch(function (e) { toast('This did not load. ' + said(e)); });
   }
 
   function drawCategory() {
@@ -153,7 +153,7 @@
       fetch(endpoint('settings'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sent }).then(function (r) {
         if (!r.ok) return r.text().then(function (t) { throw new Error(t); });
       }).catch(function (e) {
-        toast('Not saved: ' + e.message);
+        toast('That was not saved. ' + said(e));
         api('settings').then(applySettings).catch(function () {});
       });
     }, 350);
@@ -186,7 +186,7 @@
     fetch(endpoint('cache/clear'), { method: 'POST' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (c) {
       toast(c.freed_mb ? 'Cleared ' + gigabytes(c.freed_mb) : 'Nothing to clear');
       loadAbout();
-    }).catch(function (e) { toast('Could not clear them: ' + e.message); });
+    }).catch(function (e) { toast('They were not cleared. ' + said(e)); });
   }
 
   // Left and Right on a row that takes them, Left or Back from the others to their category.

@@ -173,8 +173,22 @@
       return r.json();
     }, function (e) { online(false); throw e; })
       .then(function (s) { render(s); return s; })
-      .catch(function (e) { toast(e.message); });
+      .catch(function (e) { toast(said(e)); });
   }
+
+  // Why a request failed, for the listener: in sonorad's words, or that it gave no answer to be read.
+  function said(e) { return /^HTTP |fetch|JSON|NetworkError/i.test(e.message) ? 'The music service is not answering.' : e.message; }
+
+  // Puts into `box`, in place of what did not load, why it did not and a button that asks again.
+  function failed(box, what, e, again) {
+    var button = h('button', { class: 'pill ghost try-again focusable', text: 'Try again' });
+    button.addEventListener('click', again);
+    box.innerHTML = '';
+    box.appendChild(h('div', { class: 'empty', text: what + ' did not load. ' + said(e) }));
+    box.appendChild(button);
+    return button;
+  }
+  function focusLost() { var a = document.activeElement; return !a || a === document.body || !usable(a); }
 
   var toastTimer = null;
   function toast(text, ms) {

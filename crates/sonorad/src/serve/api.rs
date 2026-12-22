@@ -111,11 +111,67 @@ pub(super) fn routes(app: Arc<App>, token: crate::guard::Token) -> Router {
         .with_state(app)
 }
 
+/// An error whose text is meant for the listener. The UI shows any other one as `plain` puts it.
+#[derive(Debug)]
+struct Told(String);
+
+impl std::fmt::Display for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Told {}
+
+/// An error that says to the listener, as it is, why something did not happen.
+pub(super) fn told(text: impl Into<String>) -> anyhow::Error {
+    Told(text.into()).into()
+}
+
 pub(super) struct ApiError(anyhow::Error);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (StatusCode::INTERNAL_SERVER_ERROR, format!("{:#}", self.0)).into_response()
+        let text = match self.0.downcast_ref::<Told>() {
+            Some(told) => told.0.clone(),
+            None => {
+                log::warn!("serve: {:#}", self.0);
+                plain(&format!("{:#}", self.0)).to_owned()
+            }
+        };
+        (StatusCode::INTERNAL_SERVER_ERROR, text).into_response()
+    }
+}
+
+/// What an error means to somebody on a couch: whether to look at the network, to wait or just to try
+/// again. The log has what it was.
+pub(super) fn plain(error: &str) -> &'static str {
+    let error = error.to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|word| error.contains(word));
+    if says(&[
+        "429",
+        "too many requests",
+        "rate limit",
+        "resource exhausted",
+    ]) {
+        "Spotify asks for a short break. Try again in a minute."
+    } else if says(&[
+        "dns",
+        "lookup",
+        "connection",
+        "to connect",
+        "timed out",
+        "timeout",
+        "deadline",
+        "unreachable",
+        "network",
+        "broken pipe",
+        "reset by peer",
+        "error sending request",
+    ]) {
+        "There is no connection right now. Is the TV online?"
+    } else {
+        "Something went wrong on the way."
     }
 }
 
@@ -301,11 +357,11 @@ async fn jam_start(State(app): AppState) -> ApiResult<Status> {
     let link = app
         .link
         .as_ref()
-        .ok_or_else(|| anyhow!("no Spotify Connect"))?;
+        .ok_or_else(|| told("Spotify Connect is not running"))?;
     {
         let mut inner = app.lock();
         if inner.remote.is_some() || inner.status.state == "idle" {
-            return Err(anyhow!("Play something on this TV first").into());
+            return Err(told("Play something on this TV first").into());
         }
         inner.jam.started = Some(Instant::now());
         show_jam_link(&mut inner);
@@ -327,7 +383,7 @@ async fn jam_end(State(app): AppState) -> ApiResult<Status> {
     let link = app
         .link
         .as_ref()
-        .ok_or_else(|| anyhow!("no Spotify Connect"))?;
+        .ok_or_else(|| told("Spotify Connect is not running"))?;
     link.send(Request::Leave);
     {
         let mut inner = app.lock();
@@ -386,7 +442,7 @@ pub(super) async fn sleep(
             let plays =
                 inner.remote.is_none() && matches!(inner.status.state, "playing" | "loading");
             if !plays {
-                return Err(anyhow!("Nothing plays on this TV").into());
+                return Err(told("Nothing plays on this TV").into());
             }
             Some(Sleep::Song(Duration::from_millis(inner.status.position_ms)))
         }
@@ -413,7 +469,7 @@ async fn like(State(app): AppState, Query(query): Query<LikeQuery>) -> ApiResult
             .status()
             .track
             .map(|t| t.id)
-            .ok_or_else(|| anyhow!("nothing is playing"))?,
+            .ok_or_else(|| told("Nothing is playing"))?,
     };
     app.api.set_track_saved(&id, query.saved).await?;
     app.forget_liked();
@@ -495,14 +551,14 @@ async fn debug_control(
     let link = app
         .link
         .clone()
-        .ok_or_else(|| anyhow!("no Spotify Connect"))?;
+        .ok_or_else(|| told("Spotify Connect is not running"))?;
     let device = match query.to.as_str() {
         "self" => link.device().to_owned(),
         "soloist" => locked(&app.roster_devices)
             .iter()
             .find(|d| d.name == app.device_name)
             .map(|d| d.id.clone())
-            .ok_or_else(|| anyhow!("Soloist is not on the device list"))?,
+            .ok_or_else(|| told("Spotify does not list this TV right now"))?,
         other => other.to_owned(),
     };
     let command = match query.cmd.as_str() {
@@ -514,7 +570,7 @@ async fn debug_control(
             let track = list
                 .get(index)
                 .and_then(|t| t.id.clone())
-                .ok_or_else(|| anyhow!("no track {index} in {kind}"))?;
+                .ok_or_else(|| told("That song is no longer there"))?;
             let context = match kind {
                 "liked" => Some(Collection::Saved),
                 "playlist" => Some(Collection::Playlist(id)),
@@ -620,7 +676,7 @@ pub(super) async fn jump(
     Query(query): Query<JumpQuery>,
 ) -> ApiResult<Status> {
     if let Some(device) = app.remote_device() {
-        return Err(anyhow!("Pick songs from the queue on {}", device.name).into());
+        return Err(told(format!("Pick songs from the queue on {}", device.name)).into());
     }
     app.jump(query.index, query.track.as_deref())?;
     Ok(Json(app.status()))

@@ -2,6 +2,7 @@
 //! a small library that remembers what is changed in it, and a player that only notes what it is asked.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -83,6 +84,8 @@ pub(super) struct Shop {
     albums: Mutex<Vec<String>>,
     artists: Mutex<Vec<String>>,
     pins: Mutex<Vec<String>>,
+    /// Set, most of it cannot be reached. A search for `broken` sets it, one for `mended` ends it.
+    down: AtomicBool,
 }
 
 impl Default for Shop {
@@ -109,6 +112,7 @@ impl Default for Shop {
             albums: Mutex::new(vec!["al0".to_owned(), "al7".to_owned(), "al14".to_owned()]),
             artists: Mutex::new(vec!["ar1".to_owned(), "ar3".to_owned()]),
             pins: Mutex::default(),
+            down: AtomicBool::new(false),
         }
     }
 }
@@ -209,6 +213,13 @@ fn number(id: &str, kind: &str) -> Result<usize> {
 }
 
 impl Shop {
+    fn up(&self) -> Result<()> {
+        match self.down.load(Ordering::Relaxed) {
+            true => Err(anyhow!("error sending request for url: dns error")),
+            false => Ok(()),
+        }
+    }
+
     fn find(&self, id: &str) -> Result<Playlist> {
         let lists = locked(&self.playlists);
         lists
@@ -262,6 +273,7 @@ impl MusicApi for Shop {
         })
     }
     async fn artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        self.up()?;
         let of = number(id, "ar")?;
         Ok((0..60)
             .map(|n| made((of + n / 10 * 6) * 10 + n % 10))
@@ -386,6 +398,7 @@ impl MusicApi for Shop {
         Ok(())
     }
     async fn saved_albums(&self) -> Result<Vec<Album>> {
+        self.up()?;
         let saved = locked(&self.albums).clone();
         let album = |(at, id): (usize, &String)| {
             let mut album = release(number(id, "al")?);
@@ -450,6 +463,7 @@ impl MusicApi for Shop {
         })
     }
     async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        self.up()?;
         if id == "mix" {
             return Ok(songs("abcd"));
         }
@@ -468,8 +482,13 @@ impl MusicApi for Shop {
     }
     async fn search(&self, query: &str) -> Result<Vec<Track>> {
         match query {
+            "broken" => self.down.store(true, Ordering::Relaxed),
+            "mended" => self.down.store(false, Ordering::Relaxed),
+            _ => {}
+        }
+        self.up()?;
+        match query {
             "nothing" => Ok(Vec::new()),
-            "broken" => Err(anyhow!("cannot reach the made-up Spotify")),
             _ => Ok((0..20).map(|n| made(n * 13)).collect()),
         }
     }
@@ -505,6 +524,7 @@ impl MusicApi for Shop {
         })
     }
     async fn home(&self) -> Result<HomeFeed> {
+        self.up()?;
         let row = |title: &str, items: Vec<GenreItem>| GenreSection {
             title: title.to_owned(),
             items,
@@ -539,6 +559,7 @@ impl MusicApi for Shop {
         Ok((0..TITLES.len()).map(genre).collect())
     }
     async fn genre(&self, id: &str) -> Result<GenreDetail> {
+        self.up()?;
         let albums = (0..9).map(|n| GenreItem::Album(release(n))).collect();
         Ok(GenreDetail {
             name: TITLES[number(id, "g")?].to_owned(),

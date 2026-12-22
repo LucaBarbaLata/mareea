@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use music::Track;
 use music::connect::{
     Collection, Command, Connect, Device, DeviceKind, Event, Jam, QueuedTrack, Request, Roster,
@@ -12,7 +12,7 @@ use music::connect::{
 };
 use serde::Serialize;
 
-use super::api::show_jam_link;
+use super::api::{show_jam_link, told};
 use super::dto::dto;
 use super::lists::{liked_newest_first, playable};
 use super::{App, Inner, Repeat, Status, locked, ms, since_start};
@@ -294,7 +294,7 @@ impl App {
     /// says so when it did not.
     pub(super) fn move_here(self: &Arc<Self>) -> Result<()> {
         let (Some(link), Some(from)) = (&self.link, self.remote_device()) else {
-            return Err(anyhow!("Nothing plays on another device"));
+            return Err(told("Nothing plays on another device"));
         };
         // Soloist is the TV on the device list while it is signed in
         let here = match self.soloist && soloist::signed_in() {
@@ -562,7 +562,7 @@ impl App {
             }
         };
         if queue.is_empty() {
-            return Err(anyhow!("none of the tracks could be read"));
+            return Err(told("None of these songs could be read"));
         }
         let mut inner = self.lock();
         inner.queue = queue;
