@@ -1,167 +1,14 @@
 //! The queue, the sleep timer, the volume's limits, the stash and the API, on a made-up Spotify and a
 //! player that only notes what it is asked.
 
-use anyhow::anyhow;
-use async_trait::async_trait;
-use music::{
-    Album, AlbumDetail, Artist, ArtistProfile, MediaKind, PlaybackEvent, Playlist, PlaylistDetail,
-    SavedArtist, UserProfile,
-};
+use music::{Album, PlaybackEvent};
 
 use super::api::routes;
 use super::dto::albums_before_box_sets;
 use super::lists::{list_key, newest_first, same_tracks};
+use super::shop::{Asked, Deck, Shop, picture, song, songs};
 use super::warm::Stash;
 use super::*;
-
-/// What the player was asked, in order: `load a`, `hold a` (loaded paused), `play`, `pause`, `seek 0`.
-type Asked = Arc<Mutex<Vec<String>>>;
-
-struct Deck(Asked);
-
-impl Deck {
-    fn note(&self, what: String) {
-        locked(&self.0).push(what);
-    }
-}
-
-impl Player for Deck {
-    fn load(&self, id: &str, _: Duration, _: bool) -> Result<()> {
-        self.note(format!("load {id}"));
-        Ok(())
-    }
-    fn load_paused_at(&self, id: &str, _: Duration) -> Result<()> {
-        self.note(format!("hold {id}"));
-        Ok(())
-    }
-    fn preload(&self, _: &str, _: bool) -> Result<()> {
-        Ok(())
-    }
-    fn play(&self) {
-        self.note("play".to_owned());
-    }
-    fn pause(&self) {
-        self.note("pause".to_owned());
-    }
-    fn seek(&self, at: Duration) {
-        self.note(format!("seek {}", at.as_millis()));
-    }
-    fn set_gain(&self, _: f32) {}
-}
-
-/// A Spotify with one playlist, `mix`, and nothing else in it.
-struct Shop;
-
-const NOTHING: &str = "the made-up Spotify has nothing of this";
-
-#[async_trait]
-impl MusicApi for Shop {
-    fn share_url(&self, _: MediaKind, _: &str) -> Option<String> {
-        None
-    }
-    async fn profile(&self) -> Result<UserProfile> {
-        Err(anyhow!(NOTHING))
-    }
-    async fn artist(&self, _: &str) -> Result<Artist> {
-        Err(anyhow!(NOTHING))
-    }
-    async fn artist_profile(&self, _: &str) -> Result<ArtistProfile> {
-        Err(anyhow!(NOTHING))
-    }
-    async fn artist_images(&self, _: Vec<String>) -> Result<HashMap<String, String>> {
-        Ok(HashMap::new())
-    }
-    async fn saved_tracks(&self) -> Result<Vec<Track>> {
-        Ok(Vec::new())
-    }
-    async fn set_track_saved(&self, _: &str, _: bool) -> Result<()> {
-        Ok(())
-    }
-    async fn track(&self, id: &str) -> Result<Track> {
-        Ok(song(id))
-    }
-    async fn track_playcount(&self, _: &str) -> Result<Option<u64>> {
-        Ok(None)
-    }
-    async fn playlists(&self) -> Result<Vec<Playlist>> {
-        Ok(Vec::new())
-    }
-    async fn create_playlist(&self, _: &str) -> Result<String> {
-        Err(anyhow!(NOTHING))
-    }
-    async fn rename_playlist(&self, _: &str, _: &str) -> Result<()> {
-        Ok(())
-    }
-    async fn delete_playlist(&self, _: &str) -> Result<()> {
-        Err(anyhow!(NOTHING))
-    }
-    async fn remove_playlist_from_library(&self, _: &str) -> Result<()> {
-        Ok(())
-    }
-    async fn add_playlist_to_library(&self, _: &str) -> Result<()> {
-        Ok(())
-    }
-    async fn set_playlist_public(&self, _: &str, _: bool) -> Result<()> {
-        Ok(())
-    }
-    async fn add_track_to_playlist(&self, _: &str, _: &str) -> Result<()> {
-        Ok(())
-    }
-    async fn remove_track_from_playlist(&self, _: &str, _: &str) -> Result<()> {
-        Ok(())
-    }
-    async fn saved_albums(&self) -> Result<Vec<Album>> {
-        Ok(Vec::new())
-    }
-    async fn set_album_saved(&self, _: &str, _: bool) -> Result<()> {
-        Ok(())
-    }
-    async fn saved_artists(&self) -> Result<Vec<SavedArtist>> {
-        Ok(Vec::new())
-    }
-    async fn set_artist_saved(&self, _: &str, _: bool) -> Result<()> {
-        Ok(())
-    }
-    async fn album(&self, _: &str) -> Result<AlbumDetail> {
-        Err(anyhow!(NOTHING))
-    }
-    async fn album_tracks(&self, _: &str) -> Result<Vec<Track>> {
-        Err(anyhow!(NOTHING))
-    }
-    async fn playlist(&self, _: &str) -> Result<PlaylistDetail> {
-        Err(anyhow!(NOTHING))
-    }
-    async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>> {
-        match id {
-            "mix" => Ok(songs("abcd")),
-            _ => Err(anyhow!(NOTHING)),
-        }
-    }
-    async fn playlist_covers(&self, _: &str, _: usize) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-    async fn track_radio(&self, _: &str, _: Option<&str>) -> Result<(Vec<Track>, Option<String>)> {
-        Err(anyhow!(NOTHING))
-    }
-    async fn search(&self, _: &str) -> Result<Vec<Track>> {
-        Ok(Vec::new())
-    }
-}
-
-fn song(id: &str) -> Track {
-    Track {
-        id: Some(id.to_owned()),
-        name: format!("Song {id}"),
-        playable: true,
-        duration: Duration::from_secs(200),
-        ..Track::default()
-    }
-}
-
-/// A song for each letter.
-fn songs(letters: &str) -> Vec<Track> {
-    letters.chars().map(|c| song(&c.to_string())).collect()
-}
 
 fn app() -> (Arc<App>, Asked) {
     // as main does, before anything makes an HTTP client; the second time it says it is there already
@@ -172,7 +19,7 @@ fn app() -> (Arc<App>, Asked) {
             id: "me".to_owned(),
             name: "Me".to_owned(),
         },
-        Arc::new(Shop),
+        Arc::new(Shop::default()),
         Box::new(Deck(asked.clone())),
         None,
         None,
@@ -529,4 +376,64 @@ async fn plays_a_playlist_over_http_only_for_those_let_in() {
         .unwrap();
     assert_eq!(missing.status().as_u16(), 500);
     assert_eq!(now(&app), "c", "what plays goes on");
+}
+
+/// Serves the UI on made-up music for a browser until it is stopped, so a page can be looked at and
+/// driven without an account or a TV: http://127.0.0.1:8970/?tv&token=letmein (`MADE_UP_PORT` for another).
+///
+///     python3 tools/join_ui.py && cargo test -p sonorad -- --ignored on_made_up_music
+#[tokio::test]
+#[ignore = "runs until it is stopped"]
+async fn on_made_up_music() {
+    let (app, deck) = app();
+    let port = std::env::var("MADE_UP_PORT").unwrap_or_else(|_| "8970".to_owned());
+    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
+        .await
+        .unwrap();
+    let svg = |axum::extract::Path(name): axum::extract::Path<String>| async move {
+        let kind = [(axum::http::header::CONTENT_TYPE, "image/svg+xml")];
+        (kind, picture(&name))
+    };
+    let router = routes(app.clone(), crate::guard::Token::of("letmein"))
+        .route("/made-up/{name}", axum::routing::get(svg));
+    tokio::spawn(async move {
+        // what a player would say: a load plays at once, and the clock runs while it plays
+        let (mut at, mut on) = (Duration::ZERO, false);
+        let beat = Duration::from_millis(200);
+        loop {
+            tokio::time::sleep(beat).await;
+            for what in asked(&deck) {
+                match what.split_once(' ') {
+                    Some(("load", _)) => (at, on) = (Duration::ZERO, true),
+                    Some(("hold", _)) => (at, on) = (Duration::ZERO, false),
+                    Some((_, ms)) => at = Duration::from_millis(ms.parse().unwrap()),
+                    None => on = what == "play",
+                }
+                let id = app.status().track.map(|track| track.id);
+                app.on_event(match on {
+                    true => PlaybackEvent::Playing { id, at },
+                    false => PlaybackEvent::Paused { id, at },
+                });
+            }
+            let playing = app.status();
+            if on && playing.track.is_some() {
+                at += beat;
+                match at.as_millis() as u64 > playing.duration_ms {
+                    true => over(&app),
+                    false if at.as_millis().is_multiple_of(1000) => {
+                        let id = playing.track.map(|track| track.id);
+                        app.on_event(PlaybackEvent::Position { id, at });
+                    }
+                    false => {}
+                }
+            }
+        }
+    });
+    println!("http://127.0.0.1:{port}/?tv&token=letmein");
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .unwrap();
 }

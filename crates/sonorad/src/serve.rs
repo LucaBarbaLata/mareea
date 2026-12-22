@@ -938,4 +938,6 @@ fn since_start() -> u128 {
 }
 
 #[cfg(test)]
+mod shop;
+#[cfg(test)]
 mod tests;
