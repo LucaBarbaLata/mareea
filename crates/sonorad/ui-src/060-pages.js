@@ -89,7 +89,12 @@
     return tracks.length;
   }
 
-  // An artist: the most played songs, then their own albums, the most popular first.
+  var RELEASE = { album: 'Album', ep: 'EP', single: 'Single' };
+  function releaseItem(a, by) {
+    return { kind: 'album', id: a.id, name: a.name, by: by, subtitle: (a.year ? a.year + ' \u00b7 ' : '') + RELEASE[a.kind], cover: a.cover };
+  }
+
+  // An artist: the most played songs, then their own albums, the most popular first, and the singles.
   // The songs are the first of what Play queues, so a row plays the artist from that song.
   function renderArtist(item, page) {
     var box = $('d-list');
@@ -99,24 +104,23 @@
     detail.tracks = page.top;
     detail.count = page.count;
     $('d-sub').textContent = songs(page.count) + (page.listeners ? ', ' + people(page.listeners) + ' monthly listeners' : '');
-    if (!page.top.length && !page.albums.length) { box.appendChild(h('div', { class: 'empty', text: 'Nothing playable here.' })); return 0; }
+    var singles = page.singles || [];
+    if (!page.top.length && !page.albums.length && !singles.length) { box.appendChild(h('div', { class: 'empty', text: 'Nothing playable here.' })); return 0; }
     if (page.top.length) {
       box.appendChild(h('div', { class: 'results-title', text: 'Popular' }));
       var list = h('div');
       box.appendChild(list);
       trackList(list, page.top, function (i, t, el) {
         playFrom(item, i, false, el.querySelector('.thumb') || $('d-art'), t);
-      }, { album: true });
+      }, { album: true, plays: true });
     }
     if (page.albums.length) {
       box.appendChild(h('div', { class: 'results-title', text: 'Albums' }));
       var grid = h('div', { class: 'grid' });
-      page.albums.forEach(function (a) {
-        var what = a.kind === 'ep' ? 'EP' : 'Album';
-        grid.appendChild(card({ kind: 'album', id: a.id, name: a.name, by: item.name, subtitle: a.year ? a.year + ' \u00b7 ' + what : what, cover: a.cover }, true));
-      });
+      page.albums.forEach(function (a) { grid.appendChild(card(releaseItem(a, item.name), true)); });
       box.appendChild(grid);
     }
+    if (singles.length) box.appendChild(row('Singles', singles.map(function (a) { return releaseItem(a, item.name); })));
     if (page.bio) {
       box.appendChild(h('div', { class: 'results-title', text: 'About' }));
       var bio = h('button', { class: 'bio focusable' }, [h('span', { text: page.bio })]);
@@ -129,8 +133,10 @@
   // 1234567 as "1.2 million", 45678 as "45,678".
   function people(n) {
     if (n >= 1e6) return (n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace('.0', '') + ' million';
-    return String(n).replace(/\B(?=(\d{3})+$)/g, ',');
+    return thousands(n);
   }
+
+  function thousands(n) { return String(n).replace(/\B(?=(\d{3})+$)/g, ','); }
 
   // What names a focused element across a redraw of its page, for the Back stack.
   function focusKey(el) {

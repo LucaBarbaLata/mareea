@@ -6,13 +6,13 @@ use std::sync::Arc;
 use anyhow::anyhow;
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use music::{ArtistFacts, Track};
+use music::{Album, ArtistFacts, ReleaseType, Track};
 use serde::{Deserialize, Serialize};
 
 use super::api::{ApiResult, AppState};
 use super::dto::{
-    ArtistDto, GenreDto, ItemDto, MeDto, PlaylistDto, SavedDto, SearchDto, SectionDto, TrackDto,
-    album_dto, dto, playlist, popular_albums,
+    AlbumDto, ArtistDto, GenreDto, ItemDto, MeDto, PlaylistDto, SavedDto, SearchDto, SectionDto,
+    TrackDto, album_dto, dto, playlist, popular_albums,
 };
 use super::library::Saves;
 use super::lists::list_key;
@@ -21,6 +21,8 @@ use super::{Status, locked};
 
 /// The songs at the top of an artist page.
 const ARTIST_TOP: usize = 5;
+/// The singles beside an artist's albums: some have hundreds.
+const ARTIST_SINGLES: usize = 40;
 /// How many songs the catalogue is told an artist page already ranks: as many as it ranks itself,
 /// so it reads no releases for more.
 const ARTIST_KNOWN: usize = 30;
@@ -128,12 +130,23 @@ pub(super) async fn artist_page(
             Vec::new()
         }
     };
+    let single = |album: &Album| album.release_type == ReleaseType::Single;
+    let mut singles: Vec<AlbumDto> = releases
+        .iter()
+        .filter(|album| single(album))
+        .take(ARTIST_SINGLES)
+        .map(album_dto)
+        .collect();
+    let albums = popular_albums(releases, &facts.popular, &songs);
+    let only_singles = albums.first().is_some_and(single);
+    let mut albums: Vec<AlbumDto> = albums.iter().map(album_dto).collect();
+    if only_singles {
+        singles = std::mem::take(&mut albums);
+    }
     Ok(Json(ArtistDto {
         top: songs.iter().take(ARTIST_TOP).map(dto).collect(),
-        albums: popular_albums(releases, &facts.popular, &songs)
-            .iter()
-            .map(album_dto)
-            .collect(),
+        albums,
+        singles,
         count: songs.len(),
         listeners: facts.monthly_listeners,
         bio: facts.biography,

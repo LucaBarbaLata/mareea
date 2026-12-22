@@ -18,6 +18,9 @@ pub(super) struct TrackDto {
     pub(super) cover: Option<String>,
     pub(super) duration_ms: u64,
     explicit: bool,
+    /// How often it was played on Spotify, where that is known: an artist's top songs, an album's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plays: Option<u64>,
     /// When it was liked, in seconds since the epoch (Liked Songs only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) added_at: Option<i64>,
@@ -33,6 +36,7 @@ pub(super) fn dto(track: &Track) -> TrackDto {
         cover: track.cover.clone(),
         duration_ms: ms(track.duration),
         explicit: track.explicit,
+        plays: track.playcount,
         added_at: track.added_at,
     }
 }
@@ -190,6 +194,8 @@ pub(super) struct ArtistDto {
     /// The most played songs, the first of `play?kind=artist`.
     pub(super) top: Vec<TrackDto>,
     pub(super) albums: Vec<AlbumDto>,
+    /// The newest first; the most popular first when there are no albums.
+    pub(super) singles: Vec<AlbumDto>,
     /// How many songs playing the artist queues.
     pub(super) count: usize,
     pub(super) listeners: Option<u64>,
@@ -200,7 +206,7 @@ pub(super) struct ArtistDto {
 pub(super) struct AlbumDto {
     pub(super) id: String,
     pub(super) name: String,
-    /// album | ep
+    /// album | ep | single
     pub(super) kind: &'static str,
     year: i32,
     pub(super) cover: Option<String>,
@@ -224,6 +230,7 @@ pub(super) fn album_dto(album: &Album) -> AlbumDto {
         name: album.name.clone(),
         kind: match album.release_type {
             ReleaseType::Ep => "ep",
+            ReleaseType::Single => "single",
             _ => "album",
         },
         year: album.year,

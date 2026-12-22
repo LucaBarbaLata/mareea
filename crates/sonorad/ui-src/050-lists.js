@@ -78,6 +78,8 @@
   $('dock-toggle').addEventListener('click', function () { post('toggle'); });
 
   // ---------- track rows ----------
+  function explicitMark() { return h('em', { class: 'explicit', text: 'E', 'aria-label': 'Explicit' }); }
+
   // Renders `tracks` into `box` a chunk at a time; reaching the end of a chunk draws the next.
   // The first FIRST_ROWS go in at once, the rest of the first chunk right after that frame.
   // `opts.at`: the places these songs have in the list they were found in.
@@ -114,8 +116,9 @@
       var el = h('button', { class: 'trk focusable' }, [
         h('span', { class: 'n' }, [h('span', { class: 'num', text: String((opts.offset || 0) + place + 1) }), h('span', { class: 'eqs' }, [h('i'), h('i'), h('i')])]),
         thumb,
-        h('span', { class: 'tt' }, [h('b', { text: t.name }), h('i', { text: t.artists })]),
+        h('span', { class: 'tt' }, [h('b', { text: t.name }), h('i', {}, [t.explicit && explicitMark(), document.createTextNode(t.artists)])]),
         opts.album === false ? null : h('span', { class: 'al', text: t.album }),
+        opts.plays ? h('span', { class: 'pl', text: t.plays ? thousands(t.plays) : '' }) : null,
         h('span', { class: 'du', text: clock(t.duration_ms) })
       ]);
       el.__track = t;
