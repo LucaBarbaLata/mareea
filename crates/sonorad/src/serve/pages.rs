@@ -211,6 +211,10 @@ pub(super) async fn user_page(State(app): AppState, Path(id): Path<String>) -> A
 #[derive(Deserialize)]
 pub(super) struct SearchQuery {
     pub(super) q: String,
+    /// tracks | albums | playlists | artists: more of only these, from page 1 on.
+    pub(super) kind: Option<String>,
+    #[serde(default)]
+    pub(super) page: usize,
 }
 
 pub(super) async fn search(
@@ -218,6 +222,9 @@ pub(super) async fn search(
     Query(query): Query<SearchQuery>,
 ) -> ApiResult<SearchDto> {
     let q = query.q.as_str();
+    if let Some(kind) = query.kind.as_deref() {
+        return Ok(Json(app.search_on(q, kind, query.page).await?));
+    }
     let (found, albums, lists, artists) = tokio::join!(
         app.api.search(q),
         app.api.search_albums(q),

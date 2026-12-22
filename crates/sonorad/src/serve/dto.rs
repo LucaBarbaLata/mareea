@@ -193,7 +193,7 @@ pub(super) fn sections(list: &[GenreSection]) -> Vec<SectionDto> {
         .collect()
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(super) struct SearchDto {
     pub(super) tracks: Vec<TrackDto>,
     pub(super) albums: Vec<Album>,

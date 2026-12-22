@@ -586,6 +586,21 @@ body.lite .ly.far { filter: none; opacity: .4; }
 .search-box:focus-within { box-shadow: var(--ring); background: var(--glass-strong); }
 .results-title { font-size: 30px; font-weight: 600; letter-spacing: -.015em; margin: 40px 0 6px; }
 #search-results .tracklist { width: 1500px; padding-top: 14px; }
+#search-kinds { margin-top: 24px; }
+.chips.wrap { flex-wrap: wrap; padding-right: var(--gutter); }
+.chips.wrap .chip { margin: 8px 14px 6px 0; max-width: 420px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip.clear { background: none; }
+.best-row { display: flex; padding-right: var(--gutter); }
+.best-side { flex: none; width: 520px; margin-right: 44px; }
+.best-songs { flex: 1; min-width: 0; }
+#search-results .best-songs .tracklist { width: 100%; }
+.card.best { display: block; width: 100%; height: 348px; margin: 14px 0 0; padding: 30px; border-radius: 26px; background: rgba(255, 255, 255, .08); transition: transform .3s var(--spring), box-shadow .2s var(--ease); }
+.card.best .art { width: 190px; height: 190px; margin-bottom: 22px; }
+.card.best .glow { display: none; }
+.card.best .title { font-size: 34px; font-weight: 700; letter-spacing: -.02em; }
+.card.best .sub { font-size: 21px; }
+.card.best:focus { box-shadow: var(--ring); transform: scale(1.02); }
+.card.best:focus .art { transform: none; box-shadow: none !important; }
 .search-box.find { width: 820px; height: 64px; margin-top: 30px; }
 .search-box.find input { font-size: 25px; }
 

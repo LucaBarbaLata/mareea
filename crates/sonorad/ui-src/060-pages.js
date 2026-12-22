@@ -256,7 +256,7 @@
     el.addEventListener('click', function () {
       replay(el, 'pressed');
       setTimeout(function () { el.classList.remove('pressed'); }, 160);
-      openItem(item);
+      if (item.pick) item.pick(el); else openItem(item);
     });
     return el;
   }

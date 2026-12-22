@@ -25,7 +25,7 @@
     $('main').scrollTop = 0;
     updateDock();
     if (name === 'library') loadLibrary();
-    if (name === 'search') loadGenres();
+    if (name === 'search') { loadGenres(); drawRecent(); }
     // coming back home, the rows rise in again: by themselves, as the view was display: none
   }
 

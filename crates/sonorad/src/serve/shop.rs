@@ -473,6 +473,19 @@ impl MusicApi for Shop {
             _ => Ok((0..20).map(|n| made(n * 13)).collect()),
         }
     }
+    async fn search_page(&self, query: &str, page: usize) -> Result<Vec<Track>> {
+        let from = page * 20 - 1; // a page can begin with what the last one ended with
+        Ok(match query == "nothing" || page > 3 {
+            true => Vec::new(),
+            false => (from..from + 21).map(|n| made(n * 13)).collect(),
+        })
+    }
+    async fn search_albums_page(&self, _: &str, page: usize) -> Result<Vec<Album>> {
+        Ok(match page > 3 {
+            true => Vec::new(),
+            false => (page * 20..page * 20 + 20).map(release).collect(),
+        })
+    }
     async fn search_albums(&self, query: &str) -> Result<Vec<Album>> {
         Ok(match query {
             "nothing" => Vec::new(),

@@ -560,3 +560,36 @@ async fn a_page_leads_on_to_other_albums_and_to_who_made_a_playlist() {
     assert_eq!((len("top"), len("albums"), len("singles")), (5, 3, 3));
     assert!(artist["top"][0]["plays"].as_u64() > artist["top"][1]["plays"].as_u64());
 }
+
+#[tokio::test]
+async fn a_search_goes_on_page_by_page_without_repeating() {
+    let (app, _) = app();
+    let address = served(app.clone()).await;
+    let count = async |path: &str, kind: &str| {
+        let (status, text) = ask(&address, false, path).await;
+        assert_eq!(status, 200, "{path}: {text}");
+        let found: serde_json::Value = serde_json::from_str(&text).unwrap();
+        found[kind].as_array().unwrap().len()
+    };
+    let more = |kind: &str, page: usize| format!("search?q=salt&kind={kind}&page={page}");
+
+    assert_eq!(count("search?q=salt", "tracks").await, 20);
+    assert_eq!(
+        count(&more("tracks", 1), "tracks").await,
+        20,
+        "one of the 21 was there"
+    );
+    assert_eq!(count(&more("tracks", 9), "tracks").await, 0);
+    assert_eq!(count(&more("albums", 2), "albums").await, 20);
+    assert_eq!(ask(&address, false, &more("cooks", 1)).await.0, 500);
+
+    // and the queue a song of the second page starts is all of them
+    let list = app.list("search", "salt").await.unwrap();
+    let played = format!(
+        "play?kind=search&q=salt&index=25&track={}",
+        list[25].id.as_deref().unwrap()
+    );
+    assert_eq!(ask(&address, true, &played).await.0, 200);
+    let status = app.status();
+    assert_eq!((status.index, status.queue_len), (25, 40));
+}

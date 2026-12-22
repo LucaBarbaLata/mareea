@@ -441,6 +441,27 @@ pub trait MusicApi: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// The page `page` of what `search` finds: 0 is what `search` answers, and one past the last is
+    /// empty. A provider that does not page keeps the default of none.
+    async fn search_page(&self, _query: &str, _page: usize) -> Result<Vec<Track>> {
+        Ok(Vec::new())
+    }
+
+    /// As `search_page`, of what `search_albums` finds.
+    async fn search_albums_page(&self, _query: &str, _page: usize) -> Result<Vec<Album>> {
+        Ok(Vec::new())
+    }
+
+    /// As `search_page`, of what `search_playlists` finds.
+    async fn search_playlists_page(&self, _query: &str, _page: usize) -> Result<Vec<Playlist>> {
+        Ok(Vec::new())
+    }
+
+    /// As `search_page`, of what `search_artists` finds.
+    async fn search_artists_page(&self, _query: &str, _page: usize) -> Result<Vec<SavedArtist>> {
+        Ok(Vec::new())
+    }
+
     /// Songs, albums, playlists and artists for `query`, which is what the search page and the
     /// command line show. The default runs the four searches at once. A provider that can
     /// answer every kind in one request overrides it, so a query costs one round trip.

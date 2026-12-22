@@ -129,6 +129,8 @@
       if (playing() && t.id === currentId()) el.classList.add('now');
       return el;
     }
+    // more songs were put after these in `tracks`
+    box.__grew = function () { if (box.__list === token) more(); };
     if (tracks.length > WINDOW_MIN) { windowed(box, tracks, row, token); return; }
     more(Math.max(FIRST_ROWS, opts.first || 0));
     if (drawn < Math.min(tracks.length, CHUNK)) afterFrame(function () { if (box.__list === token) more(CHUNK); });

@@ -88,7 +88,8 @@ impl LyricsProvider for SpotifyLyrics {
                 .into_iter()
                 .collect());
         }
-        let tracks = search::search(&session, &format!("{} {}", query.title, query.artist)).await?;
+        let tracks =
+            search::search(&session, &format!("{} {}", query.title, query.artist), 0).await?;
         let mut hits = Vec::new();
         for (id, mut hit) in catalog::candidates(SOURCE, query, tracks) {
             if let Some(sheet) = lyrics(&session, &id)

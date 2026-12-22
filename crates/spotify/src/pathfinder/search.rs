@@ -109,6 +109,40 @@ struct Visuals {
 }
 
 #[derive(Deserialize)]
+struct SongSearch {
+    #[serde(rename = "searchV2")]
+    search: Option<SongResults>,
+}
+
+#[derive(Deserialize)]
+struct SongResults {
+    #[serde(rename = "tracksV2", default)]
+    songs: SongHits,
+}
+
+#[derive(Default, Deserialize)]
+struct SongHits {
+    #[serde(default)]
+    items: Vec<SongHit>,
+}
+
+#[derive(Deserialize)]
+struct SongHit {
+    item: Option<SongItem>,
+}
+
+#[derive(Deserialize)]
+struct SongItem {
+    data: Option<Song>,
+}
+
+/// Only what names it: the rest is read from its metadata, like any other song's.
+#[derive(Deserialize)]
+struct Song {
+    uri: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct PlaylistSearch {
     #[serde(rename = "searchV2")]
     search: Option<PlaylistResults>,
@@ -207,11 +241,11 @@ struct Account {
     username: String,
 }
 
-pub(crate) async fn albums(session: &Session, term: &str) -> Result<Vec<Album>> {
+pub(crate) async fn albums(session: &Session, term: &str, page: usize) -> Result<Vec<Album>> {
     let Some(term) = wanted(term) else {
         return Ok(Vec::new());
     };
-    let data = query::<AlbumSearch>(session, ALBUMS, variables(term)).await?;
+    let data = query::<AlbumSearch>(session, ALBUMS, variables(term, page)).await?;
     let results = data
         .search
         .context("searchAlbums Pathfinder response has no search")?;
@@ -219,11 +253,11 @@ pub(crate) async fn albums(session: &Session, term: &str) -> Result<Vec<Album>> 
     Ok(results.albums.items.into_iter().filter_map(album).collect())
 }
 
-pub(crate) async fn playlists(session: &Session, term: &str) -> Result<Vec<Playlist>> {
+pub(crate) async fn playlists(session: &Session, term: &str, page: usize) -> Result<Vec<Playlist>> {
     let Some(term) = wanted(term) else {
         return Ok(Vec::new());
     };
-    let data = query::<PlaylistSearch>(session, PLAYLISTS, variables(term)).await?;
+    let data = query::<PlaylistSearch>(session, PLAYLISTS, variables(term, page)).await?;
     let results = data
         .search
         .context("searchPlaylists Pathfinder response has no search")?;
@@ -239,19 +273,15 @@ pub(crate) async fn playlists(session: &Session, term: &str) -> Result<Vec<Playl
 
 /// The artists Spotify finds for `term`, read from the search page's whole answer with the
 /// optional sections turned off.
-pub(crate) async fn artists(session: &Session, term: &str) -> Result<Vec<SavedArtist>> {
+pub(crate) async fn artists(
+    session: &Session,
+    term: &str,
+    page: usize,
+) -> Result<Vec<SavedArtist>> {
     let Some(term) = wanted(term) else {
         return Ok(Vec::new());
     };
-    let mut asked = variables(term);
-    asked["numberOfTopResults"] = 1.into();
-    asked["includeAudiobooks"] = false.into();
-    asked["includeArtistHasConcertsField"] = false.into();
-    asked["includePreReleases"] = false.into();
-    asked["includeAlbumPreReleases"] = false.into();
-    asked["includeAuthors"] = false.into();
-    asked["includeEpisodeContentRatingsV2"] = false.into();
-    let data = query::<ArtistSearch>(session, DESKTOP, asked).await?;
+    let data = query::<ArtistSearch>(session, DESKTOP, everything(term, page)).await?;
     let results = data
         .search
         .context("searchDesktop Pathfinder response has no search")?;
@@ -262,6 +292,37 @@ pub(crate) async fn artists(session: &Session, term: &str) -> Result<Vec<SavedAr
         .into_iter()
         .filter_map(artist)
         .collect())
+}
+
+/// The uris of the songs Spotify finds for `term`, from the same answer as `artists`.
+pub(crate) async fn songs(session: &Session, term: &str, page: usize) -> Result<Vec<String>> {
+    let Some(term) = wanted(term) else {
+        return Ok(Vec::new());
+    };
+    let data = query::<SongSearch>(session, DESKTOP, everything(term, page)).await?;
+    let results = data
+        .search
+        .context("searchDesktop Pathfinder response has no search")?;
+
+    Ok(uris(results))
+}
+
+fn uris(results: SongResults) -> Vec<String> {
+    let uri = |hit: SongHit| hit.item?.data?.uri;
+    results.songs.items.into_iter().filter_map(uri).collect()
+}
+
+/// The variables of `DESKTOP`, with its optional sections turned off.
+fn everything(term: &str, page: usize) -> serde_json::Value {
+    let mut asked = variables(term, page);
+    asked["numberOfTopResults"] = 1.into();
+    asked["includeAudiobooks"] = false.into();
+    asked["includeArtistHasConcertsField"] = false.into();
+    asked["includePreReleases"] = false.into();
+    asked["includeAlbumPreReleases"] = false.into();
+    asked["includeAuthors"] = false.into();
+    asked["includeEpisodeContentRatingsV2"] = false.into();
+    asked
 }
 
 fn artist(hit: ArtistHit) -> Option<SavedArtist> {
@@ -369,10 +430,11 @@ fn height(source: &&Image) -> u32 {
     source.height.unwrap_or_default()
 }
 
-fn variables(term: &str) -> serde_json::Value {
+/// Asks for the page `page` of the results, from 0.
+fn variables(term: &str, page: usize) -> serde_json::Value {
     serde_json::json!({
         "searchTerm": term,
-        "offset": 0,
+        "offset": page * LIMIT as usize,
         "limit": LIMIT,
     })
 }
@@ -385,4 +447,18 @@ fn trimmed(uri: &str, prefix: &str) -> Option<String> {
     uri.strip_prefix(prefix)
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SongSearch, uris};
+
+    #[test]
+    fn reads_the_songs_of_a_page() {
+        let body = r#"{"searchV2":{"tracksV2":{"totalCount":900,"items":[
+            {"matchedFields":[],"item":{"data":{"__typename":"Track","uri":"spotify:track:x","name":"X"}}},
+            {"item":{"data":{"__typename":"NotFound"}}},{"item":null}]}}}"#;
+        let data: SongSearch = serde_json::from_str(body).unwrap();
+        assert_eq!(uris(data.search.unwrap()), ["spotify:track:x"]);
+    }
 }

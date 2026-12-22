@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use music::{MusicApi, RadioSeed, Track};
 
+use super::dto::{SearchDto, dto, playlist};
 use super::{App, LIST_FRESH, LISTS, locked};
 
 /// How long a track list the UI was shown is kept: to play from it, and to answer the next look at
@@ -220,6 +221,36 @@ impl App {
         locked(&self.stashed_lists).remove(&key);
         lists.insert(key, (Instant::now(), list.clone()));
         list
+    }
+
+    /// The page `page` of the results of one kind, only what earlier pages did not have. The songs
+    /// also go after the ones kept for `q`, so what plays from the search goes on into them.
+    pub(super) async fn search_on(&self, q: &str, kind: &str, page: usize) -> Result<SearchDto> {
+        let mut more = SearchDto::default();
+        match kind {
+            "tracks" => {
+                let before = self.list("search", q).await?;
+                let mut known: HashSet<String> =
+                    before.iter().filter_map(|t| t.id.clone()).collect();
+                let mut found = playable(self.api.search_page(q, page).await?);
+                found.retain(|t| t.id.clone().is_some_and(|id| known.insert(id)));
+                more.tracks = found.iter().map(dto).collect();
+                if !found.is_empty() {
+                    self.keep(
+                        list_key("search", q),
+                        before.iter().cloned().chain(found).collect(),
+                    );
+                }
+            }
+            "albums" => more.albums = self.api.search_albums_page(q, page).await?,
+            "artists" => more.artists = self.api.search_artists_page(q, page).await?,
+            "playlists" => {
+                let found = self.api.search_playlists_page(q, page).await?;
+                more.playlists = found.iter().map(playlist).collect();
+            }
+            other => return Err(anyhow!("a search finds no `{other}`")),
+        }
+        Ok(more)
     }
 
     /// The tracks `ids`, in order, leaving out the ones that cannot be read or played. What is not

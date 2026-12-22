@@ -207,19 +207,35 @@ impl MusicApi for LibrespotClient {
     }
 
     async fn search(&self, query: &str) -> Result<Vec<Track>> {
-        search::search(&self.session, query).await
+        search::search(&self.session, query, 0).await
+    }
+
+    async fn search_page(&self, query: &str, page: usize) -> Result<Vec<Track>> {
+        search::search(&self.session, query, page).await
+    }
+
+    async fn search_albums_page(&self, query: &str, page: usize) -> Result<Vec<Album>> {
+        pathfinder::search_albums(&self.session, query, page).await
+    }
+
+    async fn search_playlists_page(&self, query: &str, page: usize) -> Result<Vec<Playlist>> {
+        pathfinder::search_playlists(&self.session, query, page).await
+    }
+
+    async fn search_artists_page(&self, query: &str, page: usize) -> Result<Vec<SavedArtist>> {
+        pathfinder::search_artists(&self.session, query, page).await
     }
 
     async fn search_albums(&self, query: &str) -> Result<Vec<Album>> {
-        pathfinder::search_albums(&self.session, query).await
+        pathfinder::search_albums(&self.session, query, 0).await
     }
 
     async fn search_artists(&self, query: &str) -> Result<Vec<SavedArtist>> {
-        pathfinder::search_artists(&self.session, query).await
+        pathfinder::search_artists(&self.session, query, 0).await
     }
 
     async fn search_playlists(&self, query: &str) -> Result<Vec<Playlist>> {
-        pathfinder::search_playlists(&self.session, query).await
+        pathfinder::search_playlists(&self.session, query, 0).await
     }
 
     /// Spotify's own home feed followed by the Made For You shelves it leaves out, such as On

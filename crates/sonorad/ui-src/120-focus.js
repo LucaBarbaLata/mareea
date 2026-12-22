@@ -49,7 +49,7 @@
     if (inPlace && dir === 'up' && canAim() && ((cur.id === 'p-seek' && !remote()) || cur.closest('.p-tools'))) { focus($('p-lyrics')); return; }
     // sideways a card or a chip leads to the others of its row, and past the last one nowhere: not up to
     // the gear, nor down to a card
-    var kind = inPlace && (cur.classList.contains('card') ? 'card' : cur.classList.contains('chip') && 'chip');
+    var kind = inPlace && (cur.classList.contains('card') && !cur.classList.contains('best') ? 'card' : cur.classList.contains('chip') && 'chip');
     if (kind && (dir === 'left' || dir === 'right')) {
       var row = Array.prototype.filter.call(cur.parentNode.children, function (el) { return el.classList.contains(kind) && el.offsetTop === cur.offsetTop && usable(el); });
       var beside = nearest(cur, dir, row);
@@ -64,6 +64,8 @@
       if (!inPlace || items.indexOf(cur) < 0) { focus(items[0]); return; }
       best = nearest(cur, dir, items);
     }
+    // the filters of a search are entered at the one that is on
+    if (best && best.closest('#search-kinds') && !cur.closest('#search-kinds')) best = $('search-kinds').querySelector('.on') || best;
     if (best) focus(best);
   }
 
@@ -78,6 +80,10 @@
     var vertical = dir === 'up' || dir === 'down';
     // the Library's shelves lie further left than its tab, and come before the cards under it
     if (cur.classList.contains('tab') && dir === 'down' && view === 'library') return [document.querySelector('.chip.on')];
+    // what was searched for before lies further left than the middle of the box
+    if (cur.id === 'search-input' && dir === 'down') return focusables($('search-kinds')).slice(0, 1).concat(focusables($('search-recent')).slice(0, 1));
+    // and back up: the text in the box starts right of the first of them
+    if (dir === 'up' && view === 'search' && cur.classList.contains('chip') && cur.offsetTop === cur.parentNode.firstElementChild.offsetTop) return [$('search-input')];
     // the gear is across the screen from the tabs, with whole rows nearer
     if (cur.classList.contains('tab') && dir === 'right' && !cur.nextElementSibling) return [$('gear')];
     if (cur.id === 'gear') return dir === 'left' ? [document.querySelector('.tab:last-child')] : null;
@@ -87,7 +93,7 @@
       var sib = dir === 'down' ? cur.nextElementSibling : cur.previousElementSibling;
       return sib && sib.classList.contains('trk') && sib.classList.contains('focusable') && usable(sib) ? [sib] : null;
     }
-    if (!cur.classList.contains('card') || !vertical) return null;
+    if (!cur.classList.contains('card') || cur.classList.contains('best') || !vertical) return null;
     var section = cur.closest('.section');
     if (!section || cur.parentNode.classList.contains('grid')) return null;
     var next = dir === 'down' ? section.nextElementSibling : section.previousElementSibling;
@@ -161,7 +167,7 @@
     if (view === 'detail' && !player.open && detail.find !== null && (k === KEY.BACK || k === KEY.ESC)) { e.preventDefault(); closeFind(); return; }
     if (typing) {
       if (k === KEY.LEFT || k === KEY.RIGHT) return;            // the caret moves
-      if (k === KEY.ENTER) { e.preventDefault(); active.blur(); var r = document.querySelector('#search-results .focusable'); focus(r || $('search-input')); return; }
+      if (k === KEY.ENTER) { e.preventDefault(); if (active.value.trim()) { active.blur(); searchNow(active.value.trim()); } return; }
       if (k === KEY.BACK || k === KEY.ESC) { e.preventDefault(); active.blur(); focus(activeTab()); return; }
     }
 
