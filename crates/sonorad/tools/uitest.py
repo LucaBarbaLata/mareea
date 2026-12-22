@@ -24,7 +24,6 @@ DELAY = 2.0  # seconds the list endpoints are held back, so the ghosts can be ph
 
 errors = []
 requests = []
-asked = []      # the same, never cleared
 
 # list answers held back in the page while window.__hold is set, so the ghosts stay up a while
 HOLD = """(function () {
@@ -41,8 +40,8 @@ with sync_playwright() as p:
     browser = p.chromium.launch()
     page = browser.new_page(viewport={"width": 1920, "height": 1080})
     page.on("pageerror", lambda e: errors.append("pageerror: " + str(e)))
-    page.on("console", lambda m: m.type == "error" and errors.append("console: " + m.text))
-    page.on("request", lambda r: "/api/" in r.url and [seen.append(r.url.split("/api/")[1]) for seen in (requests, asked)])
+    page.on("console", lambda m: m.type == "error" and errors.append("console: %s %s" % (m.text, m.location.get("url", "").split("?")[0])))
+    page.on("request", lambda r: "/api/" in r.url and requests.append(r.url.split("/api/")[1]))
     page.add_init_script(HOLD)
     # the page's socket, to hand it a message as sonorad would send it
     page.add_init_script("(function () { var W = window.WebSocket; window.__ws = []; window.WebSocket = function (u) { var w = new W(u); window.__ws.push(w); return w; }; })();")
@@ -65,6 +64,11 @@ with sync_playwright() as p:
     # artist page: ghosts first, then the songs and albums
     page.evaluate("window.__hold = %d" % (DELAY * 1000))
     artist = page.locator("#sections .card.round-art").first
+    for _ in range(20):      # rows are only built once near the screen
+        if artist.count():
+            break
+        page.evaluate("document.getElementById('main').scrollBy(0, 700)")
+        page.wait_for_timeout(200)
     print("artist card:", artist.locator(".title").inner_text())
     artist.scroll_into_view_if_needed()
     t0 = time.time()
@@ -136,7 +140,10 @@ with sync_playwright() as p:
     page.click(".tab[data-view=library]")
     page.wait_for_selector("#library-grid .card:nth-child(3)", timeout=20000)
     page.evaluate("window.__hold = %d" % (DELAY * 1000))
+    PLAYLIST = PLAYLIST or page.evaluate("""fetch('/api/playlists').then(function (r) { return r.json(); }).then(function (all) {
+      return all.filter(function (p) { return p.track_count >= 150; })[0].name; })""")
     big = page.locator("#library-grid .card", has_text=PLAYLIST).first
+    opened = big.evaluate("function (card) { return card.__item.id; }")
     big.click()
     page.wait_for_timeout(500)
     page.screenshot(path=f"{OUT}/7-playlist-ghost.png")
@@ -149,7 +156,6 @@ with sync_playwright() as p:
     page.screenshot(path=f"{OUT}/8-playlist.png")
 
     # sonorad says the list changed while its page is up: drawn again, scroll kept
-    opened = [u for u in asked if u.startswith("playlist/")][-1].split("/")[1].split("?")[0]
     page.evaluate("document.getElementById('main').scrollTop = 900")
     page.wait_for_timeout(300)
     requests.clear()
