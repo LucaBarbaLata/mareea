@@ -212,6 +212,9 @@ pub(super) struct ArtistDto {
     pub(super) count: usize,
     pub(super) listeners: Option<u64>,
     pub(super) bio: Option<String>,
+    pub(super) similar: Vec<SavedArtist>,
+    /// Releases of others the artist is on.
+    pub(super) appears_on: Vec<AlbumDto>,
 }
 
 /// What an album's page has under its songs.
@@ -238,6 +241,7 @@ pub(super) struct AlbumDto {
     /// album | ep | single
     pub(super) kind: &'static str,
     year: i32,
+    pub(super) artists: String,
     pub(super) cover: Option<String>,
 }
 
@@ -263,6 +267,7 @@ pub(super) fn album_dto(album: &Album) -> AlbumDto {
             _ => "album",
         },
         year: album.year,
+        artists: album.artists.clone(),
         cover: album.cover.clone(),
     }
 }

@@ -136,6 +136,8 @@
       box.appendChild(grid);
     }
     if (singles.length) box.appendChild(row('Singles', singles.map(function (a) { return releaseItem(a, item.name); })));
+    if (page.appears_on.length) box.appendChild(row('Appears on', page.appears_on.map(function (a) { return { kind: 'album', id: a.id, name: a.name, by: a.artists, subtitle: a.artists, cover: a.cover }; })));
+    if (page.similar.length) box.appendChild(row('Similar artists', page.similar.map(artistItem)));
     if (page.bio) {
       box.appendChild(h('div', { class: 'results-title', text: 'About' }));
       var bio = h('button', { class: 'bio focusable' }, [h('span', { text: page.bio })]);

@@ -2,8 +2,9 @@ use std::collections::HashSet;
 
 use anyhow::{Context as _, Result};
 use librespot_core::Session;
-use music::{Album, ArtistRef, ReleaseType};
+use music::{Album, ArtistRef, ReleaseType, SavedArtist};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use super::query;
 
@@ -17,6 +18,8 @@ pub(crate) struct Overview {
     pub(crate) albums: Vec<Album>,
     /// The releases Spotify lists as the artist's popular ones, in its order.
     pub(crate) popular: Vec<Album>,
+    pub(crate) similar: Vec<SavedArtist>,
+    pub(crate) appears_on: Vec<Album>,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +37,9 @@ struct PathArtist {
     header: Option<Header>,
     discography: Option<Discography>,
     stats: Option<Stats>,
+    /// Similar artists and appearances, read entry by entry (`related`).
+    #[serde(rename = "relatedContent", default)]
+    related: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -174,6 +180,54 @@ struct ReleaseTracks {
 }
 
 #[derive(Deserialize)]
+struct Similar {
+    id: String,
+    profile: Named,
+    visuals: Option<Portrait>,
+}
+
+/// An artist's picture, null for one that has none.
+#[derive(Deserialize)]
+struct Portrait {
+    #[serde(rename = "avatarImage")]
+    avatar: Option<Cover>,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+/// A release of somebody else's the artist is on, with whose it is.
+#[derive(Deserialize)]
+struct Appearance {
+    #[serde(flatten)]
+    release: Release,
+    artists: Credits,
+}
+
+#[derive(Deserialize)]
+struct Credits {
+    items: Vec<Credit>,
+}
+
+#[derive(Deserialize)]
+struct Credit {
+    uri: String,
+    profile: Named,
+}
+
+#[derive(Deserialize)]
+struct Appearances {
+    releases: AppearanceGroup,
+}
+
+#[derive(Deserialize)]
+struct AppearanceGroup {
+    items: Vec<Appearance>,
+}
+
+#[derive(Deserialize)]
 struct Stats {
     #[serde(rename = "monthlyListeners")]
     monthly_listeners: Option<u64>,
@@ -191,6 +245,65 @@ fn variables(artist_id: &str) -> serde_json::Value {
         "locale": "",
         "preReleaseV2": true,
     })
+}
+
+/// The entries of the list `key` beside the discography that can be read. They are extras, so one of
+/// another shape is left out rather than taking the artist's page with it.
+fn related<T: DeserializeOwned>(content: &serde_json::Value, key: &str) -> Vec<T> {
+    let listed = content[key]["items"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let mut wrong = None;
+    let read: Vec<T> = listed
+        .iter()
+        .filter_map(|entry| {
+            T::deserialize(entry)
+                .map_err(|error| wrong = Some(error))
+                .ok()
+        })
+        .collect();
+    if let Some(error) = wrong {
+        log::warn!(
+            "pathfinder: {key}: {} of {} entries read, the last left out: {error}",
+            read.len(),
+            listed.len()
+        );
+    }
+    read
+}
+
+fn similar(artist: Similar) -> SavedArtist {
+    SavedArtist {
+        id: artist.id,
+        name: artist.profile.name,
+        cover: artist
+            .visuals
+            .and_then(|visuals| visuals.avatar)
+            .and_then(|avatar| cover(&avatar.sources, true)),
+        added_at: None,
+    }
+}
+
+fn appearance(found: Appearance) -> Album {
+    let refs: Vec<ArtistRef> = found
+        .artists
+        .items
+        .into_iter()
+        .map(|credit| ArtistRef {
+            id: credit
+                .uri
+                .strip_prefix("spotify:artist:")
+                .map(str::to_owned),
+            name: credit.profile.name,
+            channel: false,
+        })
+        .collect();
+    let names: Vec<&str> = refs.iter().map(|artist| artist.name.as_str()).collect();
+    Album {
+        artists: names.join(", "),
+        artist_refs: refs.clone(),
+        ..album(found.release, &ArtistRef::default())
+    }
 }
 
 fn overview(data: Data, artist_id: &str) -> Result<Overview> {
@@ -230,6 +343,15 @@ fn overview(data: Data, artist_id: &str) -> Result<Overview> {
         .flat_map(|releases| releases.items)
         .map(|release| album(release, &artist_ref))
         .collect();
+    let similar = related(&artist.related, "relatedArtists")
+        .into_iter()
+        .map(similar)
+        .collect();
+    let appears_on = related::<Appearances>(&artist.related, "appearsOn")
+        .into_iter()
+        .filter_map(|group| group.releases.items.into_iter().next())
+        .map(appearance)
+        .collect();
 
     Ok(Overview {
         name: artist.profile.name,
@@ -258,6 +380,8 @@ fn overview(data: Data, artist_id: &str) -> Result<Overview> {
         tracks,
         albums,
         popular,
+        similar,
+        appears_on,
     })
 }
 
@@ -396,6 +520,30 @@ mod tests {
                 ("spotify:track:def".to_owned(), None),
             ]
         );
+    }
+
+    #[test]
+    fn reads_similar_artists_and_appearances_and_leaves_odd_ones_out() {
+        let data: Data = serde_json::from_slice(
+            br#"{"artistUnion":{"profile":{"name":"Artist"},"discography":{},"relatedContent":{"appearsOn":{"totalCount":2,"items":[{"releases":{"items":[{"artists":{"items":[{"profile":{"name":"Host"},"uri":"spotify:artist:host"},{"profile":{"name":"Guest"},"uri":"spotify:artist:guest"}]},"coverArt":{"sources":[{"height":300,"url":"mid"},{"height":64,"url":"small"}]},"date":{"year":2019},"id":"on","name":"Theirs","type":"COMPILATION"}]}},{"releases":{"items":[]}}]},"relatedArtists":{"totalCount":40,"items":[{"id":"near","profile":{"name":"Near"},"visuals":{"avatarImage":{"sources":[{"height":640,"url":"l"},{"height":160,"url":"s"},{"height":320,"url":"m"}]}}},{"data":{"__typename":"GenericError"}},{"id":"bare","profile":{"name":"Bare"},"visuals":{"avatarImage":null}}]}}}}"#,
+        )
+        .unwrap();
+        let overview = overview(data, "artist").unwrap();
+        let near: Vec<(&str, Option<&str>)> = overview
+            .similar
+            .iter()
+            .map(|artist| (artist.name.as_str(), artist.cover.as_deref()))
+            .collect();
+        assert_eq!(near, [("Near", Some("m")), ("Bare", None)]);
+        let [on] = overview.appears_on.as_slice() else {
+            panic!("one appearance")
+        };
+        assert_eq!(
+            (on.name.as_str(), on.artists.as_str()),
+            ("Theirs", "Host, Guest")
+        );
+        assert_eq!(on.artist_refs[0].id.as_deref(), Some("host"));
+        assert_eq!(on.year, 2019);
     }
 
     #[test]

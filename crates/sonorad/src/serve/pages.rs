@@ -153,6 +153,8 @@ pub(super) async fn artist_page(
         count: songs.len(),
         listeners: facts.monthly_listeners,
         bio: facts.biography,
+        similar: facts.similar,
+        appears_on: facts.appears_on.iter().map(album_dto).collect(),
     }))
 }
 

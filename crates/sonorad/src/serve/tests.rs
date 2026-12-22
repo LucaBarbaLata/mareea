@@ -796,6 +796,12 @@ async fn a_page_leads_on_to_other_albums_and_to_who_made_a_playlist() {
     let artist = json("artist/ar1").await;
     let len = |what: &str| artist[what].as_array().unwrap().len();
     assert_eq!((len("top"), len("albums"), len("singles")), (5, 3, 3));
+    let similar = artist["similar"].as_array().unwrap();
+    assert!(similar.len() > 3 && similar.iter().all(|other| other["id"] != "ar1"));
+    assert_ne!(
+        artist["appears_on"][0]["artists"],
+        artist["albums"][0]["artists"]
+    );
     assert!(artist["top"][0]["plays"].as_u64() > artist["top"][1]["plays"].as_u64());
 }
 

@@ -421,6 +421,10 @@ pub struct ArtistFacts {
     pub monthly_listeners: Option<u64>,
     /// Plain text.
     pub biography: Option<String>,
+    /// Artists the provider lists as like this one, the closest first.
+    pub similar: Vec<SavedArtist>,
+    /// Releases of others the artist is on.
+    pub appears_on: Vec<Album>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

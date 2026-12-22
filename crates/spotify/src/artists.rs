@@ -42,6 +42,8 @@ pub async fn facts(session: &Session, artist_id: &str) -> Result<ArtistFacts> {
         popular: overview.popular,
         monthly_listeners: overview.monthly_listeners,
         biography: readable(overview.biography),
+        similar: overview.similar,
+        appears_on: overview.appears_on,
     })
 }
 

@@ -293,8 +293,12 @@ impl MusicApi for Shop {
             ..ArtistCatalogue::default()
         })
     }
-    async fn artist_facts(&self, _: &str) -> Result<ArtistFacts> {
+    async fn artist_facts(&self, id: &str) -> Result<ArtistFacts> {
+        let of = number(id, "ar")?;
+        let others = (0..ARTISTS.len()).filter(|n| *n != of);
         Ok(ArtistFacts {
+            similar: others.clone().map(saved_artist).collect(),
+            appears_on: others.map(release).collect(),
             monthly_listeners: Some(6_234_000),
             biography: Some("Made up, like everyone here. ".repeat(30)),
             ..ArtistFacts::default()
