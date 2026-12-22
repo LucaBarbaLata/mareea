@@ -150,11 +150,15 @@
   }
 
   $('d-play').addEventListener('click', function () { if (detail.item) playFrom(detail.item, 0, false); });
-  $('d-shuffle').addEventListener('click', function () {
-    if (!detail.item) return;
-    var n = detail.count || detail.tracks.length;
-    playFrom(detail.item, n ? Math.floor(Math.random() * n) : 0, true);
-  });
+  $('d-shuffle').addEventListener('click', function () { if (detail.item) shuffleItem(detail.item, detail.count || detail.tracks.length); });
+  $('d-more').addEventListener('click', function () { if (detail.item) openItemMenu(detail.item, $('d-more'), true); });
+
+  // Shuffled from a song of its own picking: `count` of them, asked for when it is not known.
+  function shuffleItem(item, count) {
+    var from = function (n) { playFrom(item, n ? Math.floor(Math.random() * n) : 0, true); };
+    if (count) { from(count); return; }
+    getList(listPath(item)).then(function (data) { from(item.kind === 'artist' ? data.count : data.length); }, function () { from(0); });
+  }
 
   // ---------- cards ----------
   // `lazy`: the cover loads when the card nears the screen (a grid of a hundred cards); 'row': its

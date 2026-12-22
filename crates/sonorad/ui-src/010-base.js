@@ -48,7 +48,7 @@
   // a song's menu (see "a song's menu" below): declared here, as usable() asks it from the start
   var HOLD = 550;
   var hold = { el: null, timer: null, mouse: false, swallow: false };
-  var menu = { open: false, track: null, info: null, from: null, armed: true, level: 'main' };
+  var menu = { open: false, track: null, item: null, up: null, typed: null, info: null, from: null, armed: true, level: 'main' };
   var ROW_ANCHOR = 150;    // where on a song row the D-pad aims from when leaving it downwards
 
   // What the listener chose on the Settings page. sonorad keeps it and sends it on the socket, first

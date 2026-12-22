@@ -160,8 +160,8 @@
     if (k === KEY.ENTER) {
       // a held OK is one press: its repeats would press whatever has the focus by then
       if (e.repeat) { e.preventDefault(); return; }
-      // on a song OK acts when it is let go: held, it opens the song's menu instead
-      if (active && songOf(active)) { e.preventDefault(); if (hold.el !== active) holdStart(active, false); return; }
+      // on a song or a card OK acts when it is let go: held, it opens its menu instead
+      if (active && (songOf(active) || itemOf(active))) { e.preventDefault(); if (hold.el !== active) holdStart(active, false); return; }
       if (active && active.classList.contains('focusable') && !active.classList.contains('slider')) { e.preventDefault(); active.click(); }
       return;
     }
@@ -194,11 +194,11 @@
     if (pending) el.click();
   });
 
-  // the pointer's button held on a song opens its menu too; the click that ends that press is not a pick
+  // the pointer's button held on one opens its menu too; the click that ends that press is not a pick
   document.addEventListener('mousedown', function (e) {
     if (e.button !== 0 || menu.open) return;
     var el = e.target.closest ? e.target.closest('.trk, .card') : null;
-    if (el && songOf(el)) holdStart(el, true);
+    if (el && (songOf(el) || itemOf(el))) holdStart(el, true);
   }, true);
   document.addEventListener('mouseup', function () {
     if (hold.mouse && hold.timer) holdCancel();

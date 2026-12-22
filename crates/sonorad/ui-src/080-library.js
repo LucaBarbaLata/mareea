@@ -61,7 +61,9 @@
 
   function drawShelf(grid, shelf, items) {
     var had = document.activeElement;
-    var key = had && grid.contains(had) ? focusKey(had) : null;
+    // the card that has the focus, or gets it back once the menu or the player over the page closes
+    var held = [had, menu.open && menu.from, player.open && player.returnFocus].filter(function (el) { return el && grid.contains(el); })[0];
+    var key = focusKey(held);
     var scroll = $('main').scrollTop;
     forgetCards(grid);
     grid.innerHTML = '';
@@ -72,6 +74,12 @@
     var found = null;
     each(grid.children, function (el) { if (!found && focusKey(el) === key) found = el; });
     if (view === 'library') $('main').scrollTop = scroll;
+    if (held !== had) {
+      found = found || grid.querySelector('.card');
+      if (menu.open && menu.from === held) menu.from = found;
+      if (player.open && player.returnFocus === held) player.returnFocus = found;
+      return;
+    }
     if (found || view === 'library') focus(found || grid.querySelector('.card') || document.querySelector('.chip.on'), true);
   }
 
@@ -87,22 +95,29 @@
   // An album's page: into the Library's albums or out of them. An artist's: followed or not. Both, and a
   // playlist's, have a radio.
   function drawSave() {
-    var kind = detail.item ? detail.item.kind : '', id = detail.item && detail.item.id;
-    var saved = kind === 'album' ? !!savedAlbums[id] : !!followed[id];
+    var kind = detail.item ? detail.item.kind : '';
+    var saved = !!detail.item && isSaved(detail.item);
     $('d-save').classList.toggle('hidden', kind !== 'album' && kind !== 'artist');
     setText($('d-save-label'), kind === 'artist' ? (saved ? 'Following' : 'Follow') : saved ? 'Saved' : 'Save');
     setIcon($('d-save-icon'), kind === 'artist' ? (saved ? 'following' : 'follow') : saved ? 'heart-solid' : 'heart');
     $('d-radio').classList.toggle('hidden', !RADIO_OF[kind]);
+    $('d-more').classList.toggle('hidden', !HAS_MENU[kind]);
   }
 
   var RADIO_OF = { album: 'Songs like this album', playlist: 'Songs like this playlist', artist: 'With similar artists' };
-  $('d-radio').addEventListener('click', function () {
-    var item = detail.item;
-    openItem({ kind: 'radio', id: item.kind + ':' + item.id, name: item.name + ' Radio', by: RADIO_OF[item.kind], cover: item.cover });
-  });
+  $('d-radio').addEventListener('click', function () { openItem(radioOf(detail.item)); });
 
-  $('d-save').addEventListener('click', function () {
-    var item = detail.item, artist = item.kind === 'artist', kept = artist ? followed : savedAlbums, save = !kept[item.id];
+  function radioOf(item) {
+    return { kind: 'radio', id: item.kind + ':' + item.id, name: item.name + ' Radio', by: RADIO_OF[item.kind], cover: item.cover };
+  }
+
+  $('d-save').addEventListener('click', function () { saveItem(detail.item, !isSaved(detail.item)); });
+
+  function isSaved(item) { return !!(item.kind === 'artist' ? followed : savedAlbums)[item.id]; }
+
+  // An album into the Library or out of it, an artist followed or not.
+  function saveItem(item, save) {
+    var artist = item.kind === 'artist', kept;
     post((artist ? 'artist/follow' : 'album/save') + '?id=' + encodeURIComponent(item.id) + '&saved=' + save).then(function (s) {
       if (!s) return;
       kept = artist ? followed : savedAlbums;   // the shelf may have been read again meanwhile
@@ -111,4 +126,4 @@
       if (artist) toast(save ? 'Following ' + item.name : 'No longer following ' + item.name);
       else toast(save ? 'Saved to your albums' : 'Removed from your albums');
     });
-  });
+  }
