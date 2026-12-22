@@ -522,3 +522,41 @@ async fn pins_what_spotify_lets_it_and_says_where_everything_stands() {
     let albums = app.read_saved(super::library::Saves::Albums).await.unwrap();
     assert!(albums.iter().find(|a| a.id == "al7").unwrap().mark.pinned);
 }
+
+#[tokio::test]
+async fn a_page_leads_on_to_other_albums_and_to_who_made_a_playlist() {
+    let (app, _) = app();
+    let address = served(app).await;
+    let json = async |path: &str| -> serde_json::Value {
+        let (status, text) = ask(&address, false, path).await;
+        assert_eq!(status, 200, "{path}: {text}");
+        serde_json::from_str(&text).unwrap()
+    };
+
+    let more = json("album/al6/more").await;
+    assert_eq!(more["artist"], "Paper Lanterns");
+    let kinds: Vec<&str> = more["albums"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|album| album["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["album", "ep", "single", "single", "single"],
+        "not the album itself"
+    );
+
+    for path in ["user/olga", "user/playlist:found2"] {
+        let user = json(path).await;
+        assert_eq!(
+            (&user["name"], &user["playlists"][0]["id"]),
+            (&"Olga".into(), &"rain".into())
+        );
+    }
+
+    let artist = json("artist/ar1").await;
+    let len = |what: &str| artist[what].as_array().unwrap().len();
+    assert_eq!((len("top"), len("albums"), len("singles")), (5, 3, 3));
+    assert!(artist["top"][0]["plays"].as_u64() > artist["top"][1]["plays"].as_u64());
+}

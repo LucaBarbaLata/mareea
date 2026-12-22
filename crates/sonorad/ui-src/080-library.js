@@ -17,7 +17,10 @@
         return lists.map(function (p) {
           savedLists[p.id] = { own: p.own, pinned: p.pinned };
           if (p.editable) ownLists[p.id] = p.name;
-          return { kind: 'playlist', id: p.id, name: p.name, by: p.owner, subtitle: p.owner + (p.track_count ? ', ' + p.track_count + ' songs' : ''), cover: p.cover, covers: p.covers, pinned: p.pinned, recent: p.recent };
+          var item = playlistItem(p);
+          item.pinned = p.pinned;
+          item.recent = p.recent;
+          return item;
         });
       }
     },

@@ -73,6 +73,9 @@ pub(super) struct PlaylistDto {
     pub(super) own: bool,
     #[serde(flatten)]
     pub(super) mark: Mark,
+    /// The account that made it; empty where Spotify did not say.
+    #[serde(default)]
+    owner_id: String,
     /// Whether `owner` is a name: Spotify now and then answers only the account id. The UI gets it
     /// too, so the stash keeps it.
     #[serde(default)]
@@ -90,6 +93,7 @@ pub(super) fn playlist(p: &Playlist) -> PlaylistDto {
         editable: p.takes_tracks(),
         own: p.owned,
         mark: Mark::default(),
+        owner_id: p.owner_id.clone(),
         named: p.owner_id.is_empty() || p.owner != p.owner_id,
     }
 }
@@ -106,6 +110,9 @@ pub(super) struct ItemDto {
     pub(super) name: String,
     subtitle: String,
     pub(super) cover: Option<String>,
+    /// The account that made a playlist, where Spotify said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_id: Option<String>,
 }
 
 pub(super) fn item(entry: &GenreItem) -> Option<ItemDto> {
@@ -116,6 +123,7 @@ pub(super) fn item(entry: &GenreItem) -> Option<ItemDto> {
             name: p.name.clone(),
             subtitle: p.owner.clone(),
             cover: p.cover.clone(),
+            owner_id: Some(p.owner_id.clone()).filter(|id| !id.is_empty()),
         },
         GenreItem::Album(a) => ItemDto {
             kind: "album",
@@ -123,6 +131,7 @@ pub(super) fn item(entry: &GenreItem) -> Option<ItemDto> {
             name: a.name.clone(),
             subtitle: a.artists.clone(),
             cover: a.cover.clone(),
+            owner_id: None,
         },
         GenreItem::Artist(a) => ItemDto {
             kind: "artist",
@@ -130,6 +139,7 @@ pub(super) fn item(entry: &GenreItem) -> Option<ItemDto> {
             name: a.name.clone(),
             subtitle: "Artist".to_owned(),
             cover: a.cover.clone(),
+            owner_id: None,
         },
         GenreItem::Track(t) => ItemDto {
             kind: "track",
@@ -137,6 +147,7 @@ pub(super) fn item(entry: &GenreItem) -> Option<ItemDto> {
             name: t.name.clone(),
             subtitle: t.artists.clone(),
             cover: t.cover.clone(),
+            owner_id: None,
         },
         GenreItem::Genre(g) => ItemDto {
             kind: "genre",
@@ -144,6 +155,7 @@ pub(super) fn item(entry: &GenreItem) -> Option<ItemDto> {
             name: g.name.clone(),
             subtitle: String::new(),
             cover: g.cover.clone(),
+            owner_id: None,
         },
     })
 }
@@ -200,6 +212,23 @@ pub(super) struct ArtistDto {
     pub(super) count: usize,
     pub(super) listeners: Option<u64>,
     pub(super) bio: Option<String>,
+}
+
+/// What an album's page has under its songs.
+#[derive(Default, Serialize)]
+pub(super) struct MoreDto {
+    /// Who made the album; empty when nothing more is known of them.
+    pub(super) artist: String,
+    pub(super) albums: Vec<AlbumDto>,
+}
+
+/// Someone's profile, for whom made a playlist.
+#[derive(Serialize)]
+pub(super) struct UserDto {
+    pub(super) name: String,
+    pub(super) cover: Option<String>,
+    pub(super) followers: Option<u64>,
+    pub(super) playlists: Vec<PlaylistDto>,
 }
 
 #[derive(Serialize)]

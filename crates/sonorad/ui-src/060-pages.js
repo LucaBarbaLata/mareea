@@ -1,6 +1,6 @@
   // ---------- detail pages ----------
   var detail = { item: null, tracks: [], count: 0, find: null };
-  var KIND = { playlist: 'Playlist', album: 'Album', artist: 'Artist', liked: 'Playlist', radio: 'Song radio' };
+  var KIND = { playlist: 'Playlist', album: 'Album', artist: 'Artist', liked: 'Playlist', radio: 'Song radio', user: 'Profile' };
 
   // `opts.back` is the Back stack entry a page is drawn again for: its scroll and focus come back.
   function openItem(item, opts) {
@@ -13,18 +13,24 @@
     }
     detail = { item: item, tracks: [], count: 0, find: opts.back && opts.back.find !== undefined ? opts.back.find : null };
     var art = $('d-art');
-    art.className = 'd-art' + (item.kind === 'artist' ? ' round-art' : '') + (item.kind === 'liked' ? ' liked-art' : '');
+    art.className = 'd-art' + (item.kind === 'artist' || item.kind === 'user' ? ' round-art' : '') + (item.kind === 'liked' ? ' liked-art' : '');
     art.innerHTML = '';
     if (item.kind === 'liked') { art.style.backgroundImage = ''; art.appendChild(icon('heart-solid')); }
+    else if (item.kind === 'user' && !item.cover) { art.style.backgroundImage = ''; art.appendChild(icon('user')); }
     else art.style.backgroundImage = cssUrl(sized(item.cover, 'large'));
     $('d-kind').textContent = item.kind === 'radio' && item.id.indexOf(':') > 0 ? 'Radio' : KIND[item.kind] || '';
     $('d-title').textContent = item.name;
-    $('d-sub').textContent = item.kind === 'artist' ? '' : item.by !== undefined ? item.by : item.subtitle || '';
+    $('d-sub').textContent = item.kind === 'artist' || item.kind === 'user' ? '' : item.by !== undefined ? item.by : item.subtitle || '';
     var box = $('d-list');
     forgetCards(box);
     box.innerHTML = '';
     box.__list = null;
-    if (item.kind === 'artist') {
+    forgetCards($('d-below'));
+    $('d-below').innerHTML = '';
+    if (item.kind === 'user') {
+      box.className = 'artist-page';
+      box.appendChild(ghostCards(6));
+    } else if (item.kind === 'artist') {
       box.className = 'artist-page';
       box.appendChild(h('div', { class: 'ghosts' }, [ghostTitle(), ghostRows(ARTIST_TOP, { cls: 'tracklist' })]));
       box.appendChild(ghostCards(6));
@@ -42,8 +48,15 @@
     getList(listPath(item), opts.back ? Infinity : 0).then(function (data) {
       if (detail.item !== item) return;
       var t1 = Date.now();
-      var n = item.kind === 'artist' ? renderArtist(item, data) : renderTracks(item, data);
+      var n = item.kind === 'artist' ? renderArtist(item, data) : item.kind === 'user' ? renderUser(item, data) : renderTracks(item, data);
+      var below = item.kind === 'album' ? moreBy(item, opts.back ? Infinity : 0) : null;
+      if (item.kind === 'user') focus($('d-list').querySelector('.card') || activeTab(), true);
       if (opts.back) {
+        // under an album the others come right after its songs, when they are kept
+        if (below && (opts.back.focusKey || '').indexOf('card:') === 0) below.then(function () {
+          var card = detail.item === item && !menu.open && byKey(opts.back.focusKey);
+          if (card) { $('main').scrollTop = opts.back.scroll; focus(card, true); }
+        });
         $('main').scrollTop = opts.back.scroll;
         drawPlace(placeIn(opts.back.focusKey));
         focus(byKey(opts.back.focusKey) || $('d-play'), true);
@@ -130,6 +143,38 @@
     return page.count;
   }
 
+  // Under an album's songs: what else its artist made. Without it the page just ends there.
+  function moreBy(item, maxAge) {
+    return getList(listPath(item) + '/more', maxAge).then(function (more) {
+      if (detail.item !== item || !more.albums.length) return;
+      $('d-below').appendChild(row('More by ' + more.artist, more.albums.map(function (a) { return releaseItem(a, more.artist); })));
+    }).catch(function (e) { report('ui: nothing more by the artist of ' + item.id + ': ' + e.message); });
+  }
+
+  // Whoever made a playlist: their public playlists.
+  function makerOf(item) {
+    return { kind: 'user', id: item.owner_id || 'playlist:' + item.id, name: (item.by !== undefined ? item.by : item.subtitle) || '' };
+  }
+
+  function renderUser(item, page) {
+    var box = $('d-list');
+    forgetCards(box);
+    box.innerHTML = '';
+    detail.count = page.playlists.length;
+    $('d-title').textContent = item.name = page.name;
+    if (page.cover) { item.cover = page.cover; $('d-art').innerHTML = ''; $('d-art').style.backgroundImage = cssUrl(sized(page.cover, 'large')); ambient(page.cover); }
+    $('d-sub').textContent = [page.followers ? people(page.followers) + ' followers' : '', detail.count ? detail.count + (detail.count === 1 ? ' public playlist' : ' public playlists') : ''].filter(Boolean).join(', ');
+    if (!detail.count) { box.appendChild(h('div', { class: 'empty', text: 'No public playlists.' })); return 0; }
+    var grid = h('div', { class: 'grid' });
+    page.playlists.forEach(function (p) { grid.appendChild(card(playlistItem(p), true)); });
+    box.appendChild(grid);
+    return detail.count;
+  }
+
+  function playlistItem(p) {
+    return { kind: 'playlist', id: p.id, name: p.name, by: p.owner, owner_id: p.owner_id, subtitle: p.owner + (p.track_count ? ', ' + p.track_count + ' songs' : ''), cover: p.cover, covers: p.covers };
+  }
+
   // 1234567 as "1.2 million", 45678 as "45,678".
   function people(n) {
     if (n >= 1e6) return (n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace('.0', '') + ' million';
@@ -159,7 +204,7 @@
     if (!key) return null;
     if (key.charAt(0) === '#') return $(key.slice(1));
     var found = null;
-    each(document.querySelectorAll('#d-list .focusable'), function (el) { if (!found && focusKey(el) === key) found = el; });
+    each(document.querySelectorAll('#d-list .focusable, #d-below .focusable'), function (el) { if (!found && focusKey(el) === key) found = el; });
     return found;
   }
 

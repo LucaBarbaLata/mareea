@@ -547,7 +547,8 @@ body.lite .ly.far { filter: none; opacity: .4; }
 .d-art { flex: none; width: 360px; height: 360px; border-radius: 22px; margin-right: 56px; background: rgba(255, 255, 255, .06) center / cover no-repeat; box-shadow: 0 30px 60px rgba(0, 0, 0, .45); }
 .d-art.round-art { border-radius: 50%; }
 .d-art.liked-art, .card .art.liked-art { background-image: linear-gradient(135deg, #4b1dd8 0%, #8f5cf7 55%, #c6b4ff 100%); display: flex; align-items: center; justify-content: center; color: #fff; }
-.d-art.liked-art .icon { width: 120px; height: 120px; }
+.d-art .icon { width: 120px; height: 120px; margin: 120px; color: var(--mist); }
+.d-art.liked-art .icon { margin: 0; color: #fff; }
 .card .art.liked-art .icon { width: 84px; height: 84px; }
 .d-info { flex: 1; min-width: 0; padding-bottom: 8px; }
 .d-kind { font-size: 22px; font-weight: 500; color: var(--mist); }

@@ -20,7 +20,7 @@
   function drawFind() {
     var open = detail.find !== null, kind = detail.item && detail.item.kind;
     $('d-find').classList.toggle('hidden', !(kind === 'playlist' || kind === 'liked') || detail.tracks.length < FIND_FROM);
-    $('d-actions').classList.toggle('hidden', open);
+    $('d-actions').classList.toggle('hidden', open || kind === 'user');
     $('d-find-box').classList.toggle('hidden', !open);
     if (open && document.activeElement !== $('d-find-text')) $('d-find-text').value = detail.find;
   }

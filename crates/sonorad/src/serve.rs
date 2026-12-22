@@ -2,6 +2,8 @@
 //!
 //! GET  /api/me | /api/home | /api/playlists | /api/liked | /api/state
 //! GET  /api/playlist/{id} | /api/album/{id} | /api/search?q=
+//! GET  /api/album/{id}/more  other albums of who made it
+//! GET  /api/user/{id}        a profile and its playlists; playlist:<id> is whoever made that one
 //! GET  /api/albums | /api/artists  the saved albums and the followed artists, the latest first
 //! POST /api/album/save?id=&saved=true|false | /api/artist/follow?id=&saved=true|false
 //! GET  /api/artist/{id}      top 5 songs, own albums most popular first, how many songs it plays

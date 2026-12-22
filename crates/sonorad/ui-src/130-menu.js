@@ -108,6 +108,7 @@
     }
     if (isOwn(item)) rows.push({ icon: 'pencil', label: 'Rename', more: true, run: function () { menuName(item.name, 'Rename', menuItem, function (name) { renameList(item, name); }); } });
     if (RADIO_OF[item.kind]) rows.push({ icon: 'radio', label: 'Go to ' + KIND[item.kind].toLowerCase() + ' radio', run: function () { goTo(radioOf(item)); } });
+    if (item.kind === 'playlist' && !isOwn(item)) rows.push({ icon: 'user', label: 'Go to ' + (makerOf(item).name || 'who made it'), run: function () { goTo(makerOf(item)); } });
     if (!open) rows.push({ icon: item.kind === 'artist' ? 'artist' : item.kind === 'album' ? 'album' : 'queue', label: 'Open', run: function () { goTo(item); } });
     menuRows(rows, 'item', keepFocus);
   }

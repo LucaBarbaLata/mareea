@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use super::api::{ApiResult, AppState};
 use super::dto::{
-    AlbumDto, ArtistDto, GenreDto, ItemDto, MeDto, PlaylistDto, SavedDto, SearchDto, SectionDto,
-    TrackDto, album_dto, dto, playlist, popular_albums,
+    AlbumDto, ArtistDto, GenreDto, ItemDto, MeDto, MoreDto, PlaylistDto, SavedDto, SearchDto,
+    SectionDto, TrackDto, UserDto, album_dto, dto, playlist, popular_albums,
 };
 use super::library::Saves;
 use super::lists::list_key;
@@ -23,6 +23,10 @@ use super::{Status, locked};
 const ARTIST_TOP: usize = 5;
 /// The singles beside an artist's albums: some have hundreds.
 const ARTIST_SINGLES: usize = 40;
+/// How many other releases an album's page shows.
+const MORE_BY: usize = 20;
+/// Who Spotify says made a compilation of several artists; their other albums are everybody's.
+const VARIOUS_ARTISTS: &str = "0LyfQWJT6nXafLPZqxe9Of";
 /// How many songs the catalogue is told an artist page already ranks: as many as it ranks itself,
 /// so it reads no releases for more.
 const ARTIST_KNOWN: usize = 30;
@@ -150,6 +154,57 @@ pub(super) async fn artist_page(
         count: songs.len(),
         listeners: facts.monthly_listeners,
         bio: facts.biography,
+    }))
+}
+
+/// More from who made an album, for under its songs: albums and EPs before singles, the newest first.
+pub(super) async fn more_by(State(app): AppState, Path(id): Path<String>) -> ApiResult<MoreDto> {
+    let album = app.api.album(&id).await?.album;
+    let Some((artist, name)) = album
+        .artist_refs
+        .first()
+        .and_then(|artist| Some((artist.id.clone()?, artist.name.clone())))
+        .filter(|(artist, _)| artist != VARIOUS_ARTISTS)
+    else {
+        return Ok(Json(MoreDto::default()));
+    };
+    let known = vec![Track::default(); ARTIST_KNOWN];
+    let mut releases = app.api.artist_catalogue(&artist, &known).await?.albums;
+    releases.retain(|other| {
+        other.id != id
+            && matches!(
+                other.release_type,
+                ReleaseType::Album | ReleaseType::Ep | ReleaseType::Single
+            )
+    });
+    releases.sort_by_key(|other| other.release_type == ReleaseType::Single);
+    releases.truncate(MORE_BY);
+    Ok(Json(MoreDto {
+        artist: name,
+        albums: releases.iter().map(album_dto).collect(),
+    }))
+}
+
+/// A profile with its public playlists. `playlist:<id>` is whoever made that one, for a card that does
+/// not know its maker's account.
+pub(super) async fn user_page(State(app): AppState, Path(id): Path<String>) -> ApiResult<UserDto> {
+    let id = match id.strip_prefix("playlist:") {
+        Some(of) => app.api.playlist(of).await?.playlist.owner_id,
+        None => id,
+    };
+    if id.is_empty() {
+        return Err(anyhow!("Spotify does not say who made it").into());
+    }
+    let user = app.api.user(&id).await?;
+    let mut playlists: Vec<PlaylistDto> = user.playlists.iter().map(playlist).collect();
+    for list in playlists.iter_mut().filter(|list| list.owner.is_empty()) {
+        list.owner = user.name.clone();
+    }
+    Ok(Json(UserDto {
+        name: user.name,
+        cover: user.avatar,
+        followers: user.followers,
+        playlists,
     }))
 }
 

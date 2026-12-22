@@ -142,7 +142,7 @@
       }
       if (found.artists.length) { any = true; box.appendChild(row('Artists', found.artists.map(function (a) { return { kind: 'artist', id: a.id, name: a.name, subtitle: 'Artist', cover: a.cover }; }))); }
       if (found.albums.length) { any = true; box.appendChild(row('Albums', found.albums.map(function (a) { return { kind: 'album', id: a.id, name: a.name, subtitle: a.artists, cover: a.cover }; }))); }
-      if (found.playlists.length) { any = true; box.appendChild(row('Playlists', found.playlists.map(function (p) { return { kind: 'playlist', id: p.id, name: p.name, subtitle: p.owner, cover: p.cover }; }))); }
+      if (found.playlists.length) { any = true; box.appendChild(row('Playlists', found.playlists.map(function (p) { return { kind: 'playlist', id: p.id, name: p.name, by: p.owner, owner_id: p.owner_id, subtitle: p.owner, cover: p.cover }; }))); }
       if (!any) box.appendChild(h('div', { class: 'empty', text: 'Nothing found for "' + q + '".' }));
     }).catch(function (e) {
       if (q !== lastQuery) return;
