@@ -144,6 +144,8 @@ sh $A/bin/cli.sh soloist pair    # lossless
 - **sonorad** (`crates/sonorad`) is Sonora's Spotify backend without a window: an HTTP and WebSocket API on
   `127.0.0.1:8961`, which the app's own page talks to. It ends once the app leaves the screen (the screen saver does
   not count) or no page of it stays connected. It serves the same UI to a laptop on the network too.
+- **Who may use the API**: the app's own page, with a secret `bin/start.sh` makes for every run and Homebrew Channel hands to that page
+  alone; and a laptop with the token from *Settings › About*. No other page in the TV's browser, and nobody else on the Wi-Fi.
 - **The first start** has no account to serve, so sonorad only answers the wizard and lists the TV on the network the way
   Spotify Connect speakers do. The pick hands over the account.
 - **The lossless add-on** is what Soloist needs to run on a soft-float TV: Ubuntu's armhf libraries and PulseAudio, from this

@@ -18,7 +18,6 @@ use music::{ProviderSession, SignInFailure, SignInProblem};
 use serde::Serialize;
 use spotify::SpotifyProvider;
 use tokio::sync::oneshot;
-use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
 use crate::serve::{self, UiQuery};
@@ -88,7 +87,7 @@ pub async fn run(provider: &SpotifyProvider, trouble: Option<String>) -> Result<
         .route("/api/ui", post(ui_seen))
         .route("/api/perf", post(perf_report))
         .fallback_service(ServeDir::new(serve::ui_folder()))
-        .layer(CorsLayer::permissive())
+        .layer(crate::guard::cors())
         .layer(axum::middleware::from_fn_with_state(
             crate::guard::Token::load(),
             crate::guard::guard,

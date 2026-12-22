@@ -2,6 +2,8 @@
 # Starts Mareea's sonorad for the app that is opening, unless it runs already, and returns at
 # once: the app runs it as root through Homebrew Channel's exec, which waits for it to end.
 #   sh /media/developer/apps/usr/palm/applications/com.lucariki.mareea/bin/start.sh
+# It prints `key:<this run's secret>`, which the page then brings with all it asks (src/guard.rs): Homebrew
+# Channel hands what is printed to that page alone. Root reads it in /tmp/mareea.run/secret.
 # Nothing of the app runs while it is closed. sonorad stops the music and ends with 0 once the app
 # leaves the screen (or no page of it stays connected); the watcher started here then stops
 # Soloist's PulseAudio, whatever is left of Soloist, and itself. sonorad ending any other way (the
@@ -20,12 +22,14 @@ if ! mkdir "$RUN" 2>/dev/null; then
   pid=$(cat "$RUN/pid" 2>/dev/null)
   [ -z "$pid" ] && sleep 1 && pid=$(cat "$RUN/pid" 2>/dev/null)
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    echo "key:$(cat "$RUN/secret" 2>/dev/null)"
     exit 0
   fi
   # left by a watcher that was killed
   rm -rf "$RUN"
   mkdir "$RUN" 2>/dev/null || exit 0
 fi
+(umask 077 && head -c 32 /dev/urandom | sha256sum | cut -c1-48 >"$RUN/secret")
 
 # an install may not keep the modes
 chmod 755 "$A/bin/sonorad" "$A/soloist/run.sh" "$A/soloist/pa.sh" 2>/dev/null
@@ -52,7 +56,8 @@ setsid nohup sh -c '
   while true; do
     [ -f "$L" ] && [ "$(wc -c <"$L")" -gt 1048576 ] && : >"$L"
     began=$(date +%s)
-    HOME="$D" SONORA_KEEP_STREAM=1 SONORAD_BIND=0.0.0.0:8961 SONORAD_UI="$A/ui" SONORAD_NAME="$NAME" \
+    # from its file, never an argument: any app may list the arguments of a process
+    SONORAD_SECRET=$(cat "$RUN/secret") HOME="$D" SONORA_KEEP_STREAM=1 SONORAD_BIND=0.0.0.0:8961 SONORAD_UI="$A/ui" SONORAD_NAME="$NAME" \
       SONORA_SOLOIST_LOADER="$A/soloist/run.sh" SONORA_SOLOIST_LIBRARIES="$D/lossless/rt" RUST_LOG="$LOG" \
       "$A/bin/sonorad" serve >>"$L" 2>&1
     code=$?
@@ -79,4 +84,5 @@ setsid nohup sh -c '
   rm -rf "$RUN"
 ' start.sh "$A" "$D" "$L" "$RUN" "$NAME" </dev/null >/dev/null 2>&1 &
 echo "$!" >"$RUN/pid"
+echo "key:$(cat "$RUN/secret")"
 exit 0

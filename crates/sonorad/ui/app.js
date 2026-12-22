@@ -10,6 +10,14 @@
   var FROM_APP = location.protocol === 'file:';
   var IN_APP = FROM_APP || /[?&]app\b/.test(params);
   var API = FROM_APP ? 'http://127.0.0.1:8961' : '';
+  // this run's secret, which bin/start.sh prints for this page alone and sonorad wants with all it is
+  // asked (src/guard.rs); a laptop's page has its cookie instead
+  var secret = '';
+  function endpoint(path) { return API + '/api/' + path + (secret ? (path.indexOf('?') < 0 ? '?' : '&') + 'key=' + secret : ''); }
+  function secretFrom(reply) {
+    var said = /^key:(\w+)/m.exec(reply.stdoutString || '');
+    if (said) secret = said[1];
+  }
   // The icons are CSS masks, which newer engines fetch with CORS, and a page from the app's folder
   // may not be allowed its own files that way: there they come from sonorad (open to any origin),
   // once it answers (iconsFromSonorad). The fonts and the splash stay the folder's own.
@@ -139,7 +147,7 @@
       if (reachable !== false) return;
       if (document.hidden) { reviveSoon(); return; }
       report('ui: sonorad is not answering, starting it again');
-      luna('luna://org.webosbrew.hbchannel.service/exec', { command: START }, function () {});
+      luna('luna://org.webosbrew.hbchannel.service/exec', { command: START }, secretFrom);
       reviving = setTimeout(function () { reviving = null; if (reachable === false) reviveSoon(); }, REVIVE_AGAIN);
     }, REVIVE_AFTER);
   }
@@ -147,7 +155,7 @@
   // `timing`, when given, gets how long the answer took to start (wait) and to read and parse (parse).
   function api(path, timing) {
     var t0 = Date.now(), t1 = 0;
-    return fetch(API + '/api/' + path).then(function (r) {
+    return fetch(endpoint(path)).then(function (r) {
       online(true);
       // nobody is signed in any more: from the start again, which shows the sign-in
       if (r.status === 409 && IN_APP) location.reload();
@@ -162,7 +170,7 @@
   }
 
   function post(path) {
-    return fetch(API + '/api/' + path, { method: 'POST' }).then(function (r) {
+    return fetch(endpoint(path), { method: 'POST' }).then(function (r) {
       online(true);
       if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); });
       return r.json();
@@ -627,7 +635,7 @@
 
   function connect() {
     var ws;
-    try { ws = new WebSocket('ws://' + (FROM_APP ? '127.0.0.1:8961' : location.host) + '/ws'); }
+    try { ws = new WebSocket('ws://' + (FROM_APP ? '127.0.0.1:8961' : location.host) + '/ws' + (secret ? '?key=' + secret : '')); }
     catch (e) { setTimeout(connect, 3000); return; }
     ws.onopen = function () { online(true); };
     ws.onmessage = function (m) {
@@ -2640,7 +2648,7 @@
     if (jam.link) { clearTimeout(jamAsk); jamAsk = null; }
     $('m-sub').textContent = !jam.inside ? 'Listen together' : !jam.others.length ? 'Nobody has joined yet' : jam.others.length === 1 ? 'You and ' + jam.others[0].name : 'You and ' + jam.others.length + ' others';
     if (jam.link) {
-      rows.push({ qr: API + '/api/jam/qr?of=' + encodeURIComponent(jam.link) });
+      rows.push({ qr: endpoint('jam/qr?of=' + encodeURIComponent(jam.link)) });
       rows.push({ note: 'Scan it with a phone to join', center: true });
     } else if (!jam.inside) {
       rows.push({ note: 'Friends scan a code with their phone, hear what plays here and add songs to it.' });
@@ -2995,7 +3003,7 @@
     changeTimer = setTimeout(function () {
       var sent = JSON.stringify(changes);
       changes = {};
-      fetch(API + '/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sent }).then(function (r) {
+      fetch(endpoint('settings'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sent }).then(function (r) {
         if (!r.ok) return r.text().then(function (t) { throw new Error(t); });
       }).catch(function (e) {
         toast('Not saved: ' + e.message);
@@ -3027,7 +3035,7 @@
 
   function clearCache() {
     toast('Clearing\u2026');
-    fetch(API + '/api/cache/clear', { method: 'POST' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (c) {
+    fetch(endpoint('cache/clear'), { method: 'POST' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (c) {
       toast(c.freed_mb ? 'Cleared ' + gigabytes(c.freed_mb) : 'Nothing to clear');
       loadAbout();
     }).catch(function (e) { toast('Could not clear them: ' + e.message); });
@@ -3090,7 +3098,7 @@
     })();
   }
 
-  function report(text) { fetch(API + '/api/perf', { method: 'POST', body: text }).catch(function () {}); }
+  function report(text) { fetch(endpoint('perf'), { method: 'POST', body: text }).catch(function () {}); }
 
   // There is no inspector on the TV: script errors land in sonorad's log.
   window.addEventListener('error', function (e) {
@@ -3344,9 +3352,9 @@
   // ---------- the TV app's comings and goings: once it leaves the screen, sonorad stops the ----------
   // music, closes the app and ends; the screen saver over it is no leave.
   function tellShown() {
-    var url = API + '/api/ui?shown=' + !document.hidden;
-    if (navigator.sendBeacon && document.hidden) navigator.sendBeacon(url);
-    else fetch(url, { method: 'POST' }).catch(function () { online(false); });
+    var seen = endpoint('ui?shown=' + !document.hidden);
+    if (navigator.sendBeacon && document.hidden) navigator.sendBeacon(seen);
+    else fetch(seen, { method: 'POST' }).catch(function () { online(false); });
   }
   if (IN_APP) {
     document.addEventListener('visibilitychange', tellShown);
@@ -3366,7 +3374,7 @@
   // part of this.
   function ask(path, body) {
     var how = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-    return fetch(API + '/api/' + path, how).then(function (r) {
+    return fetch(endpoint(path), how).then(function (r) {
       return r.text().then(function (t) {
         if (!r.ok) { var e = new Error(t || ('HTTP ' + r.status)); e.status = r.status; throw e; }
         return t ? JSON.parse(t) : null;
@@ -3521,7 +3529,7 @@
       buttons: [{ label: 'Set it up', run: function () { losslessDo('install'); } }, later], back: leaveLossless
     };
     else if (!l.key) page = {
-      title: 'Your API key', trouble: l.trouble, qr: API + '/api/lossless/qr',
+      title: 'Your API key', trouble: l.trouble, qr: endpoint('lossless/qr'),
       steps: ['Scan the code with your phone, on this TV\u2019s Wi-Fi', 'Get an API key from Spotify, with the link there', 'Paste it on that page'],
       busy: 'Waiting for your key…', buttons: [later], back: leaveLossless
     };
@@ -3674,13 +3682,16 @@
         splashSay('Homebrew Channel could not start sonorad: ' + (reply.errorText || raw) + '. Is the TV still rooted?');
         return;
       }
+      secretFrom(reply);
       if (!execAt) execAt = Date.now();
     });
     if (!bridge && FROM_APP) splashSay('This TV gives the app no Luna bridge, so it cannot start sonorad.');
   }
   function untilAnswering(then, first) {
     var x = new XMLHttpRequest();
-    x.open('GET', API + '/api/state');
+    // sonorad answers nobody without the secret, which comes with Homebrew Channel's reply
+    if (FROM_APP && !execAt) { again(); return; }
+    x.open('GET', endpoint('state'));
     x.timeout = 1500;
     x.onload = function () {
       if (x.status === 409) { upAt = Date.now(); signIn(); return; }

@@ -71,7 +71,6 @@ use music::{
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, broadcast};
-use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
 use crate::about::{self, About};
@@ -4177,7 +4176,7 @@ pub async fn run(
         .route("/api/lossless/qr", get(lossless_qr))
         .route("/ws", get(ws))
         .fallback_service(ServeDir::new(ui_folder()))
-        .layer(CorsLayer::permissive())
+        .layer(crate::guard::cors())
         .layer(axum::middleware::from_fn_with_state(
             token,
             crate::guard::guard,
