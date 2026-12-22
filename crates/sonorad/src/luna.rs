@@ -1,9 +1,9 @@
 //! Calling webOS's Luna bus through `luna-send`, the one client every rooted TV has.
 //!
 //! `luna-send` prints into a pipe or a file as long as its stdin is not the caller's (it is
-//! always `/dev/null` here). Subscriptions are long-lived children; when sonorad is killed they
-//! are left behind with init as their parent, so `subscribe` first ends the ones a previous
-//! sonorad left on the same call.
+//! always `/dev/null` here). Subscriptions are long-lived children that the kernel ends with
+//! sonorad, since `std::process::exit` skips `kill_on_drop`; one left behind all the same (sonorad
+//! died before the child asked for that) is ended by the next `subscribe` to the same call.
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -59,15 +59,33 @@ pub async fn ask(uri: &str, payload: &str) -> Result<String> {
     }
 }
 
-/// Opens a subscription whose answers come one JSON object per line on the child's stdout.
+/// Opens a subscription whose answers come one JSON object per line on the child's stdout. The
+/// child ends with sonorad, and also when the thread that opened it ends, so a caller resubscribes
+/// when it exits.
 pub fn subscribe(uri: &str, payload: &str) -> Result<Child> {
     reap_orphans(uri);
-    Command::new(LUNA_SEND)
+    let sonorad = std::process::id();
+    let mut command = Command::new(LUNA_SEND);
+    command
         .args(["-i", uri, payload])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    // SAFETY: only async-signal-safe calls run between fork and exec
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // sonorad ended before the line above: nobody would read this subscription
+            if libc::getppid() as u32 != sonorad {
+                libc::_exit(0);
+            }
+            Ok(())
+        });
+    }
+    command
         .spawn()
         .map_err(|error| anyhow!("cannot run luna-send: {error}"))
 }
