@@ -129,12 +129,6 @@ const LYRICS_KEPT: usize = 50;
 const APP: &str = "com.lucariki.mareea";
 /// What is in front instead of Mareea without the app having been left.
 const SCREEN_SAVER_APP: &str = "com.webos.app.screensaver";
-/// How long after a change they go to it, and after each try whether it has them is looked at.
-const HAND_ON_AFTER: [Duration; 3] = [
-    Duration::from_millis(1200),
-    Duration::from_millis(1500),
-    Duration::from_secs(3),
-];
 /// How many songs of the queue the UI lists.
 const QUEUE_SHOWN: usize = 60;
 
@@ -240,8 +234,6 @@ struct Inner {
     radio: usize,
     /// The tracks queued by hand that the collection does not hold (`within`).
     extra: HashSet<String>,
-    /// Whether Soloist took the songs it was given (`hand_on`), and orders them from then on.
-    handed: bool,
     /// The tracks on Soloist's own queue, as it last listed them (`follow_listing`): queued from
     /// one of Spotify's apps, or put there near the end of the one before.
     theirs: HashSet<String>,
@@ -364,9 +356,8 @@ struct App {
     /// they are read again, and told when it is (`keep_up`).
     edited: Mutex<Option<HashSet<String>>>,
     editing: Notify,
-    /// What Soloist last listed next, and told when that or the queue changed (`hand_on`).
+    /// What Soloist last listed next, for a pick that is followed after it (`follow_pick`).
     listed: Mutex<Option<Listed>>,
-    handing: Notify,
     /// The track last started on Soloist inside its collection, and when (`start_on_soloist`).
     sent_start: Mutex<Option<(String, Instant)>>,
     /// When a play was last started from this device's own UI (`follow_order`).
@@ -437,7 +428,6 @@ impl App {
                 queued: 0,
                 radio: 0,
                 extra: HashSet::new(),
-                handed: false,
                 theirs: HashSet::new(),
                 shuffle: false,
                 repeat: Repeat::Off,
@@ -491,7 +481,6 @@ impl App {
             edited: Mutex::new(None),
             editing: Notify::new(),
             listed: Mutex::new(None),
-            handing: Notify::new(),
             sent_start: Mutex::new(None),
             started_at: Mutex::new(None),
             moved: Notify::new(),
@@ -759,18 +748,6 @@ pub async fn run(
         tokio::spawn(async move {
             while let Some(order) = ordered.recv().await {
                 follower.follow_order(order).await;
-            }
-        });
-        let giver = app.clone();
-        tokio::spawn(async move {
-            loop {
-                giver.handing.notified().await;
-                for wait in HAND_ON_AFTER {
-                    tokio::time::sleep(wait).await;
-                    if !giver.hand_on() {
-                        break;
-                    }
-                }
             }
         });
     }

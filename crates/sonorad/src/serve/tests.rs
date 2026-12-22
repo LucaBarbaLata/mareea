@@ -93,6 +93,52 @@ fn a_song_that_ends_goes_on_to_the_next() {
     assert_eq!(app.status().state, "idle", "nothing is left to play");
 }
 
+/// The app on Soloist, playing an artist's songs, of which Spotify knows no collection.
+fn on_soloist(letters: &str) -> (Arc<App>, Asked) {
+    let (app, asked) = playing(letters);
+    let mut app = Arc::into_inner(app).expect("nothing else holds the app yet");
+    app.soloist = true;
+    (Arc::new(app), asked)
+}
+
+/// Soloist lists what comes after the current song: its own queue, then what it picked itself.
+async fn lists(app: &Arc<App>, queued: &str, upcoming: &str) {
+    let ids = |letters: &str| letters.chars().map(String::from).collect();
+    app.follow_order(soloist::Order::Listing {
+        track: now(app),
+        queued: ids(queued),
+        upcoming: ids(upcoming),
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn what_waits_on_soloists_queue_comes_before_an_artists_songs() {
+    let (app, _) = on_soloist("abcd");
+    // what Soloist picks itself is no order for these songs
+    lists(&app, "xy", "dq").await;
+    assert_eq!(queue(&app), "axybcd");
+    assert_eq!(app.status().next.map(|t| t.id).as_deref(), Some("x"));
+    lists(&app, "xy", "dq").await;
+    assert_eq!(queue(&app), "axybcd", "the same list changes nothing");
+    over(&app);
+    assert_eq!(now(&app), "x");
+    lists(&app, "y", "").await;
+    assert_eq!(queue(&app), "axybcd");
+    lists(&app, "", "").await;
+    assert_eq!(queue(&app), "axbcd", "taken off on the phone");
+}
+
+#[tokio::test]
+async fn the_next_song_put_on_soloists_queue_stays_where_it_is() {
+    let (app, _) = on_soloist("abcd");
+    lists(&app, "b", "").await;
+    assert_eq!(queue(&app), "abcd");
+    over(&app);
+    lists(&app, "", "").await;
+    assert_eq!((queue(&app).as_str(), now(&app).as_str()), ("abcd", "b"));
+}
+
 #[test]
 fn repeat_starts_over_and_repeats_one() {
     let (app, _) = playing("ab");

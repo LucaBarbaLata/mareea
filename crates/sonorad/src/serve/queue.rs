@@ -53,7 +53,6 @@ impl App {
         inner.radio = 0;
         inner.extra.clear();
         inner.theirs.clear();
-        inner.handed = false;
         inner.original = list.clone();
         inner.queue = list;
         inner.context = context;
@@ -221,7 +220,7 @@ impl App {
         loop {
             let settle = {
                 let inner = self.lock();
-                match inner.foreign.is_some() && !inner.handed {
+                match inner.foreign.is_some() {
                     true => FOREIGN_SETTLE.saturating_sub(inner.loaded.elapsed()),
                     false => Duration::ZERO,
                 }
@@ -285,7 +284,6 @@ impl App {
         inner.status.queue_len = inner.queue.len();
         self.publish(&inner);
         self.line_up(&inner);
-        self.handing.notify_one();
     }
 
     /// Moves on after a track, as the repeat mode says.
@@ -350,8 +348,8 @@ impl App {
             return;
         }
         inner.shuffle = on;
-        if on && self.ordered(inner) && !inner.handed {
-            // Soloist's order follows (`follow_listing`); songs it was given it does not shuffle
+        if on && self.ordered(inner) {
+            // Soloist's order follows (`follow_listing`)
         } else if on {
             // the songs queued by hand stay next, the ones autoplay added stay last
             let from = (inner.index + 1 + inner.queued).min(inner.queue.len());

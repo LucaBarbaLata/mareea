@@ -9,7 +9,6 @@ use music::Track;
 use music::connect::{Collection, Command, QueuedTrack, Request, Snapshot, Start};
 
 use super::lists::place_of;
-use super::queue::within;
 use super::{App, Inner, Repeat, locked};
 
 /// How often it is checked whether the TV slept, and by how much the wall clock has to be ahead of the
@@ -20,8 +19,6 @@ const ASLEEP: Duration = Duration::from_secs(60);
 /// How long after a play from the TV its shuffle and repeat hold against the ones Soloist last
 /// played with, which it reports as it starts.
 const ASSERT: Duration = Duration::from_secs(4);
-/// How many songs to come Soloist is given (`hand_on`).
-const HANDED_ON: usize = 50;
 
 /// What Soloist said comes after `track`: the songs queued by hand, then the rest.
 #[derive(Clone)]
@@ -99,11 +96,14 @@ impl App {
         }
     }
 
-    /// Whether Soloist orders what comes next: it plays inside the queue's collection, or took the
-    /// queue itself.
+    /// Whether Soloist orders what comes next: it plays inside the queue's collection. A song on its
+    /// own, a search, an artist's songs and autoplay's are ordered here, and it is told of each one
+    /// near the end of the one before. Giving it more of them with a `SetQueue` is no way to have the
+    /// account's apps list them: 2.1.1.4 listed ours as queued by hand though they were not marked
+    /// so, and those stay in the account's queue long after something else was started.
     pub(super) fn ordered(&self, inner: &Inner) -> bool {
         let own = inner.index < inner.queue.len().saturating_sub(inner.radio);
-        self.soloist && own && (inner.context.is_some() || inner.foreign.is_some() || inner.handed)
+        self.soloist && own && (inner.context.is_some() || inner.foreign.is_some())
     }
 
     /// Sends Soloist a command over Spotify Connect, as a phone does, when it plays what is shown
@@ -163,75 +163,35 @@ impl App {
                     upcoming: upcoming.clone(),
                 });
                 self.follow_listing(&track, queued, upcoming).await;
-                self.handing.notify_one();
             }
         }
-    }
-
-    /// Gives Soloist the songs that come next where it has no collection to take them from (a
-    /// song on its own, a search, an artist's songs, autoplay's), as Spotify lists what it picks
-    /// itself, so the account's apps show them. Says whether it did: Spotify refuses one that came
-    /// before it knew of the song that plays, so the caller looks again.
-    pub(super) fn hand_on(&self) -> bool {
-        let mut inner = self.lock();
-        let last = inner.index + 1 == inner.queue.len().saturating_sub(inner.radio);
-        let in_list = within(&inner).is_some() || (inner.foreign.is_some() && !inner.handed);
-        if inner.remote.is_some() || (in_list && !last) {
-            return false;
-        }
-        let listed = locked(&self.listed).clone();
-        let current = inner.queue.get(inner.index).and_then(|t| t.id.as_ref());
-        let Some(listed) = listed.filter(|listed| Some(&listed.track) == current) else {
-            return false;
-        };
-        let next: Vec<String> = inner
-            .queue
-            .iter()
-            .skip(inner.index + 1)
-            .filter_map(|t| t.id.clone())
-            .filter(|id| !listed.queued.contains(id))
-            .take(HANDED_ON)
-            .collect();
-        if listed.upcoming.first().is_some_and(|id| next.contains(id)) {
-            // it has them, and their order is its own from here: autoplay's are songs like any other
-            if !inner.handed {
-                let from = inner.queue.len().saturating_sub(inner.radio);
-                let added = inner.queue[from..].iter().filter_map(|t| t.id.clone());
-                let added = added.collect::<Vec<_>>();
-                inner.extra.extend(added);
-                inner.radio = 0;
-                inner.handed = true;
-            }
-            return false;
-        }
-        if next.is_empty() {
-            return false;
-        }
-        log::info!("order: handing {} songs on to Soloist", next.len());
-        let queued = listed.queued.into_iter();
-        let queued = queued.map(|id| QueuedTrack::new(id, true));
-        let picked = next.into_iter().map(|id| QueuedTrack {
-            suggested: true,
-            ..QueuedTrack::new(id, false)
-        });
-        let upcoming = queued.chain(picked).collect();
-        self.tell_soloist(&inner, Command::SetQueue { upcoming });
-        true
     }
 
     /// Puts the queue in the order Soloist plays its collection in, with what was queued from
     /// Spotify's apps: after the current track come the songs queued here, the ones queued there,
-    /// the collection's as listed, the rest of it, and autoplay's.
+    /// the collection's as listed, the rest of it, and autoplay's. Where the order is not Soloist's
+    /// (an artist's songs), only what is on its queue counts. It plays those first whatever comes next
+    /// here, so a song left out of this queue would start, and be cut off a second into it.
     async fn follow_listing(
         self: &Arc<Self>,
         track: &str,
         queued: Vec<String>,
-        upcoming: Vec<String>,
+        mut upcoming: Vec<String>,
     ) {
         let current = |inner: &Inner| {
-            self.ordered(inner)
+            self.soloist
                 && inner.queue.get(inner.index).and_then(|t| t.id.as_deref()) == Some(track)
         };
+        let ordered = {
+            let inner = self.lock();
+            if !current(&inner) {
+                return;
+            }
+            self.ordered(&inner)
+        };
+        if !ordered {
+            upcoming.clear();
+        }
         // of a list only Spotify knows, every song is news the first time it is listed
         let news: Vec<String> = {
             let inner = self.lock();
@@ -239,7 +199,7 @@ impl App {
                 return;
             }
             let has = |id: &String| inner.original.iter().any(|t| t.id.as_ref() == Some(id));
-            match inner.foreign.is_some() && !inner.handed {
+            match inner.foreign.is_some() {
                 true => upcoming.iter().filter(|id| !has(id)).cloned().collect(),
                 false => Vec::new(),
             }
@@ -256,7 +216,7 @@ impl App {
         if !current(&inner) {
             return;
         }
-        let foreign = inner.foreign.is_some() && !inner.handed;
+        let foreign = inner.foreign.is_some();
         let mut own = inner.original.len().saturating_sub(inner.radio);
         for track in news {
             if !inner.original.iter().any(|t| t.id == track.id) {
@@ -267,7 +227,7 @@ impl App {
         let collection: HashMap<&str, &Track> = inner.original[..own]
             .iter()
             .filter_map(|t| Some((t.id.as_deref()?, t)))
-            .filter(|(id, _)| inner.handed || !inner.extra.contains(*id))
+            .filter(|(id, _)| !inner.extra.contains(*id))
             .collect();
         let before: HashSet<&str> = inner.queue[..inner.index]
             .iter()
@@ -278,7 +238,7 @@ impl App {
         let mut seen: HashSet<&str> = HashSet::from([track]);
         let mut listed = Vec::new();
         for id in &upcoming {
-            let loops = foreign || inner.handed || (!inner.shuffle && inner.repeat != Repeat::Off);
+            let loops = foreign || (!inner.shuffle && inner.repeat != Repeat::Off);
             if loops && before.contains(&**id) {
                 break;
             }
@@ -300,7 +260,9 @@ impl App {
         let id = |t: &Track| t.id.clone().unwrap_or_default();
         let from = inner.index + 1;
         let hand = (from + inner.queued).min(inner.queue.len());
-        let tail = inner.queue.len().saturating_sub(inner.radio).max(hand);
+        let own_end = inner.queue.len().saturating_sub(inner.radio);
+        let in_radio = inner.index >= own_end;
+        let tail = own_end.max(hand);
         let mut queue: Vec<Track> = inner.queue[..inner.index]
             .iter()
             .filter(|t| !seen.contains(id(t).as_str()))
@@ -319,6 +281,8 @@ impl App {
         let rest = inner.queue[hand..tail]
             .iter()
             .filter(|t| !seen.contains(id(t).as_str()))
+            // the one the player put there is the next of these, not another
+            .filter(|t| ordered || !there.contains(&id(t)))
             .cloned()
             .collect::<Vec<_>>();
         queue.extend(listed);
@@ -340,7 +304,9 @@ impl App {
         inner.extra.extend(foreign);
         inner.theirs = there;
         inner.queued = by_hand;
-        inner.radio = radio_len;
+        if !in_radio {
+            inner.radio = radio_len;
+        }
         if same {
             return;
         }
@@ -400,7 +366,8 @@ impl App {
             let inner = self.lock();
             let at = place_of(&inner.queue, inner.index, &pick.track);
             // once the list ended and autoplay went on, a song of it starts it again
-            let over = inner.handed && at.is_some_and(|at| at < inner.index);
+            let ended = inner.index >= inner.queue.len().saturating_sub(inner.radio);
+            let over = ended && at.is_some_and(|at| at < inner.index);
             let same = context.is_empty() || (plays_in(&inner, context) && !over);
             (same && !inner.queue.is_empty()).then_some(at)
         };

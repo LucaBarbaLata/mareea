@@ -572,7 +572,6 @@ impl App {
         inner.radio = 0;
         inner.extra.clear();
         inner.theirs.clear();
-        inner.handed = false;
         inner.context = context;
         inner.foreign = None;
         inner.claimed = true;

@@ -114,6 +114,9 @@ const ACK_PATIENCE: Duration = Duration::from_secs(3);
 const MAX_SKIPS: usize = 50;
 /// How many upcoming tracks are asked for once the daemon starts a collection.
 const QUEUE_LIMIT: usize = 100;
+/// How many it lists when it is not asked for a number, as whenever it lists them by itself. With as
+/// many tracks queued by hand, nothing is left in that of what comes after them.
+const QUEUE_SHORT: usize = 10;
 /// How long the daemon gets to reach a track started inside its collection before the track is
 /// played on its own, as when the collection never lists it or the skips went past it.
 const ENTER_PATIENCE: Duration = Duration::from_secs(3);
@@ -384,6 +387,46 @@ impl Heard {
     }
 }
 
+/// What a list of upcoming tracks from the daemon is.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Whole,
+    /// Only its first tracks, as it lists them unasked: the whole one has to be asked for.
+    Cut,
+    /// Such a one again, for which the whole one was asked already.
+    Again,
+}
+
+/// Tells the lists the daemon cut at `QUEUE_SHORT` from whole ones.
+#[derive(Default)]
+struct Window {
+    /// The last cut one, after the track it was listed for.
+    cut: Vec<String>,
+    asked: bool,
+}
+
+impl Window {
+    fn see(&mut self, track: &str, upcoming: &[String]) -> Seen {
+        // the next one to come is taken for the answer: were it not, the answer still follows
+        let answer = std::mem::take(&mut self.asked);
+        if answer || upcoming.len() != QUEUE_SHORT {
+            return Seen::Whole;
+        }
+        let same = self
+            .cut
+            .split_first()
+            .is_some_and(|(at, rest)| at == track && rest == upcoming);
+        if same {
+            return Seen::Again;
+        }
+        self.cut = std::iter::once(track.to_owned())
+            .chain(upcoming.iter().cloned())
+            .collect();
+        self.asked = true;
+        Seen::Cut
+    }
+}
+
 /// The engine's own loop: commands in, the daemon's reports in, events out.
 struct Brain {
     setup: Setup,
@@ -417,6 +460,8 @@ struct Brain {
     /// Everything the daemon plays after the current track, as it last listed it: the account's
     /// queued tracks first, then the rest of the collection.
     upcoming: Vec<String>,
+    /// Whether what it listed is all of it.
+    window: Window,
     /// The track the daemon was on when it sent `upcoming`. A track change it reports before
     /// the next listing leaves `upcoming` describing the track before.
     listed: String,
@@ -468,6 +513,7 @@ impl Brain {
             after: None,
             within: None,
             upcoming: Vec::new(),
+            window: Window::default(),
             listed: String::new(),
             behind: None,
             skipping: 0,
@@ -866,7 +912,7 @@ impl Brain {
         }
         log::debug!("soloist: queueing the next track on the daemon");
         self.send("add_to_queue", json!({ "uri": next }));
-        self.send("get_queue", json!({}));
+        self.send("get_queue", json!({ "limit": QUEUE_LIMIT }));
         self.fed = Some(next);
     }
 
@@ -1101,7 +1147,11 @@ impl Brain {
                     .find_map(|entry| entry.item.as_ref())
                     .map(|item| item.uri.clone());
                 self.arrive();
-                self.tell_listing();
+                match self.window.see(&self.listed, &self.upcoming) {
+                    Seen::Whole => self.tell_listing(),
+                    Seen::Cut => self.ask_listing(),
+                    Seen::Again => {}
+                }
             }
             Event::VolumeChanged { volume } => self.hold_volume(volume),
             Event::OptionsChanged { options } => {
@@ -1725,7 +1775,7 @@ impl Brain {
     fn settle(&mut self) {
         self.settle_options();
         self.send_volume();
-        self.send("get_queue", json!({}));
+        self.send("get_queue", json!({ "limit": QUEUE_LIMIT }));
     }
 
     /// The daemon restores the account's shuffle and repeat, either of which would have it play
@@ -2159,4 +2209,26 @@ fn offered(quality: Quality) -> Option<Encoding> {
         .iter()
         .find(|offer| offer.quality == level)
         .map(|offer| offer.encoding)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Seen, Window};
+
+    #[test]
+    fn asks_once_for_the_rest_of_a_list_that_was_cut() {
+        let list = |count: usize| (0..count).map(|n| n.to_string()).collect::<Vec<_>>();
+        let mut window = Window::default();
+        assert_eq!(window.see("a", &list(3)), Seen::Whole);
+        assert_eq!(window.see("a", &list(10)), Seen::Cut);
+        assert_eq!(window.see("a", &list(60)), Seen::Whole, "the answer");
+        assert_eq!(window.see("a", &list(10)), Seen::Again);
+        assert_eq!(window.see("b", &list(10)), Seen::Cut, "another song plays");
+        assert_eq!(
+            window.see("b", &list(10)),
+            Seen::Whole,
+            "there are just ten"
+        );
+        assert_eq!(window.see("b", &list(10)), Seen::Again);
+    }
 }
