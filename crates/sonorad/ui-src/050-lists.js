@@ -18,13 +18,13 @@
   function offered() { return lastPlayed ? { item: lastPlayed, section: 'Played last' } : featured; }
   function heroWords(item) {
     if (item.kind === 'playlist') return item.subtitle ? 'By ' + item.subtitle : '';
-    return item.kind === 'album' || item.kind === 'liked' ? '' : item.kind === 'artist' ? 'Artist' : item.subtitle || '';
+    return item.kind === 'album' || DRAWN[item.kind] ? '' : item.kind === 'artist' ? 'Artist' : item.subtitle || '';
   }
 
   function renderHero(changed) {
     var hero = $('hero');
     var art;
-    var cls = 'hero', liked = false;
+    var cls = 'hero', drawn = null;
     if (playing()) {
       var t = status.track;
       cls += ' playing' + (running() ? '' : ' paused');
@@ -48,20 +48,21 @@
       setText($('hero-play-label'), 'Play');
       setIcon($('hero-play-icon'), 'play-solid');
       art = it.cover;
-      liked = it.kind === 'liked';
+      drawn = DRAWN[it.kind] || null;
     } else {
       return;
     }
     hero.className = cls;
     if (changed) replay(hero, 'swap');
-    if ($('hero-art').classList.contains('liked-art') !== liked) {
-      $('hero-art').classList.toggle('liked-art', liked);
+    if ($('hero-art').__drawn !== drawn) {
+      $('hero-art').__drawn = drawn;
+      $('hero-art').className = 'hero-art' + (drawn ? drawn.cls : '');
       $('hero-art').innerHTML = '';
-      if (liked) $('hero-art').appendChild(icon('heart-solid'));
+      if (drawn) $('hero-art').appendChild(icon(drawn.icon));
     }
     if (hero.__art !== art) {
       hero.__art = art;
-      $('hero-art').style.backgroundImage = art ? cssUrl(sized(art, 'large')) : '';   // the Liked Songs' is in the styles
+      $('hero-art').style.backgroundImage = art ? cssUrl(sized(art, 'large')) : '';   // a drawn one is in the styles
       $('hero-glow').style.backgroundImage = cssUrl(sized(art, 'medium'));
     }
     // the ambient follows the focus; here it only moves when what plays (or is featured) changed
@@ -273,7 +274,7 @@
   var LIST_FRESH = 60000, PREFETCH_AFTER = 200;
   var lists = {};          // api path -> { at, p }
   var prefetchTimer = null;
-  function listPath(item) { return item.kind === 'liked' ? 'liked' : item.kind + '/' + encodeURIComponent(item.id); }
+  function listPath(item) { return DRAWN[item.kind] ? item.kind : item.kind + '/' + encodeURIComponent(item.id); }
 
   // The list at `path`, the one already asked for when it is younger than `maxAge` (default a minute).
   function getList(path, maxAge) {

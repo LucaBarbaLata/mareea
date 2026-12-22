@@ -53,6 +53,7 @@ mod api;
 mod connect;
 mod dto;
 mod follow;
+mod history;
 mod library;
 mod life;
 mod lists;
@@ -256,6 +257,8 @@ struct Inner {
     /// The volume Spotify's apps show for this device, where it is not the one heard (the TV's own).
     listed_volume: Option<f32>,
     sleep: Option<Sleep>,
+    /// How much of the current song was heard, for Recently played.
+    listened: history::Listened,
     jam: JamSeen,
     failures: Failures,
     /// Whether the player has nothing of the current song, as it could not be played: Play loads it.
@@ -319,6 +322,8 @@ struct App {
     stashed_lists: Mutex<HashMap<String, Arc<Vec<Track>>>>,
     /// The home feed the last run stashed, for a first look whose read is slow or fails (`home`).
     stashed_home: Mutex<Option<Arc<Vec<SectionDto>>>>,
+    /// The songs that played here, the last one first (`history`).
+    recent: Mutex<Arc<Vec<Track>>>,
     /// Held while a stash is written, so two writes never meet (`stash_now`).
     stashing: Mutex<()>,
     /// The library's playlists, answered at once and read again in the background.
@@ -442,6 +447,7 @@ impl App {
                 claimed: false,
                 listed_volume: tv_volume.is_some().then_some(LISTED_VOLUME),
                 sleep: None,
+                listened: history::Listened::default(),
                 jam: JamSeen::default(),
                 failures: Failures::default(),
                 unloaded: false,
@@ -464,6 +470,7 @@ impl App {
             lists: Mutex::new(HashMap::new()),
             stashed_lists: Mutex::new(HashMap::new()),
             stashed_home: Mutex::new(None),
+            recent: Mutex::default(),
             stashing: Mutex::new(()),
             library: Mutex::new(None),
             albums: Mutex::new(None),

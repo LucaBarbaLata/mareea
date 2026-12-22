@@ -446,7 +446,7 @@ body.lite .ly.far { filter: none; opacity: .4; }
 .m-art { flex: none; width: 88px; height: 88px; border-radius: 12px; margin-right: 22px; background: rgba(255, 255, 255, .06) center / cover no-repeat; }
 .m-art.round-art { border-radius: 50%; }
 .m-art .icon { display: none; width: 42px; height: 42px; margin: 23px; }
-.m-art.drawn .icon { display: block; }
+.m-art.drawn-art .icon { display: block; }
 .m-meta { flex: 1; min-width: 0; }
 .m-title { font-size: 30px; font-weight: 700; letter-spacing: -.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .m-sub { margin-top: 4px; font-size: 22px; color: var(--mist); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -560,11 +560,13 @@ body.tv .carrying .trk { transition: transform .18s var(--ease); }
 .d-head { display: flex; align-items: flex-end; height: 380px; padding-right: var(--gutter); margin: 10px 0 28px; }
 .d-art { flex: none; width: 360px; height: 360px; border-radius: 22px; margin-right: 56px; background: rgba(255, 255, 255, .06) center / cover no-repeat; box-shadow: 0 30px 60px rgba(0, 0, 0, .45); }
 .d-art.round-art { border-radius: 50%; }
-.d-art.liked-art, .hero-art.liked-art, .card .art.liked-art { background-image: linear-gradient(135deg, #4b1dd8 0%, #8f5cf7 55%, #c6b4ff 100%); display: flex; align-items: center; justify-content: center; color: #fff; }
+.drawn-art.liked-art { background-image: linear-gradient(135deg, #4b1dd8 0%, #8f5cf7 55%, #c6b4ff 100%); }
+.drawn-art.recent-art { background-image: linear-gradient(135deg, #0a4a63 0%, #1595a3 55%, #9be8d8 100%); }
+.d-art.drawn-art, .hero-art.drawn-art, .card .art.drawn-art { display: flex; align-items: center; justify-content: center; color: #fff; }
 .d-art .icon { width: 120px; height: 120px; margin: 120px; color: var(--mist); }
-.d-art.liked-art .icon { margin: 0; color: #fff; }
-.hero-art.liked-art .icon { width: 132px; height: 132px; }
-.card .art.liked-art .icon { width: 84px; height: 84px; }
+.d-art.drawn-art .icon { margin: 0; color: #fff; }
+.hero-art.drawn-art .icon { width: 132px; height: 132px; }
+.card .art.drawn-art .icon { width: 84px; height: 84px; }
 .d-info { flex: 1; min-width: 0; padding-bottom: 8px; }
 .d-kind { font-size: 22px; font-weight: 500; color: var(--mist); }
 .d-title {

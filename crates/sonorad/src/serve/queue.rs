@@ -462,6 +462,7 @@ impl App {
                 inner.status.position_ms = ms(at);
             }
             PlaybackEvent::Position { at, .. } => {
+                self.listened(&mut inner, ms(at));
                 inner.status.position_ms = ms(at);
                 if let Some(Sleep::Song(furthest)) = inner.sleep {
                     if at < REPEATED && furthest > at + REPEATED {

@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use tower_http::services::ServeDir;
 
 use super::dto::{TrackDto, dto};
+use super::history::recent_tracks;
 use super::lists::list_key;
 use super::lists::place_of;
 use super::pages::{
@@ -46,6 +47,7 @@ pub(super) fn routes(app: Arc<App>, token: crate::guard::Token) -> Router {
         .route("/api/home", get(home))
         .route("/api/playlists", get(playlists))
         .route("/api/liked", get(liked_tracks))
+        .route("/api/recent", get(recent_tracks))
         .route("/api/state", get(state))
         .route("/api/lyrics", get(get_lyrics))
         .route("/api/playlist/{id}", get(playlist_tracks))

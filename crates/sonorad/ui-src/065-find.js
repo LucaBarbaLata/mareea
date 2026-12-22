@@ -19,7 +19,7 @@
   // The button when the page's list is long enough, the box while it is open.
   function drawFind() {
     var open = detail.find !== null, kind = detail.item && detail.item.kind;
-    $('d-find').classList.toggle('hidden', !(kind === 'playlist' || kind === 'liked') || detail.tracks.length < FIND_FROM);
+    $('d-find').classList.toggle('hidden', !(kind === 'playlist' || DRAWN[kind]) || detail.tracks.length < FIND_FROM);
     $('d-actions').classList.toggle('hidden', open || kind === 'user');
     $('d-find-box').classList.toggle('hidden', !open);
     if (open && document.activeElement !== $('d-find-text')) $('d-find-text').value = detail.find;

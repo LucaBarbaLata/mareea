@@ -90,6 +90,12 @@
   function each(list, fn) { Array.prototype.forEach.call(list, fn); }
   function cssUrl(url) { return url ? 'url("' + String(url).replace(/"/g, '%22') + '")' : 'none'; }
   function icon(name) { return h('i', { class: 'icon', style: '--i:url(' + ICONS + name + '.svg)' }); }
+  // The lists without a picture of their own: Mareea draws one, a sign on a wash of colour.
+  var DRAWN = {
+    liked: { cls: ' drawn-art liked-art', icon: 'heart-solid' },
+    recent: { cls: ' drawn-art recent-art', icon: 'history' }
+  };
+  function drawnArt(item) { return DRAWN[item.kind] ? DRAWN[item.kind].cls : ''; }
   function setIcon(el, name) {
     if (el.__icon === name) return;
     el.__icon = name;

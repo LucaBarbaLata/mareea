@@ -30,6 +30,8 @@ pub struct Stash {
     pub(super) lists: Vec<(String, Arc<Vec<Track>>)>,
     /// Lyrics sheets, the latest first.
     pub(super) lyrics: Vec<Arc<LyricsDto>>,
+    /// Recently played, which is read from nowhere else.
+    pub(super) recent: Arc<Vec<Track>>,
 }
 
 impl App {
@@ -54,6 +56,7 @@ impl App {
             artists,
             lists,
             lyrics,
+            recent,
         } = found.stash;
         let now = Instant::now();
         let counts = format!(
@@ -67,6 +70,7 @@ impl App {
             lyrics.len(),
         );
         *locked(&self.stashed_home) = home;
+        *locked(&self.recent) = recent;
         *locked(&self.genres) = genres.map(|genres| (now, genres));
         *locked(&self.library) = library.map(|library| (now, library));
         *locked(&self.albums) = albums.map(|albums| (now, albums));
@@ -134,6 +138,7 @@ impl App {
                 .take(LYRICS_KEPT)
                 .map(|(_, sheet)| sheet)
                 .collect(),
+            recent: self.recent(),
         }
     }
 

@@ -128,6 +128,9 @@ impl App {
 
     /// The list the UI was shown for `kind` and `id` while it is kept, else a fresh read.
     pub(super) async fn list(&self, kind: &str, id: &str) -> Result<Arc<Vec<Track>>> {
+        if kind == "recent" {
+            return Ok(self.recent());
+        }
         let kept = locked(&self.lists)
             .get(&list_key(kind, id))
             .filter(|(at, _)| at.elapsed() < LIST_KEEP)

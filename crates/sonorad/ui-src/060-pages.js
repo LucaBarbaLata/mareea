@@ -1,6 +1,6 @@
   // ---------- detail pages ----------
   var detail = { item: null, tracks: [], count: 0, find: null };
-  var KIND = { playlist: 'Playlist', album: 'Album', artist: 'Artist', liked: 'Playlist', radio: 'Song radio', user: 'Profile' };
+  var KIND = { playlist: 'Playlist', album: 'Album', artist: 'Artist', liked: 'Playlist', radio: 'Song radio', user: 'Profile', recent: 'History' };
 
   // `opts.back` is the Back stack entry a page is drawn again for: its scroll and focus come back.
   function openItem(item, opts) {
@@ -14,9 +14,9 @@
     }
     detail = { item: item, tracks: [], count: 0, find: opts.back && opts.back.find !== undefined ? opts.back.find : null };
     var art = $('d-art');
-    art.className = 'd-art' + (item.kind === 'artist' || item.kind === 'user' ? ' round-art' : '') + (item.kind === 'liked' ? ' liked-art' : '');
+    art.className = 'd-art' + (item.kind === 'artist' || item.kind === 'user' ? ' round-art' : '') + drawnArt(item);
     art.innerHTML = '';
-    if (item.kind === 'liked') { art.style.backgroundImage = ''; art.appendChild(icon('heart-solid')); }
+    if (DRAWN[item.kind]) { art.style.backgroundImage = ''; art.appendChild(icon(DRAWN[item.kind].icon)); }
     else if (item.kind === 'user' && !item.cover) { art.style.backgroundImage = ''; art.appendChild(icon('user')); }
     else art.style.backgroundImage = cssUrl(sized(item.cover, 'large'));
     $('d-kind').textContent = item.kind === 'radio' && item.id.indexOf(':') > 0 ? 'Radio' : KIND[item.kind] || '';
@@ -72,7 +72,7 @@
     }).catch(function (e) {
       if (detail.item !== item) return;
       box.className = 'tracklist';
-      var what = item.kind === 'radio' ? 'This radio' : item.kind === 'liked' ? 'Liked Songs' : 'This ' + KIND[item.kind].toLowerCase();
+      var what = item.kind === 'radio' ? 'This radio' : DRAWN[item.kind] ? item.name : 'This ' + KIND[item.kind].toLowerCase();
       var button = failed(box, what, e, function () { openItem(item, { back: { scroll: 0 } }); });
       if (focusLost() || document.activeElement === $('d-play')) focus(button);
     });
@@ -91,7 +91,7 @@
     // `by` (who made a library playlist) stands in for a subtitle that counts songs already
     var by = item.kind === 'liked' ? '' : item.by !== undefined ? item.by : item.subtitle;
     $('d-sub').textContent = (by ? by + ', ' : '') + songs(tracks.length);
-    if (!tracks.length) { noSongs(box, 'Nothing playable here.'); return 0; }
+    if (!tracks.length) { noSongs(box, item.kind === 'recent' ? 'Nothing yet. A song is here once you have listened to half a minute of it.' : 'Nothing playable here.'); return 0; }
     var at = detail.find ? placesOf(tracks, detail.find) : null;
     if (at) {
       $('d-sub').textContent = at.length + ' of ' + songs(tracks.length);
@@ -236,10 +236,10 @@
   function card(item, lazy) {
     var mosaic = !item.cover && item.covers && item.covers.length >= MOSAIC;
     var cover = sized(item.cover || (item.covers && item.covers[0]), 'medium');
-    var art = h('div', { class: 'art' + (item.kind === 'liked' ? ' liked-art' : '') + (mosaic ? ' mosaic' : '') });
-    if (item.kind === 'liked') art.appendChild(icon('heart-solid'));
+    var art = h('div', { class: 'art' + drawnArt(item) + (mosaic ? ' mosaic' : '') });
+    if (DRAWN[item.kind]) art.appendChild(icon(DRAWN[item.kind].icon));
     if (mosaic) item.covers.slice(0, MOSAIC).forEach(function () { art.appendChild(h('i')); });
-    var glow = item.kind === 'liked' ? null : h('div', { class: 'glow' });
+    var glow = DRAWN[item.kind] ? null : h('div', { class: 'glow' });
     var el = h('button', { class: 'card focusable' + (item.kind === 'artist' ? ' round-art' : '') }, [
       glow,
       art,
@@ -248,7 +248,7 @@
     ]);
     el.__item = item;
     el.__paint = function () {
-      if (item.kind === 'liked') return;
+      if (DRAWN[item.kind]) return;
       if (mosaic) each(art.children, function (tile, i) { tile.style.backgroundImage = cssUrl(sized(item.covers[i], 'medium')); });
       else art.style.backgroundImage = cssUrl(cover);
       glow.style.backgroundImage = cssUrl(cover);

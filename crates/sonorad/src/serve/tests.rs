@@ -362,6 +362,49 @@ async fn what_was_read_comes_back_in_the_next_run() {
 }
 
 #[tokio::test]
+async fn what_was_listened_to_is_listed_and_plays_from_there() {
+    let (app, _) = playing("abcd");
+    let listen = |app: &Arc<App>, secs: std::ops::RangeInclusive<u64>| {
+        for at in secs.map(Duration::from_secs) {
+            let id = app.status().track.map(|track| track.id);
+            app.on_event(PlaybackEvent::Position { id, at });
+        }
+    };
+    let recent = |app: &App| -> String {
+        let songs = app.recent();
+        songs.iter().filter_map(|song| song.id.clone()).collect()
+    };
+    let mut told = app.tx.subscribe();
+    listen(&app, 1..=20);
+    assert_eq!(recent(&app), "", "not yet");
+    listen(&app, 21..=40);
+    assert_eq!(recent(&app), "a");
+    let mut news = 0;
+    while let Ok(said) = told.try_recv() {
+        news += usize::from(said == r#"{"list":"recent"}"#);
+    }
+    assert_eq!(news, 1, "the UIs hear of it once");
+
+    over(&app); // b, skipped after 5 s
+    listen(&app, 1..=5);
+    over(&app);
+    listen(&app, 1..=40);
+    assert_eq!(recent(&app), "ca");
+
+    // the third run on, played from the list: `a` is heard again, and is there only once
+    let json = serde_json::to_string(&app.stash()).unwrap();
+    let (next, _) = self::app();
+    next.unstash(found("me", serde_json::from_str(&json).unwrap()));
+    assert_eq!(recent(&next), "ca");
+    let address = served(next.clone()).await;
+    let (status, _) = ask(&address, true, "play?kind=recent&index=1&track=a").await;
+    let plays = next.status().track.map(|track| track.id);
+    assert_eq!((status, plays.as_deref()), (200, Some("a")));
+    listen(&next, 1..=40);
+    assert_eq!(recent(&next), "ac");
+}
+
+#[tokio::test]
 async fn home_is_the_last_runs_at_first_and_says_when_it_changed() {
     let (first, _) = app();
     let fresh = first.read_home().await.unwrap();

@@ -16,7 +16,7 @@
   }
 
   // The album, playlist or artist a card stands for, when holding OK there opens its menu.
-  var HAS_MENU = { playlist: true, album: true, artist: true, liked: true };
+  var HAS_MENU = { playlist: true, album: true, artist: true, liked: true, recent: true };
   function itemOf(el) {
     return el && el.classList && el.classList.contains('card') && el.__item && HAS_MENU[el.__item.kind] ? el.__item : null;
   }
@@ -81,9 +81,9 @@
     menu.from = from;
     menu.armed = !!fromPointer;
     var art = $('m-art'), cover = item.cover || (item.covers && item.covers[0]);
-    art.className = 'm-art' + (item.kind === 'artist' ? ' round-art' : '') + (item.kind === 'liked' ? ' drawn liked-art' : '');
-    art.style.backgroundImage = item.kind === 'liked' ? '' : cssUrl(sized(cover, 'medium'));
-    if (item.kind === 'liked') setIcon($('m-icon'), 'heart-solid');
+    art.className = 'm-art' + (item.kind === 'artist' ? ' round-art' : '') + drawnArt(item);
+    art.style.backgroundImage = DRAWN[item.kind] ? '' : cssUrl(sized(cover, 'medium'));
+    if (DRAWN[item.kind]) setIcon($('m-icon'), DRAWN[item.kind].icon);
     $('m-title').textContent = item.name;
     $('m-sub').textContent = item.kind === 'artist' ? 'Artist' : item.subtitle || KIND[item.kind];
     showMenu();
@@ -102,7 +102,7 @@
         ? { key: 'save', icon: saved ? 'following' : 'follow', label: saved ? 'Unfollow' : 'Follow', run: function () { closeMenu(); saveItem(item, !saved); } }
         : { key: 'save', icon: saved ? 'heart-solid' : 'heart', label: (saved ? 'Remove from your ' : 'Save to your ') + item.kind + 's', run: function () { closeMenu(); saveItem(item, !saved); } });
     }
-    if (item.kind !== 'liked' && isSaved(item)) {
+    if (isSaved(item)) {
       var pinned = isPinned(item);
       rows.push({ key: 'pin', icon: 'pin', label: pinned ? 'Unpin' : 'Pin to the top', run: function () { closeMenu(); pinItem(item, !pinned); } });
     }
@@ -130,7 +130,7 @@
     menu.info = null;
     menu.from = from;
     menu.armed = true;
-    $('m-art').className = 'm-art drawn';
+    $('m-art').className = 'm-art drawn-art';
     $('m-art').style.backgroundImage = '';
     setIcon($('m-icon'), 'timer');
     $('m-title').textContent = 'Sleep timer';
@@ -158,7 +158,7 @@
     menu.info = null;
     menu.from = from;
     menu.armed = true;
-    $('m-art').className = 'm-art drawn';
+    $('m-art').className = 'm-art drawn-art';
     $('m-art').style.backgroundImage = '';
     setIcon($('m-icon'), 'jam');
     $('m-title').textContent = 'Jam';

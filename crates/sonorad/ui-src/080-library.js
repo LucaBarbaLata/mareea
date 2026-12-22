@@ -2,6 +2,7 @@
   // They are read once in the background after Home (so the tab opens at once) and again when sonorad
   // says they changed; ghosts stand in while the first read is out.
   var LIKED = { kind: 'liked', id: '', name: 'Liked Songs', subtitle: 'Playlist', cover: null };
+  var RECENT = { kind: 'recent', id: '', name: 'Recently played', subtitle: 'In Mareea', cover: null };
   var ownLists = {};      // the playlists of the listener's that take songs, by id -> name
   // What the library holds, by id -> what else is known of it: whether it is pinned, and of a playlist
   // whether the listener made it.
@@ -10,7 +11,7 @@
   var followed = {};
   var shelves = {
     'library-grid': {
-      path: 'playlists', name: 'Playlists', loaded: false, ask: null, lead: [LIKED],
+      path: 'playlists', name: 'Playlists', loaded: false, ask: null, lead: [LIKED, RECENT],
       items: function (lists) {
         ownLists = {};
         savedLists = {};
