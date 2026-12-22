@@ -218,7 +218,8 @@
     function ensureAt(i) { return function () { ensure(i); }; }
     box.__ensure = ensure;
     draw(0, Math.min(tracks.length, FIRST_ROWS));
-    afterFrame(function () { if (box.__list === token) draw(0, Math.min(tracks.length, WINDOW_AFTER)); });
+    // unless the rows around a place further down were asked for by then
+    afterFrame(function () { if (box.__list === token && to < WINDOW_AFTER) draw(0, Math.min(tracks.length, WINDOW_AFTER)); });
   }
 
   // the pointer scrolls a long list: the rows around the middle of the screen are drawn
