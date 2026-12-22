@@ -339,6 +339,19 @@ pub(super) async fn playlist_save(
 }
 
 #[derive(Deserialize)]
+pub(super) struct PinQuery {
+    pub(super) kind: String,
+    pub(super) id: String,
+    pub(super) pinned: bool,
+}
+
+/// Pins something of the library to its top, or no longer: the pins Spotify's own apps show.
+pub(super) async fn pin(State(app): AppState, Query(query): Query<PinQuery>) -> ApiResult<Status> {
+    app.pin(&query.kind, &query.id, query.pinned).await?;
+    Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
 pub(super) struct RenameQuery {
     pub(super) id: String,
     pub(super) name: String,

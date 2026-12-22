@@ -483,3 +483,42 @@ async fn renames_the_listeners_playlists_and_takes_out_only_those_of_others() {
     ask(&address, true, "playlist/save?id=rain&saved=false").await;
     assert!(named("rain").await.is_none());
 }
+
+#[tokio::test]
+async fn pins_what_spotify_lets_it_and_says_where_everything_stands() {
+    let (app, _) = app();
+    let address = served(app.clone()).await;
+    let stands = async |id: &str| {
+        let lists = app.read_library().await.unwrap();
+        lists.iter().find(|p| p.id == id).unwrap().mark
+    };
+    assert_eq!(
+        (stands("gym").await.pinned, stands("april").await.recent),
+        (false, Some(0))
+    );
+
+    let pin = |kind: &str, id: &str| format!("pin?kind={kind}&id={id}&pinned=true");
+    for (kind, id) in [
+        ("playlist", "gym"),
+        ("playlist", "mix"),
+        ("album", "al7"),
+        ("artist", "ar3"),
+    ] {
+        assert_eq!(ask(&address, true, &pin(kind, id)).await.0, 200);
+    }
+    let kept = app.library().await.unwrap();
+    assert!(
+        kept.iter().find(|p| p.id == "gym").unwrap().mark.pinned,
+        "at once"
+    );
+    let (status, why) = ask(&address, true, &pin("playlist", "rain")).await;
+    assert_eq!(status, 500);
+    assert!(why.contains("no more pins"), "{why}");
+    assert_eq!(ask(&address, true, &pin("track", "s1")).await.0, 500);
+
+    locked(&app.library).take();
+    app.marks.lock().await.0 = None;
+    assert!(stands("gym").await.pinned && !stands("rain").await.pinned);
+    let albums = app.read_saved(super::library::Saves::Albums).await.unwrap();
+    assert!(albums.iter().find(|a| a.id == "al7").unwrap().mark.pinned);
+}

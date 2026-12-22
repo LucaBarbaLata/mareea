@@ -19,6 +19,7 @@
 //! POST /api/playlist/new?name=&id=  a playlist of the listener's with that song in it
 //! POST /api/playlist/save?id=&saved=true|false  someone else's into the library or out of it
 //! POST /api/playlist/rename?id=&name=  one of the listener's
+//! POST /api/pin?kind=playlist|album|artist&id=&pinned=true|false  to the top of the library, as in Spotify
 //! POST /api/play?kind=playlist|album|artist|liked|search|track|radio&id=&q=&index=[&track=][&shuffle=]
 //!                     (radio: a song's; track: the song the UI shows at index, if the list changed)
 //! POST /api/pause | /api/resume | /api/toggle | /api/next | /api/prev
@@ -82,7 +83,9 @@ use crate::settings::Settings;
 use crate::tv_volume::TvVolume;
 use api::routes;
 use connect::{JamMemberDto, Remote, RemoteDto, snapshot};
-use dto::{GenreDto, ItemDto, MeDto, PlaylistDto, SavedDto, SectionDto, TrackDto, dto, shelf_json};
+use dto::{
+    GenreDto, ItemDto, Mark, MeDto, PlaylistDto, SavedDto, SectionDto, TrackDto, dto, shelf_json,
+};
 use follow::Listed;
 use library::Saves;
 use lists::{list_key, newest_first, same_tracks};
@@ -274,6 +277,9 @@ type Shelf = (Instant, Arc<Vec<PlaylistDto>>);
 
 /// What is saved of one kind and when it was last read, or a read of it started.
 type Saved = (Instant, Arc<Vec<SavedDto>>);
+/// Where everything of the library stands in Spotify's own list of it, by uri, and when that was read;
+/// no time has it read again.
+type Marks = (Option<Instant>, Arc<HashMap<String, Mark>>);
 
 /// The home feed and when it was last read, or a read of it started.
 type Feed = (Instant, Arc<Vec<SectionDto>>);
@@ -309,6 +315,8 @@ struct App {
     library: Mutex<Option<Shelf>>,
     /// The library's saved albums and followed artists, kept like the playlists.
     albums: Mutex<Option<Saved>>,
+    /// Held while they are read, so the shelves that ask together share one read.
+    marks: tokio::sync::Mutex<Marks>,
     artists: Mutex<Option<Saved>>,
     /// Whether mosaics are being drawn, so only one round runs at a time.
     mosaics: AtomicBool,
@@ -447,6 +455,7 @@ impl App {
             stashing: Mutex::new(()),
             library: Mutex::new(None),
             albums: Mutex::new(None),
+            marks: tokio::sync::Mutex::default(),
             artists: Mutex::new(None),
             mosaics: AtomicBool::new(false),
             home: Mutex::new(None),

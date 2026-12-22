@@ -21,7 +21,7 @@ use super::dto::{TrackDto, dto};
 use super::lists::place_of;
 use super::pages::{
     album_save, album_tracks, albums, artist_follow, artist_page, artists, genre_page, genres,
-    get_lyrics, home, liked_tracks, me, playlist_add, playlist_new, playlist_remove,
+    get_lyrics, home, liked_tracks, me, pin, playlist_add, playlist_new, playlist_remove,
     playlist_rename, playlist_save, playlist_tracks, playlists, radio_tracks, search, track_info,
 };
 use super::sleep::Sleep;
@@ -82,6 +82,7 @@ pub(super) fn routes(app: Arc<App>, token: crate::guard::Token) -> Router {
         .route("/api/playlist/new", post(playlist_new))
         .route("/api/playlist/save", post(playlist_save))
         .route("/api/playlist/rename", post(playlist_rename))
+        .route("/api/pin", post(pin))
         .route("/api/debug/control", post(debug_control))
         .route("/api/perf/run", post(perf_run))
         .route("/api/perf", post(perf_report))

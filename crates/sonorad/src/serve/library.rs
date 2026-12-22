@@ -5,11 +5,12 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
-use music::GenreItem;
+use anyhow::{Result, bail};
+use music::{GenreItem, PinOutcome};
 
 use super::dto::{
-    GenreDto, ItemDto, PlaylistDto, SavedDto, SectionDto, item, playlist, sections, shelf_json,
+    GenreDto, ItemDto, Mark, PlaylistDto, SavedDto, SectionDto, item, playlist, sections,
+    shelf_json,
 };
 use super::lists::list_key;
 use super::{App, LIST_FRESH, Saved, locked, look};
@@ -31,6 +32,12 @@ const HOME_WAIT: Duration = Duration::from_millis(1500);
 /// several songs is said once for each.
 const CHANGE_SETTLE: Duration = Duration::from_secs(1);
 
+/// How long what Spotify's own list of the library said holds: long enough for the shelves that are
+/// read together.
+const MARKS_FRESH: Duration = Duration::from_secs(5);
+/// How long a shelf waits for that list before it goes without.
+const MARKS_WAIT: Duration = Duration::from_secs(4);
+
 /// What the Library keeps besides the playlists.
 #[derive(Clone, Copy)]
 pub(super) enum Saves {
@@ -46,6 +53,18 @@ impl Saves {
             Self::Artists => "artists",
         }
     }
+
+    /// What one of them is called in a uri.
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Albums => "album",
+            Self::Artists => "artist",
+        }
+    }
+}
+
+fn uri(kind: &str, id: &str) -> String {
+    format!("spotify:{kind}:{id}")
 }
 
 impl App {
@@ -81,6 +100,85 @@ impl App {
         }
     }
 
+    /// What Spotify's own list of the library says of everything in it, by uri. None when it cannot
+    /// be had: what a shelf knew from before stands then.
+    async fn marks(&self) -> Option<Arc<HashMap<String, Mark>>> {
+        let mut kept = self.marks.lock().await;
+        if kept.0.is_some_and(|at| at.elapsed() < MARKS_FRESH) {
+            return Some(kept.1.clone());
+        }
+        let targets = match tokio::time::timeout(MARKS_WAIT, self.api.pin_targets()).await {
+            Ok(Ok(targets)) => targets?,
+            Ok(Err(error)) => {
+                log::warn!("serve: cannot read the pins: {error:#}");
+                return None;
+            }
+            Err(_) => {
+                log::warn!("serve: the pins took too long");
+                return None;
+            }
+        };
+        let marks: HashMap<String, Mark> = targets
+            .into_iter()
+            .zip(0..)
+            .map(|(target, at)| {
+                let mark = Mark {
+                    pinned: target.pinned,
+                    recent: Some(at),
+                };
+                (target.uri, mark)
+            })
+            .collect();
+        *kept = (Some(Instant::now()), Arc::new(marks));
+        Some(kept.1.clone())
+    }
+
+    /// Pins something of the library, or no longer. The UIs have it at once, and again with its place
+    /// among the others once the library was read again.
+    pub(super) async fn pin(&self, kind: &str, id: &str, pinned: bool) -> Result<()> {
+        let saves = match kind {
+            "playlist" => None,
+            "album" => Some(Saves::Albums),
+            "artist" => Some(Saves::Artists),
+            _ => bail!("Only playlists, albums and artists can be pinned"),
+        };
+        match self.api.set_pinned(&uri(kind, id), pinned).await? {
+            PinOutcome::Updated => {}
+            PinOutcome::LimitReached => {
+                bail!("Spotify takes no more pins. Unpin something first.")
+            }
+            PinOutcome::Outside => bail!("Only what is in your library can be pinned"),
+        }
+        log::info!(
+            "serve: a {kind} is {}",
+            if pinned { "pinned" } else { "no longer pinned" }
+        );
+        match saves {
+            None => self.library_now(|lists| {
+                for list in lists.iter_mut().filter(|p| p.id == id) {
+                    list.mark.pinned = pinned;
+                }
+            }),
+            Some(what) => {
+                if let Some((_, list)) = locked(self.saves(what)).as_mut() {
+                    for saved in Arc::make_mut(list).iter_mut().filter(|s| s.id == id) {
+                        saved.mark.pinned = pinned;
+                    }
+                }
+                self.list_moved(what.path());
+            }
+        }
+        self.library_moved(None);
+        Ok(())
+    }
+
+    /// Tells the UIs that a list they may have differs from what they were answered.
+    fn list_moved(&self, path: &str) {
+        let _ = self
+            .tx
+            .send(serde_json::json!({ "list": path }).to_string());
+    }
+
     pub(super) fn saves(&self, what: Saves) -> &Mutex<Option<Saved>> {
         match what {
             Saves::Albums => &self.albums,
@@ -103,38 +201,62 @@ impl App {
 
     /// Reads the saved albums or followed artists and keeps them, the latest first.
     pub(super) async fn read_saved(&self, what: Saves) -> Result<Arc<Vec<SavedDto>>> {
-        let mut list: Vec<(Option<i64>, SavedDto)> = match what {
-            Saves::Albums => {
-                let albums = self.api.saved_albums().await?;
-                let albums = albums.into_iter().map(|album| {
-                    let saved = SavedDto {
-                        id: album.id,
-                        name: album.name,
-                        artists: album.artists,
-                        cover: album.cover,
-                    };
-                    (album.added_at, saved)
-                });
-                albums.collect()
-            }
-            Saves::Artists => {
-                let artists = self.api.saved_artists().await?;
-                let artists = artists.into_iter().map(|artist| {
-                    let saved = SavedDto {
-                        id: artist.id,
-                        name: artist.name,
-                        artists: String::new(),
-                        cover: artist.cover,
-                    };
-                    (artist.added_at, saved)
-                });
-                artists.collect()
+        let read = async {
+            match what {
+                Saves::Albums => self.read_albums().await,
+                Saves::Artists => self.read_artists().await,
             }
         };
+        let (list, marks) = tokio::join!(read, self.marks());
+        let mut list = list?;
         list.sort_by_key(|(at, _)| std::cmp::Reverse(at.unwrap_or(i64::MIN)));
+        let before = locked(self.saves(what))
+            .as_ref()
+            .map(|(_, list)| list.clone());
+        for (_, saved) in &mut list {
+            saved.mark = match &marks {
+                Some(marks) => marks.get(&uri(what.kind(), &saved.id)).copied(),
+                None => before
+                    .iter()
+                    .flat_map(|list| list.iter())
+                    .find(|old| old.id == saved.id)
+                    .map(|old| old.mark),
+            }
+            .unwrap_or_default();
+        }
         let list: Arc<Vec<SavedDto>> = Arc::new(list.into_iter().map(|(_, saved)| saved).collect());
         *locked(self.saves(what)) = Some((Instant::now(), list.clone()));
         Ok(list)
+    }
+
+    /// The saved albums and when each was saved.
+    async fn read_albums(&self) -> Result<Vec<(Option<i64>, SavedDto)>> {
+        let albums = self.api.saved_albums().await?.into_iter().map(|album| {
+            let saved = SavedDto {
+                id: album.id,
+                name: album.name,
+                artists: album.artists,
+                cover: album.cover,
+                mark: Mark::default(),
+            };
+            (album.added_at, saved)
+        });
+        Ok(albums.collect())
+    }
+
+    /// The followed artists and since when.
+    async fn read_artists(&self) -> Result<Vec<(Option<i64>, SavedDto)>> {
+        let artists = self.api.saved_artists().await?.into_iter().map(|artist| {
+            let saved = SavedDto {
+                id: artist.id,
+                name: artist.name,
+                artists: String::new(),
+                cover: artist.cover,
+                mark: Mark::default(),
+            };
+            (artist.added_at, saved)
+        });
+        Ok(artists.collect())
     }
 
     /// Has them read again after a change made here.
@@ -179,7 +301,7 @@ impl App {
         if let Some((_, list)) = locked(&self.library).as_mut() {
             change(Arc::make_mut(list));
         }
-        let _ = self.tx.send(r#"{"list":"playlists"}"#.to_owned());
+        self.list_moved("playlists");
     }
 
     /// Has the library read again in a moment, and the playlist that changed in it.
@@ -200,6 +322,7 @@ impl App {
             let Some(edited) = locked(&self.edited).take() else {
                 continue; // read with the change before
             };
+            self.marks.lock().await.0 = None;
             for id in edited {
                 let kept = locked(&self.lists)
                     .get(&list_key("playlist", &id))
@@ -233,7 +356,8 @@ impl App {
     /// Reads the library's playlists and keeps them. What a read could not tell comes from the
     /// list kept before: an owner Spotify answered only by account id, a mosaic.
     pub(super) async fn read_library(&self) -> Result<Arc<Vec<PlaylistDto>>> {
-        let fresh = self.api.playlists().await?;
+        let (fresh, marks) = tokio::join!(self.api.playlists(), self.marks());
+        let fresh = fresh?;
         let before = locked(&self.library).as_ref().map(|(_, list)| list.clone());
         let known: HashMap<&str, &PlaylistDto> = before
             .iter()
@@ -244,7 +368,16 @@ impl App {
             .iter()
             .map(|p| {
                 let mut p = playlist(p);
+                if let Some(mark) = marks
+                    .as_ref()
+                    .and_then(|all| all.get(&uri("playlist", &p.id)))
+                {
+                    p.mark = *mark;
+                }
                 if let Some(old) = known.get(p.id.as_str()) {
+                    if marks.is_none() {
+                        p.mark = old.mark;
+                    }
                     if !p.named && old.named {
                         p.owner = old.owner.clone();
                         p.named = true;

@@ -102,6 +102,10 @@
         ? { key: 'save', icon: saved ? 'following' : 'follow', label: saved ? 'Unfollow' : 'Follow', run: function () { closeMenu(); saveItem(item, !saved); } }
         : { key: 'save', icon: saved ? 'heart-solid' : 'heart', label: (saved ? 'Remove from your ' : 'Save to your ') + item.kind + 's', run: function () { closeMenu(); saveItem(item, !saved); } });
     }
+    if (item.kind !== 'liked' && isSaved(item)) {
+      var pinned = isPinned(item);
+      rows.push({ key: 'pin', icon: 'pin', label: pinned ? 'Unpin' : 'Pin to the top', run: function () { closeMenu(); pinItem(item, !pinned); } });
+    }
     if (isOwn(item)) rows.push({ icon: 'pencil', label: 'Rename', more: true, run: function () { menuName(item.name, 'Rename', menuItem, function (name) { renameList(item, name); }); } });
     if (RADIO_OF[item.kind]) rows.push({ icon: 'radio', label: 'Go to ' + KIND[item.kind].toLowerCase() + ' radio', run: function () { goTo(radioOf(item)); } });
     if (!open) rows.push({ icon: item.kind === 'artist' ? 'artist' : item.kind === 'album' ? 'album' : 'queue', label: 'Open', run: function () { goTo(item); } });

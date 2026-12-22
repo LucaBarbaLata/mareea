@@ -42,6 +42,16 @@ pub(super) fn shelf_json(list: &[PlaylistDto]) -> String {
     serde_json::to_string(list).unwrap_or_default()
 }
 
+/// Where something stands in Spotify's own list of the library.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Mark {
+    pub(super) pinned: bool,
+    /// Its place there: the pinned in their order, then what was played or added last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) recent: Option<u32>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct PlaylistDto {
     pub(super) id: String,
@@ -57,6 +67,8 @@ pub(super) struct PlaylistDto {
     /// Whether it is the listener's: theirs to rename, and not to take out of the library.
     #[serde(default)]
     pub(super) own: bool,
+    #[serde(flatten)]
+    pub(super) mark: Mark,
     /// Whether `owner` is a name: Spotify now and then answers only the account id. The UI gets it
     /// too, so the stash keeps it.
     #[serde(default)]
@@ -73,6 +85,7 @@ pub(super) fn playlist(p: &Playlist) -> PlaylistDto {
         covers: Vec::new(),
         editable: p.takes_tracks(),
         own: p.owned,
+        mark: Mark::default(),
         named: p.owner_id.is_empty() || p.owner != p.owner_id,
     }
 }
@@ -201,6 +214,8 @@ pub(super) struct SavedDto {
     /// Who made the album; empty for an artist.
     pub(super) artists: String,
     pub(super) cover: Option<String>,
+    #[serde(flatten)]
+    pub(super) mark: Mark,
 }
 
 pub(super) fn album_dto(album: &Album) -> AlbumDto {

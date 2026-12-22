@@ -174,7 +174,7 @@
       glow,
       art,
       h('div', { class: 'title', text: item.name }),
-      h('div', { class: 'sub', text: item.subtitle || '' })
+      h('div', { class: 'sub' }, [item.pinned && icon('pin'), document.createTextNode(item.subtitle || '')])
     ]);
     el.__item = item;
     el.__paint = function () {

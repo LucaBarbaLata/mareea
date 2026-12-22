@@ -3,9 +3,11 @@
   // says they changed; ghosts stand in while the first read is out.
   var LIKED = { kind: 'liked', id: '', name: 'Liked Songs', subtitle: 'Playlist', cover: null };
   var ownLists = {};      // the playlists of the listener's that take songs, by id -> name
-  var savedLists = {};    // the library's playlists, by id -> whether the listener made it
-  var savedAlbums = {};   // the saved albums, by id
-  var followed = {};      // the followed artists, by id
+  // What the library holds, by id -> what else is known of it: whether it is pinned, and of a playlist
+  // whether the listener made it.
+  var savedLists = {};
+  var savedAlbums = {};
+  var followed = {};
   var shelves = {
     'library-grid': {
       path: 'playlists', name: 'Playlists', loaded: false, ask: null, lead: [LIKED],
@@ -13,9 +15,9 @@
         ownLists = {};
         savedLists = {};
         return lists.map(function (p) {
-          savedLists[p.id] = { own: p.own };
+          savedLists[p.id] = { own: p.own, pinned: p.pinned };
           if (p.editable) ownLists[p.id] = p.name;
-          return { kind: 'playlist', id: p.id, name: p.name, by: p.owner, subtitle: p.owner + (p.track_count ? ', ' + p.track_count + ' songs' : ''), cover: p.cover, covers: p.covers };
+          return { kind: 'playlist', id: p.id, name: p.name, by: p.owner, subtitle: p.owner + (p.track_count ? ', ' + p.track_count + ' songs' : ''), cover: p.cover, covers: p.covers, pinned: p.pinned, recent: p.recent };
         });
       }
     },
@@ -24,8 +26,8 @@
       items: function (albums) {
         savedAlbums = {};
         return albums.map(function (a) {
-          savedAlbums[a.id] = true;
-          return { kind: 'album', id: a.id, name: a.name, subtitle: a.artists, cover: a.cover };
+          savedAlbums[a.id] = { pinned: a.pinned };
+          return { kind: 'album', id: a.id, name: a.name, by: a.artists, subtitle: a.artists, cover: a.cover, pinned: a.pinned, recent: a.recent };
         });
       }
     },
@@ -33,7 +35,10 @@
       path: 'artists', name: 'Artists', loaded: false, ask: null, lead: [], none: 'You follow no artists yet. Open one and press Follow.',
       items: function (artists) {
         followed = {};
-        return artists.map(function (a) { followed[a.id] = true; return artistItem(a); });
+        return artists.map(function (a) {
+          followed[a.id] = { pinned: a.pinned };
+          return { kind: 'artist', id: a.id, name: a.name, subtitle: 'Artist', cover: a.cover, pinned: a.pinned, recent: a.recent };
+        });
       }
     }
   };
@@ -50,7 +55,8 @@
     shelf.ask = api(shelf.path).then(function (list) {
       shelf.ask = null;
       shelf.loaded = true;
-      drawShelf(grid, shelf, shelf.items(list));
+      shelf.list = shelf.items(list);
+      drawShelf(grid, shelf);
       if (shelf.stale) { shelf.stale = false; loadShelf(id, true); }
       drawSave();
     }, function (e) {
@@ -62,7 +68,19 @@
 
   function loadLibrary() { Object.keys(shelves).forEach(function (id) { loadShelf(id); }); }
 
-  function drawShelf(grid, shelf, items) {
+  // What is pinned stands first, in Spotify's order of the pins.
+  function inOrder(items) {
+    return items.map(function (item, i) { return { item: item, i: i }; }).sort(function (a, b) {
+      var x = a.item, y = b.item;
+      if (!x.pinned !== !y.pinned) return x.pinned ? -1 : 1;
+      return (x.pinned && x.recent - y.recent) || a.i - b.i;
+    }).map(function (one) { return one.item; });
+  }
+
+  function drawShelf(grid, shelf) {
+    var items = inOrder(shelf.list), drawn = JSON.stringify(items);
+    if (shelf.drawn === drawn && !grid.querySelector('.skeleton')) return;
+    shelf.drawn = drawn;
     var had = document.activeElement;
     // the card that has the focus, or gets it back once the menu or the player over the page closes
     var held = [had, menu.open && menu.from, player.open && player.returnFocus].filter(function (el) { return el && grid.contains(el); })[0];
@@ -118,10 +136,18 @@
 
   function keptOf(item) { return item.kind === 'artist' ? followed : item.kind === 'playlist' ? savedLists : savedAlbums; }
   function isSaved(item) { return !!keptOf(item)[item.id]; }
+  function isPinned(item) { return isSaved(item) && !!keptOf(item)[item.id].pinned; }
   function isOwn(item) { return item.kind === 'playlist' && !!savedLists[item.id] && savedLists[item.id].own; }
   // The listener's own playlists are in the Library to stay; whose one is, only the Library knows.
   function canSave(item) {
     return !!item && (item.kind === 'album' || item.kind === 'artist' || (item.kind === 'playlist' && shelves['library-grid'].loaded && !isOwn(item)));
+  }
+
+  // To the top of the Library, or back among the others: sonorad has the shelf drawn again.
+  function pinItem(item, pin) {
+    post('pin?kind=' + item.kind + '&id=' + encodeURIComponent(item.id) + '&pinned=' + pin).then(function (s) {
+      if (s) toast(pin ? 'Pinned to the top of your Library' : 'Unpinned');
+    });
   }
 
   // An album or a playlist into the Library or out of it, an artist followed or not.
