@@ -17,6 +17,14 @@ RUN=/tmp/mareea.run
 L=/tmp/mareea.log
 NAME=${SONORAD_NAME:-LG webOS TV (Mareea)}
 
+# one that is on its way out (the app was left a moment ago and is opened again) would answer and then be
+# gone: its end takes about 2 s and is waited for, 10 s at most
+waited=0
+while [ -f "$RUN/ending" ] && [ "$waited" -lt 50 ]; do
+  usleep 200000
+  waited=$((waited + 1))
+done
+
 # one watcher at a time; a folder is made or not in one step, where a pid file is not
 if ! mkdir "$RUN" 2>/dev/null; then
   pid=$(cat "$RUN/pid" 2>/dev/null)

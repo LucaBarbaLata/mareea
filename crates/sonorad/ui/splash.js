@@ -1,7 +1,8 @@
 // Runs the splash (splash.css), and only then the app: the icon pops in alone in the middle, at
 // OPEN_AT the name comes out of it to the right (`.open`), at GLOW_AT the glow starts breathing
-// (`.glow`), and at LOAD_AT app.js is loaded, which starts sonorad and draws Home under the splash,
-// so nothing competes with the way in on the TV. The way in starts when the TV shows the app's
+// (`.glow`), and at LOAD_AT app.js is loaded, which draws Home under the splash, so nothing of the page
+// competes with the way in on the TV. sonorad is asked for right at the launch, as it takes about as
+// long as the way in to start and sign in to Spotify (window.splashStart, which app.js takes over). The way in starts when the TV shows the app's
 // window, not at the launch: WebAppMgr lays the page out hidden and shows it 0.3-0.5 s later, and its
 // first frames after that come slowly, so until HOLD ms after it is shown the splash is its light alone
 // (`.wait`), and the icon pops in where it can be seen whole. Outside the TV app (a laptop, a test) there is no splash and
@@ -26,7 +27,21 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', add);
     else add();
   }
+  // bin/start.sh, run as root by Homebrew Channel; its answer (this run's secret) waits for app.js
+  var start = window.splashStart = { command: 'sh /media/developer/apps/usr/palm/applications/com.lucariki.mareea/bin/start.sh', at: 0, answeredAt: 0, raw: '', then: null, bridge: null };
+  function startService() {
+    if (location.protocol !== 'file:' || typeof window.PalmServiceBridge !== 'function') return;
+    start.at = Date.now();
+    start.bridge = new window.PalmServiceBridge();
+    start.bridge.onservicecallback = function (raw) {
+      start.answeredAt = Date.now();
+      start.raw = raw;
+      if (start.then) start.then();
+    };
+    start.bridge.call('luna://org.webosbrew.hbchannel.service/exec', JSON.stringify({ command: start.command }));
+  }
   if (!splash || !inApp) { load(); return; }
+  startService();
 
   var word = splash.querySelector('.splash-word');
   // the icon alone sits in the middle: half the name's width to the right of its place. Measured

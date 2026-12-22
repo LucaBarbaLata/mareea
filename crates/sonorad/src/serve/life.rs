@@ -32,6 +32,8 @@ const ALONE_LOOK: Duration = Duration::from_secs(5);
 const QUIT_FLUSH: Duration = Duration::from_millis(1200);
 /// What sonorad ends with to be started again at once (`bin/start.sh`).
 const RESTART: i32 = 3;
+/// Says that this sonorad is ending, for `bin/start.sh`: a launch now waits for that and starts another.
+const ENDING: &str = "/tmp/mareea.run/ending";
 /// How long trimming Soloist's cached songs may hold up the end.
 const QUIT_TRIM: Duration = Duration::from_secs(5);
 
@@ -99,7 +101,7 @@ impl App {
                 true => "nothing".to_owned(),
                 false => front,
             };
-            app.quit(&format!("Mareea left the screen for {front}"))
+            app.quit(&format!("Mareea left the screen for {front}"), true)
                 .await;
         });
     }
@@ -118,7 +120,7 @@ impl App {
             }
             let since = *alone.get_or_insert_with(Instant::now);
             if since.elapsed() >= patience {
-                return self.quit("no page of Mareea is connected").await;
+                return self.quit("no page of Mareea is connected", false).await;
             }
         }
     }
@@ -152,11 +154,16 @@ impl App {
         std::process::exit(RESTART);
     }
 
-    async fn quit(self: Arc<Self>, why: &str) {
+    /// Stops the music and ends sonorad with the app. `left`: another app came in front, so should
+    /// Mareea be there again by the end, it was opened anew.
+    async fn quit(self: Arc<Self>, why: &str, left: bool) {
         if self.quitting.swap(true, Ordering::AcqRel) {
             return;
         }
         log::info!("serve: {why}, stopping the music and ending");
+        if let Err(error) = std::fs::write(ENDING, "") {
+            log::debug!("serve: cannot leave word of the end: {error}");
+        }
         self.halt();
         if let Some(link) = &self.link {
             link.send(Request::Enable(false));
@@ -167,8 +174,13 @@ impl App {
         if tokio::time::timeout(STASH_WAIT, stashing).await.is_err() {
             log::warn!("stash: writing it took too long, the next run reads the one before");
         }
-        // the next launch then starts sonorad again, where a page kept in the background would not
-        close_app().await;
+        // The next launch then starts sonorad again, where a page kept in the background would not. One
+        // that came meanwhile stays: its `bin/start.sh` waits for this end and starts another.
+        let alone = self.tx.receiver_count() == 0;
+        match left && alone && front_app().await.as_deref() == Some(APP) {
+            true => log::info!("serve: Mareea was opened again meanwhile, it stays"),
+            false => close_app().await,
+        }
         if self.soloist {
             let trim = tokio::task::spawn_blocking(|| soloist::trim_cache(0));
             if tokio::time::timeout(QUIT_TRIM, trim).await.is_err() {

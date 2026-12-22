@@ -18,9 +18,9 @@
   // may not be allowed its own files that way: there they come from sonorad (open to any origin),
   // once it answers (iconsFromSonorad). The fonts and the splash stay the folder's own.
   var ICONS = FROM_APP ? API + '/hi/' : 'hi/';
-  // The TV app this page runs in: it carries sonorad, and its bin/start.sh starts it.
+  // The TV app this page runs in: it carries sonorad, and its bin/start.sh starts it (splash.js).
   var APP_ID = 'com.lucariki.mareea';
-  var START = 'sh /media/developer/apps/usr/palm/applications/' + APP_ID + '/bin/start.sh';
+  var START = window.splashStart ? window.splashStart.command : '';
   if (/[?&]lite\b/.test(params)) document.body.classList.add('lite');
   // The TV (Chromium 79 on a Mali GPU) gets a cheaper look: no blur, no backdrop-filter, no masks,
   // instant scrolling, an ambient painted from a few cover colours. ?tv forces it, ?notv turns it off.

@@ -29,6 +29,22 @@
       setTimeout(done, most);
     });
   }
+  // The pictures the last Home began with, loaded while sonorad starts: Home is drawn from the same
+  // copy, and then finds them there instead of having the splash wait for them.
+  var PICTURES_KEY = 'mareea.pictures', picturesHeld = [];
+  function loadLastPictures() {
+    var urls = [];
+    try { urls = JSON.parse(localStorage.getItem(PICTURES_KEY)) || []; } catch (e) { /* none */ }
+    picturesHeld = urls.map(function (url) { var img = new Image(); img.src = url; return img; });
+  }
+  function keepPictures(art) {
+    var urls = Array.prototype.slice.call($('sections').querySelectorAll('.card .art'), 0, FIRST_COVERS).map(function (el) {
+      var m = /url\(["']?([^"')]+)/.exec(el.style.backgroundImage || '');
+      return m && m[1];
+    });
+    urls = [art && sized(art, 'large')].concat(urls).filter(Boolean);
+    try { localStorage.setItem(PICTURES_KEY, JSON.stringify(urls)); } catch (e) { /* not kept */ }
+  }
   // the first cards' covers, whether drawn as <img> or as a background
   function firstCovers() {
     var arts = Array.prototype.slice.call($('sections').querySelectorAll('.card img, .card .art'), 0, FIRST_COVERS);
@@ -53,6 +69,7 @@
     if (!splashOn) return;
     var art = $('hero').__art;
     var fonts = document.fonts && document.fonts.ready ? document.fonts.ready : null;
+    keepPictures(art);
     Promise.all([fonts, loaded(art ? sized(art, 'large') : null, ART_WAIT), firstCovers(), ambientShown(AMBIENT_WAIT)]).then(function () {
       setTimeout(function () { afterFrame(function () { splashOut('Home ready'); }); }, splashLeft());
     });
@@ -60,6 +77,7 @@
   function splashOut(why) {
     if (!splashOn) return;
     splashOn = false;
+    picturesHeld = [];
     var el = $('splash'), body = document.body;
     body.classList.remove('splashing');
     body.classList.add('entering');
@@ -86,21 +104,35 @@
   }
 
   // ---------- sonorad, started by the app ----------
-  // bin/start.sh runs as root through Homebrew Channel and does nothing while sonorad runs, so it is
-  // asked at once and the page looks every POLL ms until sonorad answers, then starts (begin).
+  // bin/start.sh runs as root through Homebrew Channel and does nothing while sonorad runs, so splash.js
+  // asks for it at the launch, and the page looks every POLL ms until sonorad answers, then starts (begin).
   var POLL = 150, START_AGAIN = 30000, SLOW = 40000;
   var startedAt = 0;
   function startSonorad() {
+    var early = window.splashStart;
     startedAt = Date.now();
-    var bridge = luna('luna://org.webosbrew.hbchannel.service/exec', { command: START }, function (reply, raw) {
-      if (reply.returnValue === false) {
-        splashSay('Homebrew Channel could not start the music service: ' + (reply.errorText || raw) + '. Is the TV still rooted?');
-        return;
-      }
-      secretFrom(reply);
-      if (!execAt) execAt = Date.now();
-    });
+    // the first time it was asked already
+    if (early && early.at && !early.taken) {
+      early.taken = true;
+      startedAt = early.at;
+      early.then = function () {
+        var reply = {};
+        try { reply = JSON.parse(early.raw) || {}; } catch (e) { /* not JSON */ }
+        started(reply, early.raw, early.answeredAt);
+      };
+      if (early.answeredAt) early.then();
+      return;
+    }
+    var bridge = luna('luna://org.webosbrew.hbchannel.service/exec', { command: START }, function (reply, raw) { started(reply, raw, Date.now()); });
     if (!bridge && FROM_APP) splashSay('This TV does not let the app start its music service.');
+  }
+  function started(reply, raw, at) {
+    if (reply.returnValue === false) {
+      splashSay('Homebrew Channel could not start the music service: ' + (reply.errorText || raw) + '. Is the TV still rooted?');
+      return;
+    }
+    secretFrom(reply);
+    if (!execAt) execAt = at;
   }
   function untilAnswering(then, first) {
     var x = new XMLHttpRequest();
@@ -150,6 +182,7 @@
   if (IN_APP) guardScreenSaver();
   setTv(/[?&]tv\b/.test(params) || (!/[?&]notv\b/.test(params) && (IN_APP || /Web0S|webOS/i.test(navigator.userAgent))));
   if (IN_APP) {
+    loadLastPictures();
     startSonorad();
     untilAnswering(begin, true);
   } else {
