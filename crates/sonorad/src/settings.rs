@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const FILE: &str = "settings.json";
+/// In minutes.
+const DAY: u32 = 24 * 60;
 
 /// Whether the full-screen player opens in night mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +17,8 @@ const FILE: &str = "settings.json";
 pub enum Night {
     /// As it was when it was last open.
     Last,
+    /// From `night_from` to `night_until`.
+    Hours,
     Always,
     Never,
 }
@@ -46,6 +50,9 @@ pub struct Settings {
     /// How much later than measured they come, in milliseconds; earlier below 0.
     pub lyrics_shift: i32,
     pub night: Night,
+    /// When night mode begins and ends for `Night::Hours`, in minutes after midnight.
+    pub night_from: u32,
+    pub night_until: u32,
     /// How bright night mode stays until a key is pressed, in percent.
     pub night_light: u32,
     /// Whether the blurred cover lights the background.
@@ -71,6 +78,8 @@ impl Default for Settings {
             lyrics_words: true,
             lyrics_shift: 0,
             night: Night::Last,
+            night_from: 22 * 60,
+            night_until: 7 * 60,
             night_light: 12,
             ambient: true,
             slider_max: 40,
@@ -126,6 +135,8 @@ impl Settings {
     fn held(mut self) -> Self {
         self.idle_player = self.idle_player.min(60);
         self.lyrics_shift = self.lyrics_shift.clamp(-1000, 1000);
+        self.night_from = self.night_from.min(DAY - 1);
+        self.night_until = self.night_until.min(DAY - 1);
         self.night_light = self.night_light.clamp(3, 100);
         self.slider_max = self.slider_max.clamp(5, 100);
         self

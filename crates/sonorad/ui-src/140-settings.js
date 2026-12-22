@@ -16,7 +16,9 @@
         text: function (n) { return !n ? 'As measured' : Math.abs(n) + ' ms ' + (n < 0 ? 'earlier' : 'later'); } }
     ]; } },
     { name: 'Display', icon: 'device-tv', rows: function () { return [
-      { key: 'night', label: 'Open in night mode', note: 'The dark player: a small cover, the title and no lyrics', options: [['last', 'As I left it'], ['always', 'Always'], ['never', 'Never']] },
+      { key: 'night', label: 'Open in night mode', note: 'The dark player: a small cover, the title and no lyrics', options: [['last', 'As I left it'], ['hours', 'Between set hours'], ['always', 'Always'], ['never', 'Never']] },
+      set.night === 'hours' ? { key: 'night_from', label: 'Night begins', note: 'The player goes into night mode then, or opens in it', step: 30, min: 0, max: 1410, round: true, text: timeOf } : null,
+      set.night === 'hours' ? { key: 'night_until', label: 'Night ends', note: 'The player leaves night mode then', step: 30, min: 0, max: 1410, round: true, text: timeOf } : null,
       { key: 'night_light', label: 'Night mode brightness', note: 'How bright it stays until a key is pressed', options: [6, 12, 20, 35, 50].map(percent) },
       { key: 'ambient', label: 'Cover in the background', note: 'The blurred cover behind the app. Off, the background is black' }
     ]; } },
@@ -125,12 +127,14 @@
     return at;
   }
   function canNudge(row, dir) {
+    if (row.round) return true;
     if (row.step) return dir < 0 ? set[row.key] > row.min : set[row.key] < row.max;
     return !!row.options[place(row) + dir];
   }
 
   // Left and Right move a choice or a step and stop at its ends; OK (`around`) goes round a choice.
   function nudgeSetting(row, dir, around) {
+    if (row.round) { var all = row.max + row.step; change(row.key, (set[row.key] + dir * row.step + all) % all); return; }
     if (row.step) { change(row.key, Math.max(row.min, Math.min(row.max, set[row.key] + dir * row.step))); return; }
     var at = place(row) + dir;
     if (around) at = at % row.options.length;
@@ -178,6 +182,9 @@
     }
     if (set.lyrics_words !== was.lyrics_words && lyricsCache[lyr.id]) renderLyrics(lyricsCache[lyr.id]);
     drawSort();
+    if (set.night !== was.night || set.night_from !== was.night_from || set.night_until !== was.night_until) { nightChoice = null; nightWas = null; minuteOfNight(); }
+    // the hours have rows of their own only while they count
+    if (view === 'settings' && category && category.name === 'Display' && (set.night === 'hours') !== (was.night === 'hours')) drawCategory();
     each($('set-rows').children, function (el) { if (el.__row && el.__row.key) drawValue(el); });
   }
 

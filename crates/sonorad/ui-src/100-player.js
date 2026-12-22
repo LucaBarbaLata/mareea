@@ -276,7 +276,15 @@
 
   // ---------- night mode ----------
   var NIGHT_KEY = 'music.night';
+  // Whether it is between the hours night mode is set for, which may go over midnight.
+  function nightHours() {
+    var d = new Date(), now = d.getHours() * 60 + d.getMinutes(), from = set.night_from, until = set.night_until;
+    return from <= until ? now >= from && now < until : now >= from || now < until;
+  }
+  // with set hours, what was chosen by hand stands until they begin or end
+  var nightChoice = null, nightWas = null;   // { hours: whether it was between them, on }
   function storedNight() {
+    if (set.night === 'hours') return nightChoice && nightChoice.hours === nightHours() ? nightChoice.on : nightHours();
     if (set.night !== 'last') return set.night === 'always';
     try { return localStorage.getItem(NIGHT_KEY) === '1'; } catch (e) { return false; }
   }
@@ -284,6 +292,7 @@
   // `remember` keeps the choice for the next time the player opens.
   function setNight(on, remember) {
     player.night = !!on;
+    if (remember) nightChoice = { hours: nightHours(), on: player.night };
     if (remember) { try { localStorage.setItem(NIGHT_KEY, player.night ? '1' : '0'); } catch (e) { /* private mode */ } }
     if (player.night && player.queueOn) setQueue(false);
     player.el.classList.toggle('night', player.night);
@@ -328,6 +337,15 @@
     });
     if (!saverBridge) report('ui: no PalmServiceBridge, the screen saver cannot be held off from the app');
   }
+
+  // The player goes into night mode and out of it when the set hours begin and end.
+  function minuteOfNight() {
+    if (set.night !== 'hours') { nightWas = null; return; }
+    var now = nightHours();
+    if (nightWas !== null && now !== nightWas && player.open && now !== player.night) setNight(now, false);
+    nightWas = now;
+  }
+  setInterval(minuteOfNight, 10000);
 
   // against OLED burn-in: the night layout drifts by a few px every minute
   setInterval(function () {
