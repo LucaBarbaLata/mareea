@@ -309,6 +309,68 @@ pub(super) async fn playlist_new(
     Ok(Json(app.status()))
 }
 
+/// Someone else's playlist into the library or out of it. The listener's own stay: taking one out is
+/// how Spotify deletes it.
+pub(super) async fn playlist_save(
+    State(app): AppState,
+    Query(query): Query<SaveQuery>,
+) -> ApiResult<Status> {
+    let own = app
+        .library()
+        .await?
+        .iter()
+        .any(|p| p.id == query.id && p.own);
+    if own {
+        return Err(anyhow!("This playlist is your own").into());
+    }
+    match query.saved {
+        true => app.api.add_playlist_to_library(&query.id).await?,
+        false => {
+            app.api.remove_playlist_from_library(&query.id).await?;
+            app.library_now(|lists| lists.retain(|p| p.id != query.id));
+        }
+    }
+    log::info!(
+        "serve: a playlist {} the library",
+        if query.saved { "into" } else { "out of" }
+    );
+    app.library_moved(None);
+    Ok(Json(app.status()))
+}
+
+#[derive(Deserialize)]
+pub(super) struct RenameQuery {
+    pub(super) id: String,
+    pub(super) name: String,
+}
+
+pub(super) async fn playlist_rename(
+    State(app): AppState,
+    Query(query): Query<RenameQuery>,
+) -> ApiResult<Status> {
+    let name = query.name.trim();
+    if name.is_empty() {
+        return Err(anyhow!("The playlist needs a name").into());
+    }
+    let own = app
+        .library()
+        .await?
+        .iter()
+        .any(|p| p.id == query.id && p.own);
+    if !own {
+        return Err(anyhow!("Only your own playlists can be renamed").into());
+    }
+    app.api.rename_playlist(&query.id, name).await?;
+    app.library_now(|lists| {
+        for list in lists.iter_mut().filter(|p| p.id == query.id) {
+            list.name = name.to_owned();
+        }
+    });
+    log::info!("serve: a playlist is called {name} now");
+    app.library_moved(None);
+    Ok(Json(app.status()))
+}
+
 pub(super) async fn albums(State(app): AppState) -> ApiResult<Arc<Vec<SavedDto>>> {
     Ok(Json(app.saved(Saves::Albums).await?))
 }

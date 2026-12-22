@@ -54,6 +54,9 @@ pub(super) struct PlaylistDto {
     pub(super) covers: Vec<String>,
     /// Whether the listener can add songs to it (theirs or collaborative).
     editable: bool,
+    /// Whether it is the listener's: theirs to rename, and not to take out of the library.
+    #[serde(default)]
+    pub(super) own: bool,
     /// Whether `owner` is a name: Spotify now and then answers only the account id. The UI gets it
     /// too, so the stash keeps it.
     #[serde(default)]
@@ -69,6 +72,7 @@ pub(super) fn playlist(p: &Playlist) -> PlaylistDto {
         track_count: p.track_count,
         covers: Vec::new(),
         editable: p.takes_tracks(),
+        own: p.owned,
         named: p.owner_id.is_empty() || p.owner != p.owner_id,
     }
 }

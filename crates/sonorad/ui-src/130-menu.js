@@ -96,12 +96,13 @@
       { icon: 'play', label: 'Play', run: function () { closeMenu(); playItem(item); } },
       { icon: 'shuffle', label: 'Shuffle', run: function () { closeMenu(); shuffleItem(item); } }
     ];
-    if (item.kind === 'album' || item.kind === 'artist') {
+    if (canSave(item)) {
       var saved = isSaved(item);
       rows.push(item.kind === 'artist'
         ? { key: 'save', icon: saved ? 'following' : 'follow', label: saved ? 'Unfollow' : 'Follow', run: function () { closeMenu(); saveItem(item, !saved); } }
-        : { key: 'save', icon: saved ? 'heart-solid' : 'heart', label: saved ? 'Remove from your albums' : 'Save to your albums', run: function () { closeMenu(); saveItem(item, !saved); } });
+        : { key: 'save', icon: saved ? 'heart-solid' : 'heart', label: (saved ? 'Remove from your ' : 'Save to your ') + item.kind + 's', run: function () { closeMenu(); saveItem(item, !saved); } });
     }
+    if (isOwn(item)) rows.push({ icon: 'pencil', label: 'Rename', more: true, run: function () { menuName(item.name, 'Rename', menuItem, function (name) { renameList(item, name); }); } });
     if (RADIO_OF[item.kind]) rows.push({ icon: 'radio', label: 'Go to ' + KIND[item.kind].toLowerCase() + ' radio', run: function () { goTo(radioOf(item)); } });
     if (!open) rows.push({ icon: item.kind === 'artist' ? 'artist' : item.kind === 'album' ? 'album' : 'queue', label: 'Open', run: function () { goTo(item); } });
     menuRows(rows, 'item', keepFocus);
@@ -308,6 +309,16 @@
     menuRows([{ icon: 'chevron-right', label: 'Back', back: true, run: back },
       { input: offered, label: 'Name of the playlist', done: take },
       { icon: 'check', label: label, run: function () { take($('m-list').querySelector('.m-input').value); } }], 'name');
+  }
+
+  function renameList(item, name) {
+    closeMenu();
+    post('playlist/rename?id=' + encodeURIComponent(item.id) + '&name=' + encodeURIComponent(name)).then(function (s) {
+      if (!s) return;
+      item.name = name;
+      if (detail.item && detail.item.kind === 'playlist' && detail.item.id === item.id) { detail.item.name = name; setText($('d-title'), name); }
+      toast('Renamed to ' + name);
+    });
   }
 
   function createPlaylist(t, name) {

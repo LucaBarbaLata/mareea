@@ -173,6 +173,15 @@ impl App {
             .unwrap_or_else(|| "this playlist".to_owned())
     }
 
+    /// Changes the kept library as a change made here will come back from Spotify, so the UIs have it
+    /// at once and not only after the next read.
+    pub(super) fn library_now(&self, change: impl FnOnce(&mut Vec<PlaylistDto>)) {
+        if let Some((_, list)) = locked(&self.library).as_mut() {
+            change(Arc::make_mut(list));
+        }
+        let _ = self.tx.send(r#"{"list":"playlists"}"#.to_owned());
+    }
+
     /// Has the library read again in a moment, and the playlist that changed in it.
     pub(super) fn library_moved(&self, playlist: Option<String>) {
         locked(&self.edited)

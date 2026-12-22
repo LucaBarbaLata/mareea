@@ -396,6 +396,7 @@ async fn on_made_up_music() {
     };
     let router = routes(app.clone(), crate::guard::Token::of("letmein"))
         .route("/made-up/{name}", axum::routing::get(svg));
+    tokio::spawn(app.clone().keep_up());
     tokio::spawn(async move {
         // what a player would say: a load plays at once, and the clock runs while it plays
         let (mut at, mut on) = (Duration::ZERO, false);
@@ -436,4 +437,49 @@ async fn on_made_up_music() {
     )
     .await
     .unwrap();
+}
+
+/// Asks a server started with `served`, and gives the answer's status and text.
+async fn ask(address: &str, post: bool, path: &str) -> (u16, String) {
+    let http = reqwest_client();
+    let joint = if path.contains('?') { '&' } else { '?' };
+    let url = format!("{address}/api/{path}{joint}token=letmein");
+    let request = match post {
+        true => http.post(url),
+        false => http.get(url),
+    };
+    let answer = request.send().await.unwrap();
+    (answer.status().as_u16(), answer.text().await.unwrap())
+}
+
+#[tokio::test]
+async fn renames_the_listeners_playlists_and_takes_out_only_those_of_others() {
+    let (app, _) = app();
+    let address = served(app.clone()).await;
+    let named = async |id: &str| {
+        let lists = app.library().await.unwrap();
+        lists.iter().find(|p| p.id == id).map(|p| p.name.clone())
+    };
+
+    let (status, _) = ask(
+        &address,
+        true,
+        "playlist/rename?id=gym&name=%20Leg%20day%20",
+    )
+    .await;
+    assert_eq!(
+        (status, named("gym").await.as_deref()),
+        (200, Some("Leg day"))
+    );
+    let (status, why) = ask(&address, true, "playlist/rename?id=rain&name=Mine").await;
+    assert_eq!(
+        (status, why.as_str()),
+        (500, "Only your own playlists can be renamed")
+    );
+
+    let (status, _) = ask(&address, true, "playlist/save?id=gym&saved=false").await;
+    assert_eq!(status, 500, "taking it out would delete it");
+    assert!(named("gym").await.is_some());
+    ask(&address, true, "playlist/save?id=rain&saved=false").await;
+    assert!(named("rain").await.is_none());
 }

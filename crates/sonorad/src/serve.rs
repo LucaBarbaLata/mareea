@@ -17,6 +17,8 @@
 //! POST /api/playlist/add?playlist=&id=  a song into one of the listener's playlists (not twice)
 //! POST /api/playlist/remove?playlist=&id=  a song out of one
 //! POST /api/playlist/new?name=&id=  a playlist of the listener's with that song in it
+//! POST /api/playlist/save?id=&saved=true|false  someone else's into the library or out of it
+//! POST /api/playlist/rename?id=&name=  one of the listener's
 //! POST /api/play?kind=playlist|album|artist|liked|search|track|radio&id=&q=&index=[&track=][&shuffle=]
 //!                     (radio: a song's; track: the song the UI shows at index, if the list changed)
 //! POST /api/pause | /api/resume | /api/toggle | /api/next | /api/prev
