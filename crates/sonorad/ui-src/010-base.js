@@ -199,9 +199,14 @@
     toastTimer = setTimeout(function () { t.classList.remove('show'); }, ms || 3200);
   }
 
+  // The time that many minutes after midnight.
+  function timeOf(min) { return Math.floor(min / 60) + ':' + (min % 60 < 10 ? '0' : '') + min % 60; }
+
   function tickClock() {
     var d = new Date();
-    $('clock').textContent = d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes();
+    var now = timeOf(d.getHours() * 60 + d.getMinutes());
+    setText($('clock'), now);
+    setText($('p-nclock'), now);
   }
   tickClock();
   setInterval(tickClock, 10000);
